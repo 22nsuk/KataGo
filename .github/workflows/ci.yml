@@ -29,6 +29,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Install the workflow parser for scope selection
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
       - name: Select checks from complete Git history
         id: scope
         run: python3 -B scripts/ci_scope.py

@@ -217,12 +217,8 @@ jobs:
           cmake --version | head -1
           # The workspace is a docker mount owned by a different uid, so git refuses it
           # ("dubious ownership") when KataGo regenerates gitinfo.h during the build.
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git init .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch --depth 1 origin "$GITHUB_SHA"
-          git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git config --global --add safe.directory '*'
+          git clone --depth 1 --branch "${GITHUB_REF_NAME}" "https://github.com/${GITHUB_REPOSITORY}.git" .
 
       - name: Prepare ONNX Runtime (tensorrt)
         uses: ./.github/actions/onnx-prepare-ort

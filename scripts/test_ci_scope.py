@@ -77,7 +77,7 @@ class ScopeTests(unittest.TestCase):
 
     def test_ci_changes_and_missing_history_keep_all_pr_checks(self):
         for name in ('.github/workflows/ci.yml', '.github/actions/ccache/action.yml',
-                     '.github/workflows/onnx-backend.yml', 'scripts/ci_gate.py', 'scripts/test_ci_gate.py'):
+                     'scripts/ci_gate.py', 'scripts/test_ci_gate.py'):
             self.git('reset', '--hard', self.base)
             self.write(name, '# changed\n')
             self.assertEqual(self.selected_checks(self.commit()),
@@ -89,6 +89,84 @@ class ScopeTests(unittest.TestCase):
         self.write('scripts/windows_cuda13.lock.json', '{}\n')
         self.assertEqual(self.selected_checks(self.commit()),
                          {'native': True, 'onnx': False, 'cuda': True, 'board': False, 'onnx_required': False})
+
+    def test_onnx_workflow_runtime_and_scheduling_changes_on_pr_and_push(self):
+        path = ci_scope.ONNX_WORKFLOW
+        workflow = """\
+env: {ORT_REF: original}
+jobs:
+  build:
+    strategy:
+      matrix: {include: [{ep: directml, ort_version: '1.0'}]}
+    container: {image: 'tensorrt:1'}
+    steps:
+      - uses: ./.github/actions/onnx-prepare-ort
+        with: {ort_ref: '${{ env.ORT_REF }}', ort_version: '${{ matrix.ort_version }}'}
+      - uses: ./.github/actions/onnx-build-katago
+        with: {ep: '${{ matrix.ep }}'}
+"""
+        self.write(path, workflow)
+        self.base = self.commit()
+        for old, new, required in (("ort_version: '1.0'", "ort_version: '1.1'", True),
+                                   ('ORT_REF: original', 'ORT_REF: other', True),
+                                   ('${{ env.ORT_REF }}', 'other-source', True),
+                                   ('tensorrt:1', 'tensorrt:2', True),
+                                   ('${{ matrix.ep }}', 'cpu', True),
+                                   ('strategy:', 'strategy:\n      max-parallel: 1', False),
+                                   ('strategy:', 'strategy:\n      fail-fast: false', False)):
+            with self.subTest(change=new):
+                self.assertIn(old, workflow)
+                self.write(path, workflow.replace(old, new, 1))
+                head = self.commit()
+                for event in ('pull_request', 'push'):
+                    checks = self.selected_checks(head, event)
+                    self.assertTrue(checks['onnx'])
+                    self.assertEqual(checks['onnx_required'], required)
+
+    def test_onnx_steps_can_supply_runtime_inputs_until_the_last_onnx_action(self):
+        path = ci_scope.ONNX_WORKFLOW
+        prepare = """      - uses: ./.github/actions/onnx-prepare-ort
+        with: {ort_ref: '${{ env.ORT_REF }}'}
+"""
+        build = '      - uses: ./.github/actions/onnx-build-katago\n'
+        override = '      - run: echo "ORT_REF=v1.28.0" >> "$GITHUB_ENV"\n'
+        setup_action = '      - uses: example/setup-runtime@v1\n'
+        header = 'env: {ORT_REF: original}\njobs:\n  build:\n    steps:\n'
+        self.write(path, header + prepare + build)
+        self.base = self.commit()
+        for steps, required in ((override + prepare + build, True),
+                                (prepare + setup_action + build, True),
+                                (prepare + build + override, False),
+                                (prepare + build.replace('- uses:', '- name: Build\n        uses:'), False)):
+            self.write(path, header + steps)
+            head = self.commit()
+            for event in ('pull_request', 'push'):
+                with self.subTest(steps=steps, event=event):
+                    self.assertEqual(self.selected_checks(head, event)['onnx_required'], required)
+
+    def test_onnx_status_edit_ignores_pin_change_only_on_target_branch(self):
+        path = ci_scope.ONNX_WORKFLOW
+        workflow = 'env: {ORT_REF: old}\njobs: {status: {name: suspended}}\n'
+        self.write(path, workflow)
+        ancestor = self.commit()
+        self.write(path, workflow.replace('suspended', 'not validated'))
+        head = self.commit()
+        self.git('checkout', '--detach', ancestor)
+        self.write(path, workflow.replace('ORT_REF: old', 'ORT_REF: new'))
+        self.base = self.commit()
+        self.assertFalse(self.selected_checks(head)['onnx_required'])
+        self.assertTrue(self.selected_checks(head, 'push')['onnx_required'])
+
+    def test_missing_or_unreadable_onnx_workflow_requires_validation(self):
+        path = ci_scope.ONNX_WORKFLOW
+        self.write(path, 'jobs: {}\n')
+        head = self.commit()
+        self.assertTrue(self.selected_checks(head)['onnx_required'])
+        self.base = head
+        self.write(path, 'jobs: [\n')
+        self.assertTrue(self.selected_checks(self.commit())['onnx_required'])
+        self.git('rm', path)
+        self.assertTrue(self.selected_checks(self.commit())['onnx_required'])
 
     def test_onnx_owned_changes_require_validation_on_pr_and_push(self):
         for name in ('cpp/neuralnet/onnxbackend.cpp', 'cpp/neuralnet/onnxmodelbuilder.h',
