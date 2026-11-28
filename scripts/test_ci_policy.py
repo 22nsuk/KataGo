@@ -124,13 +124,15 @@ class PolicyTests(unittest.TestCase):
 
     def test_windows_rocm_version_failure_cannot_be_overwritten_by_runtests(self):
         job = load('.github/workflows/build.yml')['jobs']['build-windows-rocm']
-        run = next(step['run'] for step in job['steps'] if step.get('name') == 'Run tests')
-        version = run.index(r'.\katago.exe version')
-        runtests = run.index(r'.\katago.exe runtests')
-        self.assertLess(version, runtests)
-        guard = run[version + len(r'.\katago.exe version'):runtests].strip()
-        self.assertRegex(guard, r'^if\s*\(\$LASTEXITCODE\s+-ne\s+0\)\s*\{\s*'
-                                r'(?:throw\s+"[^"\n]+"|exit\s+\$LASTEXITCODE)\s*\}$')
+        self.assertEqual(job.get('continue-on-error', 'false'), 'false')
+        commands = [r'.\katago.exe version', r'.\katago.exe runtests']
+        checks = [step for step in job['steps'] if step.get('run', '').strip() in commands]
+        self.assertEqual([step['run'].strip() for step in checks], commands)
+        for step in checks:
+            with self.subTest(command=step['run']):
+                self.assertEqual(step['working-directory'], 'cpp')
+                self.assertNotIn('if', step)
+                self.assertEqual(step.get('continue-on-error', 'false'), 'false')
 
     def test_compiler_cache_does_not_restore_cmake_state_or_skip_tests(self):
         cache = load('.github/actions/ccache/action.yml')

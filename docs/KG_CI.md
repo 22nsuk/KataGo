@@ -27,8 +27,8 @@ PR은 merge-base부터 head까지, push는 before/after 전체 차이를 읽습�
 검사를 보수적으로 유지합니다. CUDA의 PR/수동 전용 정책은 유지합니다.
 Board 검사의 import 경로에 포함되는 `python/katago/__init__.py`도 변경 범위에 넣어,
 패키지 초기화 변경만으로 Board 회귀 검사가 빠지지 않게 합니다.
-Windows ROCm은 `version`의 종료 코드를 즉시 검사하여 뒤의 `runtests` 성공이
-앞선 실행 실패를 덮어쓰지 않게 합니다.
+Windows ROCm은 `version`과 `runtests`를 각각 필수 단계로 실행합니다.
+`version`이 실패하면 작업이 실패하고 `runtests`는 실행되지 않습니다.
 
 호출자와 다섯 재사용 워크플로는 서로 다른 concurrency 그룹을 사용하고,
 **같은 PR의 오래된 실행만 취소**합니다. 다른 PR, `master` push,

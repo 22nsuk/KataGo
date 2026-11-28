@@ -237,12 +237,13 @@ jobs:
       run: |
         ninja
 
+    - name: Check KataGo version
+      working-directory: cpp
+      run: .\katago.exe version
+
     - name: Run tests
       working-directory: cpp
-      run: |
-        .\katago.exe version
-        if ($LASTEXITCODE -ne 0) { throw "katago version failed with exit code $LASTEXITCODE" }
-        .\katago.exe runtests
+      run: .\katago.exe runtests
 
   build-macos:
     needs: plan
