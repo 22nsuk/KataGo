@@ -14,6 +14,10 @@ import re
 import subprocess
 from typing import Iterable
 
+import yaml
+
+
+ONNX_WORKFLOW = '.github/workflows/onnx-backend.yml'
 
 BOARD_PATHS = (
     'python/katago/__init__.py', 'python/katago/game/**', 'python/tests/test_board_zobrist.py',
@@ -39,6 +43,20 @@ def requires_onnx_validation(paths: Iterable[str]) -> bool:
     # its missing coverage, but only ONNX-owned code requires it before merging.
     return any((name.lower().startswith('cpp/') and 'onnx' in name.lower())
                or fnmatchcase(name, '.github/actions/onnx-*/**') for name in paths)
+
+
+def onnx_runtime_inputs(revision: str, cwd: Path | None) -> tuple:
+    source = subprocess.check_output(['git', 'show', f'{revision}:{ONNX_WORKFLOW}'],
+                                     cwd=cwd, stderr=subprocess.PIPE)
+    workflow = yaml.load(source, Loader=yaml.BaseLoader)
+    providers = {}
+    for name, job in workflow['jobs'].items():
+        preparation = [(step.get('with'), step.get('env')) for step in job.get('steps', [])
+                       if step.get('uses') == './.github/actions/onnx-prepare-ort']
+        if preparation:
+            providers[name] = (job.get('env'), job.get('strategy'), job.get('runs-on'),
+                               job.get('container'), preparation)
+    return workflow.get('env'), providers
 
 
 def documentation_only(paths: Iterable[str]) -> bool:
@@ -74,13 +92,19 @@ def select_checks(event_name: str, event: dict, cwd: Path | None = None) -> tupl
             cwd=cwd, stderr=subprocess.PIPE,
         )
         paths = [os.fsdecode(name) for name in data.split(b'\0') if name]
-    except (KeyError, TypeError, OSError, subprocess.CalledProcessError):
+        onnx_required = requires_onnx_validation(paths)
+        if not onnx_required and ONNX_WORKFLOW in paths:
+            # Use the same authored range as the path diff, even on a diverged PR.
+            if event_name == 'pull_request':
+                base = subprocess.check_output(['git', 'merge-base', base, head], cwd=cwd,
+                                               stderr=subprocess.PIPE, text=True).strip()
+            onnx_required = onnx_runtime_inputs(base, cwd) != onnx_runtime_inputs(head, cwd)
+    except (KeyError, TypeError, AttributeError, yaml.YAMLError, OSError, subprocess.CalledProcessError):
         return all_checks(event_name), 'change set unavailable; keep coverage'
     if documentation_only(paths):
         return dict.fromkeys(all_checks(event_name), False), 'documentation-only change set'
     if not paths:
         return all_checks(event_name), 'empty change set; keep coverage'
-    onnx_required = requires_onnx_validation(paths)
     if any(name.startswith(('.github/', 'scripts/ci_', 'scripts/test_ci_')) for name in paths):
         checks = all_checks(event_name)
         checks['onnx_required'] = onnx_required
