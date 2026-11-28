@@ -101,6 +101,11 @@ namespace NeuralNet {
   // A ComputeContext should NOT be freed until all ComputeHandles created using it have also been freed.
   void freeComputeContext(ComputeContext* computeContext);
 
+#ifdef USE_ONNX_BACKEND
+  // Whether a synthetic first batch would specialize the session for the wrong shape.
+  bool requiresRealFirstBatch(const ComputeContext* context);
+#endif
+
   // Compute Handle -----------------------------------------------------------------
 
   // Any given thread should only ever create one of these at a time.

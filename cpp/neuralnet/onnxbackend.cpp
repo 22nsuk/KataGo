@@ -417,6 +417,12 @@ static bool shouldPadBatch(const ComputeContext* ctx, int serverThreadIdx) {
   return padsBatchForDevice(ctx->providerName, ctx->padBatchMode, threadDeviceType);
 }
 
+bool NeuralNet::requiresRealFirstBatch(const ComputeContext* ctx) {
+  // DirectML specializes each session for its first input shape. Its padding policy is
+  // the same on every device, so the default thread settings suffice here.
+  return ctx->providerName == "directml" && !shouldPadBatch(ctx, -1);
+}
+
 //--------------------------------------------------------------
 
 struct ComputeHandle {

@@ -170,7 +170,8 @@ NNEvaluator::NNEvaluator(
    currentDefaultSymmetry(defaultSymmetry),
    maxRowsToSendPerBatch(maxBatchSz),
    queryQueue(),
-   handleStartupLatch()
+   handleStartupLatch(),
+   firstBatchStartupLatch()
 {
   if(nnXLen > NNPos::MAX_BOARD_LEN)
     throw StringError("Maximum supported nnEval board size is " + Global::intToString(NNPos::MAX_BOARD_LEN));
@@ -494,6 +495,12 @@ void NNEvaluator::spawnServerThreads() {
   // Fresh each spawn, since a respawn may be for different batch sizes or settings that need
   // their own one-time library setup.
   handleStartupLatch = std::make_unique<ComputeHandleStartupLatch>();
+#ifdef USE_ONNX_BACKEND
+  if(computeContext != NULL && maxBatchSize > 1 && NeuralNet::requiresRealFirstBatch(computeContext))
+    firstBatchStartupLatch = std::make_unique<ComputeHandleStartupLatch>();
+  else
+    firstBatchStartupLatch.reset();
+#endif
 
   numServerThreadsStartingUp = numThreads;
   for(int i = 0; i<numThreads; i++) {
@@ -588,10 +595,9 @@ void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverT
   if(gpuHandle == NULL || debugSkipNeuralNet || loadedModel == NULL)
     return;
 
-  // Every backend gets one forward pass at batch size 1, so that libraries finish any one-time
-  // setup they defer to the first run while this thread still holds its ComputeHandleStartupLatch
-  // turn. On CUDA, transformer models also go through every batch size, since cuDNN lazily
-  // compiles an SDPA execution plan per batch size on first use.
+  // A single row triggers setup that libraries defer to the first run while this thread still
+  // holds its startup turn. CUDA transformer models also go through every batch size, since
+  // cuDNN lazily compiles an SDPA execution plan per batch size on first use.
   int warmupMaxBatchSize = 1;
 #if defined(USE_CUDA_BACKEND)
   if(NeuralNet::getModelDesc(loadedModel).hasAnyTransformerBlocks()) {
@@ -872,6 +878,7 @@ void NNEvaluator::serve(
   int64_t numBatchesHandledThisThread = 0;
   int64_t numRowsHandledThisThread = 0;
 
+  ComputeHandleStartupLatch* firstBatchLatch = firstBatchStartupLatch.get();
   ComputeHandle* gpuHandle = NULL;
   if(loadedModel != NULL) {
     ComputeHandleStartupLatch::Turn startupTurn(*handleStartupLatch);
@@ -887,7 +894,8 @@ void NNEvaluator::serve(
     );
 
     // Warm up lazily-compiled backend graphs before reporting this thread as started.
-    maybeWarmupComputeHandle(gpuHandle, serverThreadIdx);
+    if(firstBatchLatch == NULL)
+      maybeWarmupComputeHandle(gpuHandle, serverThreadIdx);
   }
 
   // Allocate input buffers only after createComputeHandle, which binds this thread to its GPU.
@@ -1018,7 +1026,17 @@ void NNEvaluator::serve(
         }
       }
 
-      NeuralNet::getOutput(gpuHandle, buf.inputBuffers, numRows, resultBufs.data(), outputBuf);
+      auto runBatch = [&]() {
+        NeuralNet::getOutput(gpuHandle, buf.inputBuffers, numRows, resultBufs.data(), outputBuf);
+      };
+      if(firstBatchLatch != NULL) {
+        // The first worker with queued rows runs alone. An idle worker never holds this turn.
+        ComputeHandleStartupLatch::Turn firstBatchTurn(*firstBatchLatch);
+        runBatch();
+        firstBatchLatch = NULL;
+      }
+      else
+        runBatch();
       testAssert(outputBuf.size() == numRows);
 
       m_numRowsProcessed.fetch_add(numRows, std::memory_order_relaxed);
