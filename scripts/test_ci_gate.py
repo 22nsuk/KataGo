@@ -115,12 +115,14 @@ class GateTests(unittest.TestCase):
         valid = completed(False)
         invalid = copy.deepcopy(valid)
         invalid['plan']['result'] = 'failure'
+        env = os.environ.copy()
+        env.pop('GITHUB_STEP_SUMMARY', None)
         for flags in ([], ['-O']):
             for needs, code in ((valid, 0), (invalid, 1)):
                 with self.subTest(flags=flags, code=code):
                     result = subprocess.run(
                         [sys.executable, '-B', *flags, str(Path(ci_gate.__file__).resolve())],
-                        env={**os.environ, 'CI_NEEDS': json.dumps(needs)},
+                        env={**env, 'CI_NEEDS': json.dumps(needs)},
                         capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, code, result.stderr)
                     self.assertEqual('All required CI checks passed' in result.stdout, code == 0)
