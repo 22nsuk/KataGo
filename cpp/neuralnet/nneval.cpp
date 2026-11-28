@@ -746,13 +746,6 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
           // with the buffers allocated only after createComputeHandle has bound this thread to
           // its GPU (see serve() for why the order matters).
           serverBuf = std::make_unique<NNServerBuf>(*this, loadedModel);
-          maybeWarmupComputeHandle(gpuHandle, threadIdx);
-          startupTurn.finish();
-          {
-            std::lock_guard<std::mutex> lock(bufferMutex);
-            if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
-              serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
-          }
 
           MiscNNInputParams nnInputParams;
           SGFMetadata sgfMeta;
@@ -794,6 +787,18 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
             out->nnYLen = nnYLen;
             out->whiteOwnerMap = NULL;
             outputs.push_back(out);
+          }
+
+          // Some backends specialize for the first batch shape. Warm up only the batch this
+          // benchmark will run, using its existing buffers, before admitting the other workers.
+          bool prevIsWarmup = NeuralNet::setIsWarmup(gpuHandle, true);
+          NeuralNet::getOutput(gpuHandle, serverBuf->inputBuffers, batchSize, resultBufs.data(), outputs);
+          NeuralNet::setIsWarmup(gpuHandle, prevIsWarmup);
+          startupTurn.finish();
+          {
+            std::lock_guard<std::mutex> lock(bufferMutex);
+            if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
+              serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
           }
 
           for(int i = 0; i < numWarmups; i++)
