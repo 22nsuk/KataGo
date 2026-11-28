@@ -123,6 +123,27 @@ jobs:
                     self.assertTrue(checks['onnx'])
                     self.assertEqual(checks['onnx_required'], required)
 
+    def test_onnx_steps_can_supply_runtime_inputs_until_the_last_onnx_action(self):
+        path = ci_scope.ONNX_WORKFLOW
+        prepare = """      - uses: ./.github/actions/onnx-prepare-ort
+        with: {ort_ref: '${{ env.ORT_REF }}'}
+"""
+        build = '      - uses: ./.github/actions/onnx-build-katago\n'
+        override = '      - run: echo "ORT_REF=v1.28.0" >> "$GITHUB_ENV"\n'
+        setup_action = '      - uses: example/setup-runtime@v1\n'
+        header = 'env: {ORT_REF: original}\njobs:\n  build:\n    steps:\n'
+        self.write(path, header + prepare + build)
+        self.base = self.commit()
+        for steps, required in ((override + prepare + build, True),
+                                (prepare + setup_action + build, True),
+                                (prepare + build + override, False),
+                                (prepare + build.replace('- uses:', '- name: Build\n        uses:'), False)):
+            self.write(path, header + steps)
+            head = self.commit()
+            for event in ('pull_request', 'push'):
+                with self.subTest(steps=steps, event=event):
+                    self.assertEqual(self.selected_checks(head, event)['onnx_required'], required)
+
     def test_onnx_status_edit_ignores_pin_change_only_on_target_branch(self):
         path = ci_scope.ONNX_WORKFLOW
         workflow = 'env: {ORT_REF: old}\njobs: {status: {name: suspended}}\n'

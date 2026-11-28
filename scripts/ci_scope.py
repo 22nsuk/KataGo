@@ -52,12 +52,17 @@ def onnx_runtime_inputs(revision: str, cwd: Path | None) -> tuple:
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
     providers = {}
     for name, job in workflow['jobs'].items():
-        action_inputs = [(step['uses'], step.get('with'), step.get('env'))
-                         for step in job.get('steps', []) if step.get('uses') in ONNX_RUNTIME_ACTIONS]
-        if action_inputs:
+        steps = job.get('steps', [])
+        runtime_steps = [i for i, step in enumerate(steps) if step.get('uses') in ONNX_RUNTIME_ACTIONS]
+        if runtime_steps:
+            # Any earlier script or action can publish inputs through GITHUB_ENV.
+            # Compare executable step definitions in order, through the last consumer.
+            inputs = [{key: value for key, value in step.items() if key != 'name'}
+                      for step in steps[:runtime_steps[-1] + 1]]
             matrix = job.get('strategy', {}).get('matrix')
-            providers[name] = (job.get('env'), matrix, job.get('runs-on'), job.get('container'), action_inputs)
-    return workflow.get('env'), providers
+            providers[name] = (job.get('env'), job.get('defaults'), matrix, job.get('runs-on'),
+                               job.get('container'), inputs)
+    return workflow.get('env'), workflow.get('defaults'), providers
 
 
 def documentation_only(paths: Iterable[str]) -> bool:
