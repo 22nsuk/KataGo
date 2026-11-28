@@ -39,11 +39,18 @@ def all_checks(event_name: str) -> dict[str, bool]:
 
 
 def requires_onnx_validation(paths: Iterable[str]) -> bool:
-    # This is an ownership boundary for the temporary suspension exception, not a
-    # dependency analysis. Shared C++/CMake changes still select ONNX and report
-    # its missing coverage, but only ONNX-owned code requires it before merging.
-    return any((name.lower().startswith('cpp/') and 'onnx' in name.lower())
-               or fnmatchcase(name, '.github/actions/onnx-*/**') for name in paths)
+    for name in paths:
+        if fnmatchcase(name, '.github/actions/onnx-*/**'):
+            return True
+        path = name.lower()
+        if path.startswith('cpp/') and 'onnx' in path:
+            # First-party engine sources can use the suspension report. Vendored code,
+            # tests and other ONNX inputs (e.g. schemas and models) need real validation.
+            if path.startswith(('cpp/external/', 'cpp/tests/')) or not path.endswith(
+                ('.cpp', '.h', '.hpp', '.inc')
+            ):
+                return True
+    return False
 
 
 def onnx_runtime_inputs(revision: str, cwd: Path | None) -> tuple:

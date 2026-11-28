@@ -168,14 +168,26 @@ jobs:
         self.git('rm', path)
         self.assertTrue(self.selected_checks(self.commit())['onnx_required'])
 
-    def test_onnx_owned_changes_require_validation_on_pr_and_push(self):
+    def test_onnx_engine_sources_select_suspension_report_on_pr_and_push(self):
         for name in ('cpp/neuralnet/onnxbackend.cpp', 'cpp/neuralnet/onnxmodelbuilder.h',
-                     'cpp/command/dumponnx.cpp', 'cpp/tests/testonnxmodelfile.cpp',
-                     'cpp/external/onnx/onnx.proto', 'cpp/tests/models/network.ONNX',
+                     'cpp/command/dumponnx.cpp'):
+            with self.subTest(path=name):
+                self.git('reset', '--hard', self.base)
+                self.write(name, '// engine source\n')
+                head = self.commit()
+                for event in ('pull_request', 'push'):
+                    self.assertEqual(self.selected_checks(head, event), {
+                        'native': True, 'onnx': True, 'cuda': event == 'pull_request',
+                        'board': False, 'onnx_required': False})
+
+    def test_onnx_inputs_still_require_validation_alongside_engine_sources(self):
+        for name in ('cpp/tests/testonnxmodelfile.cpp', 'cpp/tests/models/network.ONNX',
+                     'cpp/external/onnx/onnx.proto', 'cpp/external/onnx/vendor.h',
                      '.github/actions/onnx-prepare-ort/action.yml',
                      '.github/actions/onnx-build-katago/action.yml'):
             with self.subTest(path=name):
                 self.git('reset', '--hard', self.base)
+                self.write('cpp/neuralnet/onnxbackend.cpp', '// engine source\n')
                 self.write(name, '# changed\n')
                 head = self.commit()
                 for event in ('pull_request', 'push'):
@@ -183,16 +195,17 @@ jobs:
                     self.assertTrue(checks['onnx'])
                     self.assertTrue(checks['onnx_required'])
 
-    def test_onnx_deletion_or_rename_to_docs_still_requires_validation(self):
-        self.write('cpp/neuralnet/onnxbackend.cpp', '// backend\n')
+    def test_onnx_dependency_deletion_or_rename_to_engine_source_requires_validation(self):
+        path = 'cpp/external/onnx/schema.h'
+        self.write(path, '// schema\n')
         self.base = self.commit()
         for rename in (False, True):
             with self.subTest(rename=rename):
                 self.git('reset', '--hard', self.base)
                 if rename:
-                    self.git('mv', 'cpp/neuralnet/onnxbackend.cpp', 'README2.md')
+                    self.git('mv', path, 'cpp/onnx_schema.h')
                 else:
-                    self.git('rm', 'cpp/neuralnet/onnxbackend.cpp')
+                    self.git('rm', path)
                 head = self.commit()
                 for event in ('pull_request', 'push'):
                     self.assertTrue(self.selected_checks(head, event)['onnx_required'])
