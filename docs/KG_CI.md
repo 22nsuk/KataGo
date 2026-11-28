@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | CI | 모든 `master` 대상 PR와 `master` push | 변경 범위를 계산하고 아래 재사용 워크플로를 호출한 뒤, 항상 `ci-required`로 결과를 집계합니다. 수동 실행은 모든 기본 검사를 요구하므로 ONNX 중단 중에는 최종 체크가 실패합니다. |
 | Build and Test | CI가 항상 호출합니다. 문서만 바뀐 것이 확인될 때에만 6개 플랫폼 빌드를 건너뜁니다. | 가벼운 정책 검사와 OpenCL·Metal·ROCm 빌드 및 `runtests`를 유지합니다. GPU 실기 승인이 아닙니다. |
-| Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
+| Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
 | Windows CUDA source bundles | C++·번들 스크립트·잠금 파일·CI 설정 변경 PR에서 CI가 호출합니다. | CUDA 12·13 프로필을 모두 빌드·검사합니다. `master` push는 중복 번들을 만들지 않으며, 릴리스 소스 검증은 별도로 수동 실행합니다. |
 | Python board regressions | 바둑판 코드·테스트·`python/katago/__init__.py`·상위 conftest·pytest 설정 또는 CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | Python 3.12에서 Board 해시·캡처 undo 회귀를 실행합니다. |
@@ -204,6 +204,20 @@ python3 -B -m unittest discover -s scripts -p test_windows_cuda_bundle.py -v
 확인합니다. gate 회귀는 명시적인 중단 예외와 직접 ONNX 변경 차단을 구분하고,
 상태 출력 없는 성공과 선택된 검사의 실패·취소·생략·결과 누락을 거부하는지 검사합니다.
 이 로컬 검사는 실제 플랫폼 CI 실행이나 중단 중 수행하지 않은 ONNX 검증을 대신하지 않습니다.
+
+NN 초기화 회귀는 실제 Eigen 모델로 `benchmarknn`의 NN 작업 스레드 1개·4개를 실행해
+준비 완료와 측정 시작 장벽을 통과하는지 확인합니다. 이어 같은 `benchmark` 프로세스에서
+검색 스레드 수를 1→4→2로 바꾸어 NN 작업 스레드 종료·재생성 후에도 실제 탐색이 완료되는지
+검사합니다. 각 실행은 120초로 제한하며 실패·시간 초과 시 로그를 보존하고, 모두 통과한
+경우에만 엔진·모델 해시를 포함한 결과를 기록합니다. 증거는 `root-reuse-proof`의
+`nn-startup-proof`에 보관합니다. 이는 공통 시작·재시작 경로의 CPU 검증이며 cuDNN의
+다중 GPU 초기화 문제를 실제 GPU에서 재현·해소했음을 뜻하지 않습니다.
+
+```sh
+python3 python/test_nn_startup.py --engine build-eigen/katago \
+  --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+  --output nn-startup-proof
+```
 
 분석 출력 필터 회귀는 실제 엔진으로 흑·백, `lz-analyze`·`kata-analyze`,
 대칭 가지치기 켜짐·꺼짐에서 `minmoves`·`maxmoves`를 검사합니다. 최소 개수를 채우는
