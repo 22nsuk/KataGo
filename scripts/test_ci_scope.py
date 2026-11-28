@@ -51,20 +51,21 @@ class ScopeTests(unittest.TestCase):
         self.write('cpp/main.cpp', 'changed engine\n')
         head = self.commit()
         self.assertEqual(self.selected_checks(head),
-                         {'native': True, 'onnx': True, 'cuda': True, 'board': False})
+                         {'native': True, 'onnx': True, 'cuda': True, 'board': False, 'onnx_required': False})
         self.assertEqual(self.selected_checks(head, 'push'),
-                         {'native': True, 'onnx': True, 'cuda': False, 'board': False})
+                         {'native': True, 'onnx': True, 'cuda': False, 'board': False, 'onnx_required': False})
 
     def test_probe_changes_require_cpu_without_backend_rebuilds(self):
         self.write('python/test_gtp_analysis_filter.py', '# test\n')
         self.assertEqual(self.selected_checks(self.commit()),
-                         {'native': True, 'onnx': False, 'cuda': False, 'board': False})
+                         {'native': True, 'onnx': False, 'cuda': False, 'board': False, 'onnx_required': False})
 
     def test_board_and_ancestor_hooks_select_board_regression(self):
-        for name in ('python/katago/game/board.py', 'python/tests/test_board_zobrist.py',
+        for name in ('python/katago/__init__.py', 'python/katago/game/board.py', 'python/tests/test_board_zobrist.py',
                      'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
                      'pytest.ini', 'python/pytest.ini'):
             with self.subTest(path=name):
+                self.git('reset', '--hard', self.base)
                 self.write(name, '# changed\n')
                 head = self.commit()
                 for event in ('pull_request', 'push'):
@@ -76,16 +77,64 @@ class ScopeTests(unittest.TestCase):
 
     def test_ci_changes_and_missing_history_keep_all_pr_checks(self):
         for name in ('.github/workflows/ci.yml', '.github/actions/ccache/action.yml',
-                     'scripts/ci_gate.py', 'scripts/test_ci_gate.py'):
+                     '.github/workflows/onnx-backend.yml', 'scripts/ci_gate.py', 'scripts/test_ci_gate.py'):
+            self.git('reset', '--hard', self.base)
             self.write(name, '# changed\n')
-            self.assertTrue(all(self.selected_checks(self.commit()).values()))
+            self.assertEqual(self.selected_checks(self.commit()),
+                             {**ci_scope.all_checks('pull_request'), 'onnx_required': False})
         self.assertTrue(all(ci_scope.select_checks('pull_request', {}, self.root)[0].values()))
         self.assertTrue(all(ci_scope.select_checks('workflow_dispatch', {}, self.root)[0].values()))
 
     def test_cuda_packaging_changes_select_bundles(self):
         self.write('scripts/windows_cuda13.lock.json', '{}\n')
         self.assertEqual(self.selected_checks(self.commit()),
-                         {'native': True, 'onnx': False, 'cuda': True, 'board': False})
+                         {'native': True, 'onnx': False, 'cuda': True, 'board': False, 'onnx_required': False})
+
+    def test_onnx_owned_changes_require_validation_on_pr_and_push(self):
+        for name in ('cpp/neuralnet/onnxbackend.cpp', 'cpp/neuralnet/onnxmodelbuilder.h',
+                     'cpp/command/dumponnx.cpp', 'cpp/tests/testonnxmodelfile.cpp',
+                     'cpp/external/onnx/onnx.proto', 'cpp/tests/models/network.ONNX',
+                     '.github/actions/onnx-prepare-ort/action.yml',
+                     '.github/actions/onnx-build-katago/action.yml'):
+            with self.subTest(path=name):
+                self.git('reset', '--hard', self.base)
+                self.write(name, '# changed\n')
+                head = self.commit()
+                for event in ('pull_request', 'push'):
+                    checks = self.selected_checks(head, event)
+                    self.assertTrue(checks['onnx'])
+                    self.assertTrue(checks['onnx_required'])
+
+    def test_onnx_deletion_or_rename_to_docs_still_requires_validation(self):
+        self.write('cpp/neuralnet/onnxbackend.cpp', '// backend\n')
+        self.base = self.commit()
+        for rename in (False, True):
+            with self.subTest(rename=rename):
+                self.git('reset', '--hard', self.base)
+                if rename:
+                    self.git('mv', 'cpp/neuralnet/onnxbackend.cpp', 'README2.md')
+                else:
+                    self.git('rm', 'cpp/neuralnet/onnxbackend.cpp')
+                head = self.commit()
+                for event in ('pull_request', 'push'):
+                    self.assertTrue(self.selected_checks(head, event)['onnx_required'])
+
+    def test_shared_cmake_change_reports_onnx_scope_without_requiring_unavailable_validation(self):
+        self.write('cpp/CMakeLists.txt', '# shared build\n')
+        checks = self.selected_checks(self.commit())
+        self.assertTrue(checks['onnx'])
+        self.assertFalse(checks['onnx_required'])
+
+    def test_manual_unknown_empty_and_unreadable_changes_require_onnx_validation(self):
+        for event, data in (('workflow_dispatch', {}), ('unrecognized', {}),
+                            ('pull_request', {}), ('push', []),
+                            ('push', {'before': self.base, 'after': 'f' * 40}),
+                            ('push', {'before': self.base, 'after': self.base})):
+            with self.subTest(event=event, data=data):
+                checks, _ = ci_scope.select_checks(event, data, self.root)
+                self.assertTrue(checks['onnx'])
+                self.assertTrue(checks['onnx_required'])
+                self.assertEqual(checks['cuda'], event != 'push')
 
     def test_docs_only_pr_and_push_skip_native(self):
         self.write('README.md', 'new entry\n')
@@ -93,6 +142,7 @@ class ScopeTests(unittest.TestCase):
         head = self.commit()
         for event in ('pull_request', 'push'):
             self.assertFalse(self.selected(head, event))
+            self.assertFalse(self.selected_checks(head, event)['onnx_required'])
 
     def test_native_edit_and_deletion_require_builds(self):
         self.write('cpp/main.cpp', 'int main() { return 1; }\n')
@@ -144,7 +194,7 @@ class ScopeTests(unittest.TestCase):
                'GITHUB_OUTPUT': str(output)}
         subprocess.run([os.sys.executable, str(Path(ci_scope.__file__).resolve())],
                        cwd=self.root, env=env, check=True, stdout=subprocess.PIPE)
-        self.assertEqual(output.read_text(), 'native=false\nonnx=false\ncuda=false\nboard=false\n')
+        self.assertEqual(output.read_text(), 'native=false\nonnx=false\ncuda=false\nboard=false\nonnx_required=false\n')
 
     def test_pr_merge_base_avoids_unrelated_base_branch_changes(self):
         self.git('checkout', '-qb', 'feature')

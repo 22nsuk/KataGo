@@ -16,7 +16,7 @@ from typing import Iterable
 
 
 BOARD_PATHS = (
-    'python/katago/game/**', 'python/tests/test_board_zobrist.py',
+    'python/katago/__init__.py', 'python/katago/game/**', 'python/tests/test_board_zobrist.py',
     'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
     'pytest.ini', 'python/pytest.ini',
 )
@@ -28,7 +28,17 @@ CUDA_PATHS = (
 
 def all_checks(event_name: str) -> dict[str, bool]:
     # CUDA packages remain a PR/manual release check, not a second build on merge.
-    return {'native': True, 'onnx': True, 'cuda': event_name != 'push', 'board': True}
+    # An unknown change set or full manual run cannot use the ONNX suspension exception.
+    return {'native': True, 'onnx': True, 'cuda': event_name != 'push', 'board': True,
+            'onnx_required': True}
+
+
+def requires_onnx_validation(paths: Iterable[str]) -> bool:
+    # This is an ownership boundary for the temporary suspension exception, not a
+    # dependency analysis. Shared C++/CMake changes still select ONNX and report
+    # its missing coverage, but only ONNX-owned code requires it before merging.
+    return any((name.lower().startswith('cpp/') and 'onnx' in name.lower())
+               or fnmatchcase(name, '.github/actions/onnx-*/**') for name in paths)
 
 
 def documentation_only(paths: Iterable[str]) -> bool:
@@ -68,13 +78,19 @@ def select_checks(event_name: str, event: dict, cwd: Path | None = None) -> tupl
         return all_checks(event_name), 'change set unavailable; keep coverage'
     if documentation_only(paths):
         return dict.fromkeys(all_checks(event_name), False), 'documentation-only change set'
-    if not paths or any(name.startswith(('.github/', 'scripts/ci_', 'scripts/test_ci_')) for name in paths):
-        return all_checks(event_name), 'CI policy or empty change set; keep coverage'
+    if not paths:
+        return all_checks(event_name), 'empty change set; keep coverage'
+    onnx_required = requires_onnx_validation(paths)
+    if any(name.startswith(('.github/', 'scripts/ci_', 'scripts/test_ci_')) for name in paths):
+        checks = all_checks(event_name)
+        checks['onnx_required'] = onnx_required
+        return checks, 'CI policy change set; keep coverage'
     return {
         'native': True,
         'onnx': any(name.startswith('cpp/') for name in paths),
         'cuda': event_name != 'push' and any(fnmatchcase(name, pattern) for name in paths for pattern in CUDA_PATHS),
         'board': any(fnmatchcase(name, pattern) for name in paths for pattern in BOARD_PATHS),
+        'onnx_required': onnx_required,
     }, 'code change set; native coverage plus affected backend and board checks'
 
 

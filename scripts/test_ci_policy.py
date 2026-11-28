@@ -4,8 +4,12 @@ PyYAML is pinned in the lightweight plan job. BaseLoader avoids YAML 1.1 treatin
 GitHub's `on` key as a boolean. This is not a replacement for actionlint or CI.
 """
 import ast
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -19,14 +23,11 @@ def load(path):
 
 
 class PolicyTests(unittest.TestCase):
-    def cuda_runs(self, event, result, output, cancelled=False):
+    def condition_runs(self, condition, values):
         # Evaluate the actual YAML condition for fixed lowercase string/boolean
         # inputs; this deliberately does not emulate the full Actions runtime.
-        condition = load('.github/workflows/ci.yml')['jobs']['cuda']['if']
-        self.assertIn('cancelled()', condition, 'Keep the explicit status check after plan failure')
         expression = condition.removeprefix('${{').removesuffix('}}')
-        for token, value in {'github.event_name': event, 'needs.plan.result': result,
-                             'needs.plan.outputs.cuda': output, 'cancelled()': cancelled}.items():
+        for token, value in values.items():
             expression = expression.replace(token, repr(value))
         expression = expression.replace('&&', ' and ').replace('||', ' or ')
         expression = re.sub(r'!(?!=)', ' not ', expression).strip()
@@ -34,8 +35,19 @@ class PolicyTests(unittest.TestCase):
         for node in ast.walk(tree):
             self.assertIsInstance(node, (ast.Expression, ast.BoolOp, ast.And, ast.Or,
                                          ast.UnaryOp, ast.Not, ast.Compare, ast.Eq,
-                                         ast.NotEq, ast.Constant))
-        return eval(compile(tree, '<cuda job condition>', 'eval'), {'__builtins__': {}})
+                                         ast.NotEq, ast.Constant, ast.Name, ast.Load))
+            if isinstance(node, ast.Name):
+                self.assertIn(node.id, ('true', 'false'))
+        return eval(compile(tree, '<job condition>', 'eval'), {'__builtins__': {}},
+                    {'true': True, 'false': False})
+
+    def cuda_runs(self, event, result, output, cancelled=False):
+        condition = load('.github/workflows/ci.yml')['jobs']['cuda']['if']
+        self.assertIn('cancelled()', condition, 'Keep the explicit status check after plan failure')
+        return self.condition_runs(condition, {
+            'github.event_name': event, 'needs.plan.result': result,
+            'needs.plan.outputs.cuda': output, 'cancelled()': cancelled,
+        })
 
     def test_cuda_never_runs_on_push_even_when_plan_fails(self):
         for result in ('success', 'failure', 'cancelled', 'skipped'):
@@ -78,6 +90,8 @@ class PolicyTests(unittest.TestCase):
         for event in ('pull_request', 'push'):
             self.assertEqual(workflow['on'][event], {'branches': ['master']})
         jobs = workflow['jobs']
+        self.assertEqual(jobs['plan']['outputs']['onnx_required'],
+                         '${{ steps.scope.outputs.onnx_required }}')
         gate = jobs['ci-required']
         self.assertEqual(gate['name'], 'ci-required')
         self.assertEqual(gate['if'], '${{ always() }}')
@@ -115,6 +129,15 @@ class PolicyTests(unittest.TestCase):
                 test_steps = [step for step in job['steps'] if step.get('name') == 'Run tests']
                 self.assertEqual(len(test_steps), 1)
                 self.assertNotIn('if', test_steps[0])
+
+    def test_windows_rocm_version_failure_cannot_be_overwritten_by_runtests(self):
+        job = load('.github/workflows/build.yml')['jobs']['build-windows-rocm']
+        run = next(step['run'] for step in job['steps'] if step.get('name') == 'Run tests')
+        version = run.index(r'.\katago.exe version')
+        runtests = run.index(r'.\katago.exe runtests')
+        self.assertLess(version, runtests)
+        self.assertRegex(run[version:runtests],
+                         r'if\s*\(\$LASTEXITCODE\s+-ne\s+0\)\s*\{\s*(?:throw|exit)\b')
 
     def test_compiler_cache_does_not_restore_cmake_state_or_skip_tests(self):
         cache = load('.github/actions/ccache/action.yml')
@@ -182,10 +205,105 @@ class PolicyTests(unittest.TestCase):
     def test_expensive_onnx_builds_require_explicit_opt_in(self):
         workflow = load('.github/workflows/onnx-backend.yml')
         self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['include_slow']['default'], 'false')
-        self.assertNotIn('if', workflow['jobs']['build-fast'])
         for name in ('build-slow', 'build-tensorrt'):
             self.assertIn('inputs.include_slow', workflow['jobs'][name]['if'])
             self.assertIn("github.event_name == 'workflow_dispatch'", workflow['jobs'][name]['if'])
+
+    def test_suspended_onnx_blocks_every_build_before_runner_or_container_setup(self):
+        jobs = load('.github/workflows/onnx-backend.yml')['jobs']
+        self.assertEqual(set(jobs), {'status', 'build-fast', 'build-slow', 'build-tensorrt'})
+        for name, job in jobs.items():
+            if name == 'status':
+                continue
+            self.assertIn('if', job, 'Suspension must guard the whole job, including cache hits')
+            for event in ('pull_request', 'push', 'workflow_call', 'workflow_dispatch'):
+                for include_slow in (False, True):
+                    with self.subTest(job=name, event=event, include_slow=include_slow):
+                        self.assertFalse(self.condition_runs(job['if'], {
+                            'github.event_name': event, 'inputs.include_slow': include_slow,
+                        }))
+
+    def test_suspension_report_produces_the_workflow_marker_without_runtime_tools(self):
+        workflow = load('.github/workflows/onnx-backend.yml')
+        self.assertEqual(workflow['on']['workflow_call']['outputs']['validation']['value'],
+                         '${{ jobs.status.outputs.validation }}')
+        status = workflow['jobs']['status']
+        for field in ('if', 'needs', 'uses', 'container', 'services', 'continue-on-error'):
+            self.assertNotIn(field, status)
+        output_source = re.fullmatch(r'\$\{\{\s*steps\.([\w-]+)\.outputs\.validation\s*\}\}',
+                                     status['outputs']['validation'])
+        self.assertIsNotNone(output_source, 'The job output must come from the reporting step')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            commands = root / 'bin'
+            commands.mkdir()
+            # The report needs only shell builtins and cat. An empty workspace and
+            # this PATH prevent it from depending on checkout, downloads or runtimes.
+            shutil.copy2(shutil.which('cat'), commands / 'cat')
+            summary = root / 'summary.md'
+            step_outputs = {}
+            for index, step in enumerate(status['steps']):
+                for field in ('uses', 'if', 'continue-on-error'):
+                    self.assertNotIn(field, step)
+                self.assertEqual(step['shell'], 'bash')
+                output = root / f'output-{index}.txt'
+                result = subprocess.run(
+                    [shutil.which('bash'), '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step['run']],
+                    cwd=root, env={'PATH': str(commands), 'GITHUB_OUTPUT': str(output),
+                                   'GITHUB_STEP_SUMMARY': str(summary)},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                step_outputs[step.get('id')] = dict(line.split('=', 1) for line in
+                                                  output.read_text().splitlines()) if output.exists() else {}
+            self.assertEqual(step_outputs[output_source[1]]['validation'], 'suspended')
+            self.assertIn('NOT VALIDATED', summary.read_text())
+            self.assertFalse((root / 'deps').exists())
+            self.assertFalse((root / 'release').exists())
+
+    def test_tensorrt_checks_out_the_dispatch_sha_after_the_branch_advances(self):
+        job = load('.github/workflows/onnx-backend.yml')['jobs']['build-tensorrt']
+        bootstrap = next(step['run'] for step in job['steps']
+                         if step.get('name', '').startswith('Bootstrap container'))
+        lines = bootstrap.splitlines()
+        start = next(index for index, line in enumerate(lines)
+                     if re.match(r'\s*git (?:init|clone)\b', line))
+        checkout = '\n'.join(lines[start:])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            origin = root / 'origin'
+            # Rewrite only the remote URL to a local origin and reject every network
+            # transport. Run the workflow's actual checkout commands unchanged.
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            env.update(GIT_CONFIG_GLOBAL=str(root / 'gitconfig'), GIT_CONFIG_NOSYSTEM='1',
+                       GIT_ALLOW_PROTOCOL='file', GIT_CONFIG_COUNT='1',
+                       GIT_CONFIG_KEY_0=f'url.{origin.as_uri()}.insteadOf',
+                       GIT_CONFIG_VALUE_0='https://github.com/ci-fixture/KataGo.git',
+                       GITHUB_REPOSITORY='ci-fixture/KataGo', GITHUB_REF_NAME='master')
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], env=env, text=True,
+                                               stderr=subprocess.PIPE, timeout=10).strip()
+
+            git('init', '-q', '--initial-branch=master', str(origin))
+            for message in ('requested revision', 'new branch tip'):
+                git('-C', str(origin), '-c', 'user.name=CI Test', '-c', 'user.email=ci@example.invalid',
+                    'commit', '--allow-empty', '-qm', message)
+                if message == 'requested revision':
+                    requested = git('-C', str(origin), 'rev-parse', 'HEAD')
+            self.assertNotEqual(git('-C', str(origin), 'rev-parse', 'HEAD'), requested)
+            for source_sha in (requested, '0' * 40):
+                with self.subTest(source_sha=source_sha):
+                    workspace = root / source_sha
+                    workspace.mkdir()
+                    result = subprocess.run(
+                        ['sh', '-e', '-c', checkout], cwd=workspace,
+                        env={**env, 'GITHUB_SHA': source_sha, 'GITHUB_WORKSPACE': str(workspace)},
+                        capture_output=True, text=True, timeout=15)
+                    if source_sha == requested:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(git('-C', str(workspace), 'rev-parse', 'HEAD'), requested)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, 'Missing source SHA must fail checkout')
 
     def test_fork_entrypoint_links_exist(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
