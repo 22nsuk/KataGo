@@ -21,6 +21,7 @@ jobs:
     outputs:
       engine: ${{ steps.scope.outputs.native }}
       onnx: ${{ steps.scope.outputs.onnx }}
+      onnx_required: ${{ steps.scope.outputs.onnx_required }}
       cuda: ${{ steps.scope.outputs.cuda }}
       board: ${{ steps.scope.outputs.board }}
     steps:
@@ -28,6 +29,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Install the workflow parser for scope selection
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
       - name: Select checks from complete Git history
         id: scope
         run: python3 -B scripts/ci_scope.py
@@ -67,7 +70,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Require every selected check to succeed
+      - name: Enforce required checks and ONNX validation policy
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
         run: python3 -B scripts/ci_gate.py

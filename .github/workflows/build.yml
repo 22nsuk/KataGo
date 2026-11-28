@@ -237,11 +237,13 @@ jobs:
       run: |
         ninja
 
+    - name: Check KataGo version
+      working-directory: cpp
+      run: .\katago.exe version
+
     - name: Run tests
       working-directory: cpp
-      run: |
-        .\katago.exe version
-        .\katago.exe runtests
+      run: .\katago.exe runtests
 
   build-macos:
     needs: plan

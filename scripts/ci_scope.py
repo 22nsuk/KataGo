@@ -14,9 +14,14 @@ import re
 import subprocess
 from typing import Iterable
 
+import yaml
+
+
+ONNX_WORKFLOW = '.github/workflows/onnx-backend.yml'
+ONNX_RUNTIME_ACTIONS = ('./.github/actions/onnx-prepare-ort', './.github/actions/onnx-build-katago')
 
 BOARD_PATHS = (
-    'python/katago/game/**', 'python/tests/test_board_zobrist.py',
+    'python/katago/__init__.py', 'python/katago/game/**', 'python/tests/test_board_zobrist.py',
     'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
     'pytest.ini', 'python/pytest.ini',
 )
@@ -28,7 +33,36 @@ CUDA_PATHS = (
 
 def all_checks(event_name: str) -> dict[str, bool]:
     # CUDA packages remain a PR/manual release check, not a second build on merge.
-    return {'native': True, 'onnx': True, 'cuda': event_name != 'push', 'board': True}
+    # An unknown change set or full manual run cannot use the ONNX suspension exception.
+    return {'native': True, 'onnx': True, 'cuda': event_name != 'push', 'board': True,
+            'onnx_required': True}
+
+
+def requires_onnx_validation(paths: Iterable[str]) -> bool:
+    # This is an ownership boundary for the temporary suspension exception, not a
+    # dependency analysis. Shared C++/CMake changes still select ONNX and report
+    # its missing coverage, but only ONNX-owned code requires it before merging.
+    return any((name.lower().startswith('cpp/') and 'onnx' in name.lower())
+               or fnmatchcase(name, '.github/actions/onnx-*/**') for name in paths)
+
+
+def onnx_runtime_inputs(revision: str, cwd: Path | None) -> tuple:
+    source = subprocess.check_output(['git', 'show', f'{revision}:{ONNX_WORKFLOW}'],
+                                     cwd=cwd, stderr=subprocess.PIPE)
+    workflow = yaml.load(source, Loader=yaml.BaseLoader)
+    providers = {}
+    for name, job in workflow['jobs'].items():
+        steps = job.get('steps', [])
+        runtime_steps = [i for i, step in enumerate(steps) if step.get('uses') in ONNX_RUNTIME_ACTIONS]
+        if runtime_steps:
+            # Any earlier script or action can publish inputs through GITHUB_ENV.
+            # Compare executable step definitions in order, through the last consumer.
+            inputs = [{key: value for key, value in step.items() if key != 'name'}
+                      for step in steps[:runtime_steps[-1] + 1]]
+            matrix = job.get('strategy', {}).get('matrix')
+            providers[name] = (job.get('env'), job.get('defaults'), matrix, job.get('runs-on'),
+                               job.get('container'), inputs)
+    return workflow.get('env'), workflow.get('defaults'), providers
 
 
 def documentation_only(paths: Iterable[str]) -> bool:
@@ -64,17 +98,29 @@ def select_checks(event_name: str, event: dict, cwd: Path | None = None) -> tupl
             cwd=cwd, stderr=subprocess.PIPE,
         )
         paths = [os.fsdecode(name) for name in data.split(b'\0') if name]
-    except (KeyError, TypeError, OSError, subprocess.CalledProcessError):
+        onnx_required = requires_onnx_validation(paths)
+        if not onnx_required and ONNX_WORKFLOW in paths:
+            # Use the same authored range as the path diff, even on a diverged PR.
+            if event_name == 'pull_request':
+                base = subprocess.check_output(['git', 'merge-base', base, head], cwd=cwd,
+                                               stderr=subprocess.PIPE, text=True).strip()
+            onnx_required = onnx_runtime_inputs(base, cwd) != onnx_runtime_inputs(head, cwd)
+    except (KeyError, TypeError, AttributeError, yaml.YAMLError, OSError, subprocess.CalledProcessError):
         return all_checks(event_name), 'change set unavailable; keep coverage'
     if documentation_only(paths):
         return dict.fromkeys(all_checks(event_name), False), 'documentation-only change set'
-    if not paths or any(name.startswith(('.github/', 'scripts/ci_', 'scripts/test_ci_')) for name in paths):
-        return all_checks(event_name), 'CI policy or empty change set; keep coverage'
+    if not paths:
+        return all_checks(event_name), 'empty change set; keep coverage'
+    if any(name.startswith(('.github/', 'scripts/ci_', 'scripts/test_ci_')) for name in paths):
+        checks = all_checks(event_name)
+        checks['onnx_required'] = onnx_required
+        return checks, 'CI policy change set; keep coverage'
     return {
         'native': True,
         'onnx': any(name.startswith('cpp/') for name in paths),
         'cuda': event_name != 'push' and any(fnmatchcase(name, pattern) for name in paths for pattern in CUDA_PATHS),
         'board': any(fnmatchcase(name, pattern) for name in paths for pattern in BOARD_PATHS),
+        'onnx_required': onnx_required,
     }, 'code change set; native coverage plus affected backend and board checks'
 
 

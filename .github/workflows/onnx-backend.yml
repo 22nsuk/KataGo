@@ -21,11 +21,21 @@
 # Adding a backend takes one more matrix row plus teaching onnx-prepare-ort to fetch or build
 # its ORT, and extending the release-staging step in onnx-build-katago if it ships extra
 # runtimes.
+#
+# TEMPORARILY SUSPENDED, following upstream d743f217ddc76c323f8fa46a51960b0c9ea1f662.
+# The status job reports missing validation; it does not run or approve ONNX Runtime.
+# Every build is blocked before runner/container setup, cache restore or downloads,
+# including manual include_slow=true. See docs/KG_CI.md for the merge exception and
+# the evidence/cache reset required before restoring these jobs and their gate.
 
 name: ONNX backend build & test
 
 on:
   workflow_call:
+    outputs:
+      validation:
+        description: ONNX validation state; suspended does not mean tests passed.
+        value: ${{ jobs.status.outputs.validation }}
     inputs:
       include_slow:
         type: boolean
@@ -33,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       include_slow:
-        description: Also build OpenVINO and TensorRT ONNX Runtime from source.
+        description: Also build OpenVINO and TensorRT after ONNX validation is restored. Currently suspended.
         type: boolean
         default: false
 
@@ -53,7 +63,33 @@ env:
   OV_VERSION: 2026.2.1
 
 jobs:
+  status:
+    name: ONNX suspended (not validated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      validation: ${{ steps.suspension.outputs.validation }}
+    steps:
+      - name: Report suspended ONNX validation
+        id: suspension
+        shell: bash
+        run: |
+          echo 'validation=suspended' >> "$GITHUB_OUTPUT"
+          echo '::warning::ONNX validation is suspended. No ONNX Runtime was restored, downloaded, built or executed. See docs/KG_CI.md.'
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ## ONNX: SUSPENDED — NOT VALIDATED
+
+          CPU, DirectML, OpenVINO and TensorRT builds and tests are disabled, including manual runs.
+          No ONNX Runtime cache is restored and no runtime or ONNX artifact is produced.
+          This successful status report is not a successful ONNX test.
+
+          Suspension follows [upstream d743f217](https://github.com/lightvector/KataGo/commit/d743f217ddc76c323f8fa46a51960b0c9ea1f662).
+          See `docs/KG_CI.md` for the temporary merge policy and restoration requirements.
+          EOF
+
   build-fast:
+    # Intentional constant-false quarantine; do not remove to satisfy a lint warning.
+    if: false
     name: ${{ matrix.ep }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -103,7 +139,7 @@ jobs:
 
   build-slow:
     # from-source ORT builds (1-3h) only on manual dispatch with include_slow=true.
-    if: github.event_name == 'workflow_dispatch' && inputs.include_slow
+    if: false && github.event_name == 'workflow_dispatch' && inputs.include_slow
     name: ${{ matrix.ep }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
@@ -158,7 +194,7 @@ jobs:
     # combo ORT is built/tested against), so the CUDA/cuDNN/TensorRT SDKs are preinstalled
     # and no SDK install step is needed. github-hosted runners have no GPU, so this job
     # verifies build + EP wiring only; real GPU inference is validated on a GPU machine.
-    if: github.event_name == 'workflow_dispatch' && inputs.include_slow
+    if: false && github.event_name == 'workflow_dispatch' && inputs.include_slow
     runs-on: ubuntu-latest
     timeout-minutes: 300
     container:
