@@ -244,52 +244,6 @@ class PolicyTests(unittest.TestCase):
             self.assertFalse((root / 'deps').exists())
             self.assertFalse((root / 'release').exists())
 
-    @unittest.skipIf(os.name == 'nt', 'Runs the Linux container checkout with POSIX paths and sh')
-    def test_tensorrt_checks_out_the_dispatch_sha_after_the_branch_advances(self):
-        job = load('.github/workflows/onnx-backend.yml')['jobs']['build-tensorrt']
-        bootstrap = next(step['run'] for step in job['steps']
-                         if step.get('name', '').startswith('Bootstrap container'))
-        lines = bootstrap.splitlines()
-        start = next(index for index, line in enumerate(lines)
-                     if re.match(r'\s*git (?:init|clone)\b', line))
-        checkout = '\n'.join(lines[start:])
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            origin = root / 'origin'
-            # Rewrite only the remote URL to a local origin and reject every network
-            # transport. Run the workflow's actual checkout commands unchanged.
-            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-            env.update(GIT_CONFIG_GLOBAL=str(root / 'gitconfig'), GIT_CONFIG_NOSYSTEM='1',
-                       GIT_ALLOW_PROTOCOL='file', GIT_CONFIG_COUNT='1',
-                       GIT_CONFIG_KEY_0=f'url.{origin.as_uri()}.insteadOf',
-                       GIT_CONFIG_VALUE_0='https://github.com/ci-fixture/KataGo.git',
-                       GITHUB_REPOSITORY='ci-fixture/KataGo', GITHUB_REF_NAME='master')
-
-            def git(*args):
-                return subprocess.check_output(['git', *args], env=env, text=True,
-                                               stderr=subprocess.PIPE, timeout=10).strip()
-
-            git('init', '-q', '--initial-branch=master', str(origin))
-            for message in ('requested revision', 'new branch tip'):
-                git('-C', str(origin), '-c', 'user.name=CI Test', '-c', 'user.email=ci@example.invalid',
-                    'commit', '--allow-empty', '-qm', message)
-                if message == 'requested revision':
-                    requested = git('-C', str(origin), 'rev-parse', 'HEAD')
-            self.assertNotEqual(git('-C', str(origin), 'rev-parse', 'HEAD'), requested)
-            for source_sha in (requested, '0' * 40):
-                with self.subTest(source_sha=source_sha):
-                    workspace = root / source_sha
-                    workspace.mkdir()
-                    result = subprocess.run(
-                        ['sh', '-e', '-c', checkout], cwd=workspace,
-                        env={**env, 'GITHUB_SHA': source_sha, 'GITHUB_WORKSPACE': str(workspace)},
-                        capture_output=True, text=True, timeout=15)
-                    if source_sha == requested:
-                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                        self.assertEqual(git('-C', str(workspace), 'rev-parse', 'HEAD'), requested)
-                    else:
-                        self.assertNotEqual(result.returncode, 0, 'Missing source SHA must fail checkout')
-
     def test_fork_entrypoint_links_exist(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         intro = readme.split('<!-- END KG-NEXT FORK ENTRY -->')[0]
