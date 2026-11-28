@@ -18,6 +18,7 @@ import yaml
 
 
 ONNX_WORKFLOW = '.github/workflows/onnx-backend.yml'
+ONNX_RUNTIME_ACTIONS = ('./.github/actions/onnx-prepare-ort', './.github/actions/onnx-build-katago')
 
 BOARD_PATHS = (
     'python/katago/__init__.py', 'python/katago/game/**', 'python/tests/test_board_zobrist.py',
@@ -51,11 +52,11 @@ def onnx_runtime_inputs(revision: str, cwd: Path | None) -> tuple:
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
     providers = {}
     for name, job in workflow['jobs'].items():
-        preparation = [(step.get('with'), step.get('env')) for step in job.get('steps', [])
-                       if step.get('uses') == './.github/actions/onnx-prepare-ort']
-        if preparation:
-            providers[name] = (job.get('env'), job.get('strategy'), job.get('runs-on'),
-                               job.get('container'), preparation)
+        action_inputs = [(step['uses'], step.get('with'), step.get('env'))
+                         for step in job.get('steps', []) if step.get('uses') in ONNX_RUNTIME_ACTIONS]
+        if action_inputs:
+            matrix = job.get('strategy', {}).get('matrix')
+            providers[name] = (job.get('env'), matrix, job.get('runs-on'), job.get('container'), action_inputs)
     return workflow.get('env'), providers
 
 

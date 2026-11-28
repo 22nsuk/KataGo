@@ -90,33 +90,38 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(self.selected_checks(self.commit()),
                          {'native': True, 'onnx': False, 'cuda': True, 'board': False, 'onnx_required': False})
 
-    def test_onnx_workflow_pin_changes_require_validation_on_pr_and_push(self):
+    def test_onnx_workflow_runtime_and_scheduling_changes_on_pr_and_push(self):
         path = ci_scope.ONNX_WORKFLOW
         workflow = """\
 env: {ORT_REF: original}
 jobs:
   build:
     strategy:
-      matrix: {include: [{ep: cpu, ort_version: '1.0'}]}
+      matrix: {include: [{ep: directml, ort_version: '1.0'}]}
     container: {image: 'tensorrt:1'}
     steps:
       - uses: ./.github/actions/onnx-prepare-ort
         with: {ort_ref: '${{ env.ORT_REF }}', ort_version: '${{ matrix.ort_version }}'}
+      - uses: ./.github/actions/onnx-build-katago
+        with: {ep: '${{ matrix.ep }}'}
 """
         self.write(path, workflow)
         self.base = self.commit()
-        for old, new in (("ort_version: '1.0'", "ort_version: '1.1'"),
-                         ('ORT_REF: original', 'ORT_REF: other'),
-                         ('${{ env.ORT_REF }}', 'other-source'),
-                         ('tensorrt:1', 'tensorrt:2')):
-            with self.subTest(change=old):
+        for old, new, required in (("ort_version: '1.0'", "ort_version: '1.1'", True),
+                                   ('ORT_REF: original', 'ORT_REF: other', True),
+                                   ('${{ env.ORT_REF }}', 'other-source', True),
+                                   ('tensorrt:1', 'tensorrt:2', True),
+                                   ('${{ matrix.ep }}', 'cpu', True),
+                                   ('strategy:', 'strategy:\n      max-parallel: 1', False),
+                                   ('strategy:', 'strategy:\n      fail-fast: false', False)):
+            with self.subTest(change=new):
                 self.assertIn(old, workflow)
                 self.write(path, workflow.replace(old, new, 1))
                 head = self.commit()
                 for event in ('pull_request', 'push'):
                     checks = self.selected_checks(head, event)
                     self.assertTrue(checks['onnx'])
-                    self.assertTrue(checks['onnx_required'])
+                    self.assertEqual(checks['onnx_required'], required)
 
     def test_onnx_status_edit_ignores_pin_change_only_on_target_branch(self):
         path = ci_scope.ONNX_WORKFLOW

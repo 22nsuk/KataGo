@@ -100,9 +100,11 @@ ONNX 전용 경로는 `cpp/` 아래에서 대소문자를 구분하지 않고 `o
 CMake 변경도 ONNX에 영향을 줄 수 있지만 중단 중에는 그 부분이 미검증으로 남습니다.
 중단 정책 자체를 바꾸는 워크플로·scope·gate 변경은 일반 CI 변경으로 검토하고,
 회귀 검사를 통해 중단 경계와 다른 필수 검사가 유지되는지 확인합니다.
-`onnx-backend.yml`에서는 워크플로 환경 변수와 ORT 준비 작업의 환경 변수·행렬·컨테이너·action 입력을
-두 Git 리비전에서 비교합니다. CPU·DirectML 패키지 버전이나 소스 빌드의 `ORT_REF`만
-바꿔도 검증을 요구합니다. PR은 공통 조상과 head를, push는 변경 전후 커밋을 비교합니다.
+`onnx-backend.yml`에서는 워크플로 환경 변수와 ORT 준비·KataGo 빌드 작업의 환경 변수,
+빌드 행렬, 러너, 컨테이너, 두 action의 입력을 비교합니다. CPU·DirectML 패키지 버전,
+소스 빌드의 `ORT_REF`, 패키징에 전달하는 `ep` 중 하나만 바뀌어도 검증을 요구합니다.
+`max-parallel`이나 `fail-fast`만 바꾸면 일반 CI 변경으로 처리합니다.
+PR은 공통 조상과 head를, push는 변경 전후 커밋을 비교합니다.
 
 `ci-required`가 중단 예외를 인정하려면 `onnx_required=false`이고, ONNX 재사용
 워크플로 결과가 `success`이며, 출력이 정확히 `validation=suspended`여야 합니다.
