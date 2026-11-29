@@ -101,6 +101,11 @@ namespace NeuralNet {
   // A ComputeContext should NOT be freed until all ComputeHandles created using it have also been freed.
   void freeComputeContext(ComputeContext* computeContext);
 
+#ifdef USE_ONNX_BACKEND
+  // Whether a synthetic first batch would specialize the session for the wrong shape.
+  bool requiresRealFirstBatch(const ComputeContext* context);
+#endif
+
   // Compute Handle -----------------------------------------------------------------
 
   // Any given thread should only ever create one of these at a time.
@@ -125,9 +130,8 @@ namespace NeuralNet {
   bool isUsingFP16(const ComputeHandle* computeHandle);
 
   // Set whether the handle is currently being used in a warmup mode, returning the previous value.
-  // Currently only used during maybeWarmupComputeHandle to indicate for the CUDA backend that failures should
-  // be a bit more lenient: during warmup a failed cudnn SDPA execution falls back to the custom kernel and
-  // disables SDPA going forward, whereas outside of warmup such a failure is fatal.
+  // During warmup, a failed cuDNN SDPA execution falls back to the custom kernel and
+  // disables SDPA going forward. Outside of warmup such a failure is fatal.
   bool setIsWarmup(const ComputeHandle* computeHandle, bool isWarmup);
 
   //Input Buffers ---------------------------------------------------------------

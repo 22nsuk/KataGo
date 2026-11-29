@@ -16,6 +16,7 @@
 #include "../search/mutexpool.h"
 
 class NNEvaluator;
+class ComputeHandleStartupLatch;
 
 class NNCacheTable {
   struct Entry {
@@ -327,6 +328,12 @@ class NNEvaluator {
   // Queued up requests
   ThreadSafeQueue<NNResultBuf*> queryQueue;
 
+  // Makes one server thread build and warm up its compute handle before the others start theirs.
+  // Recreated on each spawnServerThreads. See ComputeHandleStartupLatch in nneval.cpp.
+  std::unique_ptr<ComputeHandleStartupLatch> handleStartupLatch;
+  // Used when warmup must wait for real work. All handles can report ready before any query.
+  std::unique_ptr<ComputeHandleStartupLatch> firstBatchStartupLatch;
+
   // Fill buf.row{Spatial,Global,Meta}Buf from a position. Shared by evaluate() and warmup.
   void fillRowBufs(
     const Board& board,
@@ -337,10 +344,8 @@ class NNEvaluator {
     NNResultBuf& buf
   ) const;
 
-  // Run a forward pass on this freshly-created handle for each batch size 1 to maxBatchSize, with an
-  // empty board. This pre-compiles any lazily-built backend graphs (e.g. cuDNN SDPA execution plans)
-  // so the first real searches aren't stalled. No-op unless this is a transformer model on a backend
-  // where warmup matters, and unless warmup is enabled.
+  // Warm up a new handle with an empty board when its first batch can be synthetic.
+  // CUDA transformer models exercise every batch size to precompile the cuDNN SDPA plans.
   // gpuHandle may be NULL (neural-net-less), in which case this is a no-op.
   void maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverThreadIdx);
 
