@@ -1075,6 +1075,54 @@ xoox..xo.
 
   //============================================================================
   {
+    //The white group on top has one liberty, which is also the move that captures the black stone below it.
+    //The answer should not depend on which stone of the group is queried.
+    const char* name = "Ladders 1 Lib, lone liberty is also a capture";
+    vector<Loc> buf;
+    Board board = Board::parseBoard(9,9,R"%%(
+oxooxx...
+...xo....
+..xo.....
+...x.....
+.........
+.........
+.........
+.........
+.........
+)%%");
+
+    out << endl;
+    Board startBoard = board;
+    for(int y = 0; y<board.y_size; y++) {
+      for(int x = 0; x<board.x_size; x++) {
+        Loc loc = Location::getLoc(x,y,board.x_size);
+        if(board.colors[loc] != C_EMPTY) {
+          out << (int)board.searchIsLadderCaptured(loc,true,buf);
+          testAssert(board.isEqualForTesting(startBoard,true,true));
+        }
+        else
+          out << ".";
+      }
+      out << endl;
+    }
+    out << endl;
+
+    string expected = R"%%(
+001100...
+...00....
+..00.....
+...0.....
+.........
+.........
+.........
+.........
+.........
+)%%";
+    expect(name,out,expected);
+  }
+
+  //============================================================================
+  {
     const char* name = "Ladders 2 Libs";
     vector<Loc> buf;
     vector<Loc> buf2;
@@ -1116,6 +1164,56 @@ xoox..xo.
 .....10..
 1110..01.
 .11.0.000
+
+)%%";
+    expect(name,out,expected);
+  }
+
+  //============================================================================
+  {
+    //The white chain at the bottom left has two liberties. In the attacker-first search, the defender's lone liberty
+    //at a deeper node is also a capture, which the released search mishandled for one of the two stones.
+    const char* name = "Ladders 2 Libs, lone liberty is also a capture deeper in the search";
+    vector<Loc> buf;
+    vector<Loc> buf2;
+    Board board = Board::parseBoard(9,9,R"%%(
+xo..x.o..
+......x.x
+.....x...
+..xx.x.oo
+.xoxxoo..
+o.o....o.
+..x......
+o.x...o..
+oxo......
+)%%");
+
+    out << endl;
+    Board startBoard = board;
+    for(int y = 0; y<board.y_size; y++) {
+      for(int x = 0; x<board.x_size; x++) {
+        Loc loc = Location::getLoc(x,y,board.x_size);
+        if(board.colors[loc] != C_EMPTY) {
+          out << (int)board.searchIsLadderCapturedAttackerFirst2Libs(loc,buf,buf2);
+          testAssert(board.isEqualForTesting(startBoard,true,true));
+        }
+        else
+          out << ".";
+      }
+      out << endl;
+    }
+    out << endl;
+
+    string expected = R"%%(
+01..0.1..
+......0.0
+.....0...
+..00.0.00
+.010000..
+0.1....0.
+..0......
+1.0...0..
+100......
 
 )%%";
     expect(name,out,expected);
