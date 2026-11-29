@@ -262,6 +262,22 @@ python3 python/test_gtp_parameter_commands.py --engine build-eigen/katago \
   --output parameter-commands-proof
 ```
 
+GTP 항복 이력 회귀는 실제 엔진과 저장소의 테스트 모델로 흑·백 각각의
+`resignConsecTurns`가 자신의 차례만 세는지 검사합니다. 같은 수순의 재검색은 마지막
+결과 하나로 대체하고, 실제 덤 변경은 이전 이력을 지우며 동일한 덤의 재전송과 거부된
+덤 명령은 이력을 보존해야 합니다. 연속 같은 색 착수에서도 GTP의 실제 수순을 기준으로
+누적되는지 확인합니다. `match`는 기존대로 양쪽 차례를 함께 세며 이번 검사의 대상이 아닙니다.
+
+```sh
+python3 python/test_gtp_resignation.py --engine build-eigen/katago \
+  --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+  --output resignation-proof
+```
+
+설정과 GTP·stderr 로그를 실패 시에도 보존하며, 전체 검사와 정상 종료가 확인된 뒤에만
+엔진·모델 해시를 포함한 `result.json`을 기록합니다. CI의 `root-reuse-proof` 아티팩트에
+`resignation-proof` 결과를 함께 보관합니다.
+
 학습 데이터 메타데이터 회귀는 정상 흑승 기보, 불량 기보, 정상 백승 기보를 순서대로
 처리하고, 불량 기보를 건너뛴 뒤 두 정상 기보의 60개 행이 각각 한 번씩 NPZ에 보존되는지
 확인합니다. OGS/KGS의 알 수 없거나 잘못된 `OT`, 출처별 단일 값 속성의 복수 값,

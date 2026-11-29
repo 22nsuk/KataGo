@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Check GTP resignation history through a real Eigen engine and the g170-b6c96 test model.
+
+The losing side starts far behind on a 9x9 board with stones of both colors.
+This avoids the handicap-game resignation delay, without depending on extreme
+komi or on the model's choice of a particular move.
+"""
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+from probe_kg_root_reuse import Probe, file_sha256
+
+
+class ResignationCase:
+    def __init__(self, probe, player, name):
+        self.probe = probe
+        self.player = player
+        self.opponent = 'W' if player == 'B' else 'B'
+        self.name = name
+        self.searches = []
+
+    def setup(self):
+        self.probe.command('komi 7.5')
+        # The winner has a large connected group with two eyes. The loser's
+        # corner group has plenty of liberties, as do the scripted C8--F8 moves.
+        # Including white setup stones makes this a non-handicap position.
+        stones = [f'{self.opponent} {column}{row}'
+                  for row in range(1, 5) for column in 'ABCDEFGHJ'
+                  if f'{column}{row}' not in ('B2', 'H2')]
+        stones += [f'{self.player} {move}' for move in ('A8', 'B8', 'A9', 'B9')]
+        self.probe.command('set_position ' + ' '.join(stones))
+
+    def search(self, resigned=False, *, player=None, command='kata-search_analyze'):
+        player = player or self.player
+        analyzing = command.endswith('_analyze')
+        text = f'{command} {player}'
+        if analyzing:
+            text += ' interval 1 rootInfo true'
+        self.probe.last = None
+        response = self.probe.command(text).strip()
+        if analyzing:
+            assert response.startswith('play '), (self.name, response)
+            move = response[5:]
+            assert self.probe.last is not None, (self.name, 'Missing root analysis')
+            root = self.probe.last['root']
+            # Analysis is configured from White's perspective. Check a wide
+            # margin so a changed fixture cannot silently mask the history tests.
+            losing_winrate = root['winrate'] if self.player == 'W' else 1 - root['winrate']
+            losing_lead = root['scoreLead'] if self.player == 'W' else -root['scoreLead']
+            assert losing_winrate < 0.05 and losing_lead < -10, (
+                self.name, 'Fixture is no longer clearly losing', player, root)
+        else:
+            move = response
+            root = None
+        assert move == 'resign' or move == 'pass' or re.fullmatch(r'[A-HJ][1-9]', move), (
+            self.name, response)
+        self.searches.append({'command': text, 'response': response, 'root': root})
+        assert (move == 'resign') == resigned, (
+            self.name, self.player, len(self.searches), text, response,
+            'expected resignation' if resigned else 'unexpected resignation')
+
+    def play(self, move, *, player=None):
+        self.probe.command(f'play {player or self.player} {move}')
+
+
+def check_same_color_turns(case):
+    # Consecutive moves by one color reset Search's internal history. The GTP
+    # history still advances, so the third distinct position must count.
+    case.search()
+    case.play('C8')
+    case.search()
+    case.play('D8')
+    case.search(resigned=True)
+
+
+def check_alternating_genmove(case):
+    for own_turn in range(3):
+        case.search(resigned=own_turn == 2, command='genmove')
+        if own_turn < 2:
+            case.search(player=case.opponent, command='genmove')
+
+
+def check_interleaved_searches(case):
+    case.search()
+    case.play('C8')
+    case.search(player=case.opponent)
+    case.play('J9', player=case.opponent)
+    case.search()
+    case.play('D8')
+    case.search(player=case.opponent)
+    case.play('H9', player=case.opponent)
+    case.search(resigned=True)
+
+
+def check_same_position(case):
+    for command in ('kata-search', 'kata-search_analyze') * 3:
+        case.search(command=command)
+    case.play('C8')
+    for command in ('kata-search_analyze', 'kata-search', 'kata-search_analyze'):
+        case.search(command=command)
+    case.play('D8')
+    case.search(resigned=True)
+
+
+def check_opposite_color_replaces(case):
+    case.search()
+    # There is one entry per position, including when a different color searches
+    # it again. This must replace, rather than retain, the losing side's entry.
+    case.search(player=case.opponent)
+    case.play('C8')
+    case.search()
+    case.play('J9', player=case.opponent)
+    case.search()
+    case.play('D8')
+    case.search(resigned=True)
+
+
+def check_same_komi(case):
+    case.search()
+    case.play('C8')
+    case.probe.command('komi 7.5')
+    case.search()
+    case.play('D8')
+    case.probe.command('komi 7.50')
+    case.search(resigned=True)
+
+
+def check_changed_komi(case):
+    case.search()
+    case.play('C8')
+    case.search()
+    case.play('D8')
+    case.probe.command('komi 8.5')
+    assert float(case.probe.command('get_komi')) == 8.5
+    case.search()
+    # Advance distinct positions while preserving the clearly losing fixture.
+    case.play('J9', player=case.opponent)
+    case.search()
+    case.play('H9', player=case.opponent)
+    case.search(resigned=True)
+
+
+def check_rejected_komi(case):
+    case.search()
+    case.play('C8')
+    case.search()
+    case.play('D8')
+    for argument in ('nan', 'inf', '0.25', 'invalid', '10000000', '7.5 extra'):
+        text = f'komi {argument}'
+        try:
+            case.probe.command(text)
+        except AssertionError as error:
+            assert str(error).startswith(text + ': ?'), (case.name, error)
+        else:
+            raise AssertionError(f'Expected a GTP error: {text}')
+        assert float(case.probe.command('get_komi')) == 7.5
+    case.search(resigned=True)
+
+
+def check_undo(case):
+    case.search()
+    case.play('C8')
+    case.search()
+    case.play('D8')
+    case.probe.command('undo')
+    case.search()
+    case.play('D8')
+    case.search()
+    case.play('E8')
+    case.search(resigned=True)
+
+
+def check_set_position(case):
+    case.search()
+    case.play('C8')
+    case.search()
+    case.setup()
+    check_same_color_turns(case)
+
+
+CASES = (
+    ('same-color-turns', check_same_color_turns),
+    ('alternating-genmove', check_alternating_genmove),
+    ('interleaved-searches', check_interleaved_searches),
+    ('same-position', check_same_position),
+    ('opposite-color-replaces', check_opposite_color_replaces),
+    ('same-komi', check_same_komi),
+    ('changed-komi', check_changed_komi),
+    ('rejected-komi', check_rejected_komi),
+    ('undo', check_undo),
+    ('set-position', check_set_position),
+)
+
+
+def run(engine: Path, model: Path, output: Path):
+    output.mkdir(parents=True, exist_ok=False)
+    config = output / 'gtp.cfg'
+    config.write_text(
+        'rules = chinese\nnumSearchThreads = 1\nmaxVisits = 8\n'
+        'allowResignation = true\nresignThreshold = -0.8\nresignConsecTurns = 3\n'
+        'resignMinMovesPerBoardArea = 0\nresignMinScoreDifference = 0\n'
+        'playoutDoublingAdvantage = 0\nchosenMoveTemperature = 0\n'
+        'chosenMoveTemperatureEarly = 0\nnnRandomize = false\n'
+        'nnRandSeed = resignation\nsearchRandSeed = resignation\n'
+        'reportAnalysisWinratesAs = WHITE\nanalysisPVLen = 8\n'
+        'nnCacheSizePowerOfTwo = 16\nlogToStderr = true\n'
+        'logAllGTPCommunication = false\nlogSearchInfo = false\nogsChatToStderr = true\n',
+        encoding='utf-8')
+    identity = {'engineSha256': file_sha256(engine), 'modelSha256': file_sha256(model),
+                'configSha256': file_sha256(config)}
+    results = []
+    with ((output / 'gtp.log').open('x', encoding='utf-8', newline='\n') as transcript,
+          (output / 'stderr.log').open('x', encoding='utf-8', newline='\n') as stderr):
+        probe = Probe(engine, model, config, 'B', False, transcript=transcript, stderr_log=stderr)
+        try:
+            version = probe.command('version')
+            probe.command('boardsize 9')
+            for player in ('B', 'W'):
+                for name, check in CASES:
+                    case = ResignationCase(probe, player, name)
+                    case.setup()
+                    check(case)
+                    results.append({'player': player, 'case': name, 'searches': case.searches})
+        finally:
+            clean_exit = probe.close()
+        assert clean_exit, f'KataGo did not exit cleanly: {probe.process.returncode}'
+    # Preserve logs on failure, and publish PASS only after all cases and shutdown.
+    (output / 'result.json').write_text(json.dumps(
+        {'status': 'PASS', 'version': version, **identity, 'cases': results}, indent=2) + '\n',
+        encoding='utf-8')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--engine', type=Path, required=True)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    run(args.engine, args.model, args.output)
+    print(f'GTP resignation history: PASS ({2 * len(CASES)} color/case combinations)')
