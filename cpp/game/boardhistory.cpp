@@ -441,7 +441,12 @@ int BoardHistory::numHandicapStonesOnBoard(const Board& b) {
 int BoardHistory::computeNumHandicapStones() const {
   if(overrideNumHandicapStones >= 0)
     return overrideNumHandicapStones;
+  return computeNumHandicapStones(initialBoard,moveHistory,assumeMultipleStartingBlackMovesAreHandicap);
+}
 
+int BoardHistory::computeNumHandicapStones(
+  const Board& initialBoard, const std::vector<Move>& moveHistory, bool assumeMultipleStartingBlackMovesAreHandicap
+) {
   int blackNonPassTurnsToStart = 0;
   if(assumeMultipleStartingBlackMovesAreHandicap) {
     //Find the length of the initial sequence of black moves - treat a string of consecutive black
