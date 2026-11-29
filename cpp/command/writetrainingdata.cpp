@@ -2065,10 +2065,12 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       // that was basically finished.
       bool gameIsNearEnd = false;
       {
+        // Search with each player to move. The history only allows moves by hist.presumedNextMovePla, so for the other
+        // player, runWholeSearchAndGetMove keeps the board but clears the history.
         ReportedSearchValues valuesIfBlackFirst;
         vector<double> ownershipIfBlackFirst;
         {
-          search->setPosition(P_BLACK,board,hist);
+          search->setPosition(hist.presumedNextMovePla,board,hist);
           search->runWholeSearchAndGetMove(P_BLACK);
           valuesIfBlackFirst = search->getRootValuesRequireSuccess();
           ownershipIfBlackFirst = search->getAverageTreeOwnership();
@@ -2076,7 +2078,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         ReportedSearchValues valuesIfWhiteFirst;
         vector<double> ownershipIfWhiteFirst;
         {
-          search->setPosition(P_WHITE,board,hist);
+          search->setPosition(hist.presumedNextMovePla,board,hist);
           search->runWholeSearchAndGetMove(P_WHITE);
           valuesIfWhiteFirst = search->getRootValuesRequireSuccess();
           ownershipIfWhiteFirst = search->getAverageTreeOwnership();

@@ -282,6 +282,22 @@ python3 python/test_gtp_resignation.py --engine build-eigen/katago \
 엔진·모델 해시를 포함한 `result.json`을 기록합니다. CI의 `root-reuse-proof` 아티팩트에
 `resignation-proof` 결과를 함께 보관합니다.
 
+SGF 결과 회귀는 불완전 기보의 흑승·백승 표기가 실제 학습 목표에 반영되는지 검사합니다.
+점수 기보는 다음 차례가 흑인 경우와 백인 경우를 각각 정상 흑승·백승 기보 사이에 넣어
+변환합니다. 끝의 패스를 제거한 뒤에도 흑·백 검색이 모두 정상 완료되어야 하며,
+한 번에 저장되는 NPZ에 앞뒤 기보와 점수 기보의 행이 빠짐없이 한 번씩 남아야 합니다.
+아직 종국에 가깝지 않은 점수 기보는 정책 학습 행을 유지하되 값·TD·소유권 학습 가중치는
+0이어야 합니다. 실제 Q-target이 없는 SGF에서 Q 값과 방문수를 만들지 않는지도 확인합니다.
+
+```sh
+python3 python/test_training_data_results.py --engine build-eigen/katago \
+  --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+  --output training-results-proof
+```
+
+이 검사는 기존 네이티브 CI 단계에서 실행하며, 설정·기보·프로세스 로그와 결과를
+`root-reuse-proof` 아티팩트의 `training-results-proof`에 보관합니다.
+
 학습 데이터 메타데이터 회귀는 정상 흑승 기보, 불량 기보, 정상 백승 기보를 순서대로
 처리하고, 불량 기보를 건너뛴 뒤 두 정상 기보의 60개 행이 각각 한 번씩 NPZ에 보존되는지
 확인합니다. OGS/KGS의 알 수 없거나 잘못된 `OT`, 출처별 단일 값 속성의 복수 값,
