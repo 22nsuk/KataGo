@@ -274,6 +274,7 @@ static void updateDynamicPDAHelper(
 static bool shouldResign(
   const Board& board,
   const BoardHistory& hist,
+  size_t turnIdx,
   Player pla,
   const vector<double>& recentWinLossValues,
   const vector<Player>& recentWinLossValuePlas,
@@ -294,7 +295,7 @@ static bool shouldResign(
     //In a handicap game, also only resign if the lead difference is well behind schedule assuming
     //that we're supposed to catch up over many moves.
     double numTurnsToCatchUp = 0.60 * board.x_size * board.y_size - minTurnForResignation;
-    double numTurnsSpent = (double)(hist.moveHistory.size()) - minTurnForResignation;
+    double numTurnsSpent = (double)turnIdx - minTurnForResignation;
     if(numTurnsToCatchUp <= 1.0)
       numTurnsToCatchUp = 1.0;
     if(numTurnsSpent <= 0.0)
@@ -311,7 +312,7 @@ static bool shouldResign(
   if(minTurnForResignation < resignMinMovesPerBoardArea * board.x_size * board.y_size)
     minTurnForResignation = (int)(resignMinMovesPerBoardArea * board.x_size * board.y_size);
 
-  if(hist.moveHistory.size() < minTurnForResignation)
+  if(turnIdx < minTurnForResignation)
     return false;
   if(pla == P_WHITE && lead > noResignationWhenWhiteScoreAbove)
     return false;
@@ -1278,7 +1279,7 @@ struct GTPEngine {
 
     //Decide whether we should resign---------------------
     bool resigned = gargs.allowResignation && shouldResign(
-      search->getRootBoard(),search->getRootHist(),pla,recentWinLossValues,recentWinLossValuePlas,lead,
+      search->getRootBoard(),search->getRootHist(),turnIdx,pla,recentWinLossValues,recentWinLossValuePlas,lead,
       gargs.resignThreshold,gargs.resignConsecTurns,gargs.resignMinScoreDifference,gargs.resignMinMovesPerBoardArea
     );
 

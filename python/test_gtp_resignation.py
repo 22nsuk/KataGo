@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check GTP resignation history through a real Eigen engine and the g170-b6c96 test model.
 
-The losing side starts far behind on a 9x9 board with stones of both colors.
+Most cases start with one side far behind on a 9x9 board with stones of both colors.
 This avoids the handicap-game resignation delay, without depending on extreme
 komi or on the model's choice of a particular move.
 """
@@ -33,7 +33,7 @@ class ResignationCase:
         stones += [f'{self.player} {move}' for move in ('A8', 'B8', 'A9', 'B9')]
         self.probe.command('set_position ' + ' '.join(stones))
 
-    def search(self, resigned=False, *, player=None, command='kata-search_analyze'):
+    def search(self, resigned=False, *, player=None, command='kata-search_analyze', winning=False):
         player = player or self.player
         analyzing = command.endswith('_analyze')
         text = f'{command} {player}'
@@ -48,10 +48,11 @@ class ResignationCase:
             root = self.probe.last['root']
             # Analysis is configured from White's perspective. Check a wide
             # margin so a changed fixture cannot silently mask the history tests.
-            losing_winrate = root['winrate'] if self.player == 'W' else 1 - root['winrate']
-            losing_lead = root['scoreLead'] if self.player == 'W' else -root['scoreLead']
+            loser = self.opponent if winning else self.player
+            losing_winrate = root['winrate'] if loser == 'W' else 1 - root['winrate']
+            losing_lead = root['scoreLead'] if loser == 'W' else -root['scoreLead']
             assert losing_winrate < 0.05 and losing_lead < -10, (
-                self.name, 'Fixture is no longer clearly losing', player, root)
+                self.name, 'Expected a clearly losing position for', loser, root)
         else:
             move = response
             root = None
@@ -83,6 +84,29 @@ def check_alternating_genmove(case):
             case.search(player=case.opponent, command='genmove')
 
 
+def check_mixed_evaluations(case):
+    # Two groups share their last liberty at E5. Passing up the capture turns
+    # a winning position into a loss without clearing the evaluation history.
+    stones = []
+    for row in range(1, 10):
+        for column in 'ABCDEFGHJ':
+            if (column, row) == ('E', 5):
+                continue
+            side = case.player if row < 5 or (row == 5 and column < 'E') else case.opponent
+            stones.append(f'{side} {column}{row}')
+    case.probe.command('set_position ' + ' '.join(stones))
+    case.search(winning=True)
+    case.play('pass')
+    case.play('E5', player=case.opponent)
+    case.search()
+    case.play('C2')
+    case.play('J2', player=case.opponent)
+    case.search()
+    case.play('D2')
+    case.play('J3', player=case.opponent)
+    case.search(resigned=True)
+
+
 def check_interleaved_searches(case):
     case.search()
     case.play('C8')
@@ -96,6 +120,9 @@ def check_interleaved_searches(case):
 
 
 def check_same_position(case):
+    # Reach the minimum move count first, so it cannot hide duplicate entries.
+    case.play('J9', player=case.opponent)
+    case.play('A7')
     for command in ('kata-search', 'kata-search_analyze') * 3:
         case.search(command=command)
     case.play('C8')
@@ -184,6 +211,7 @@ def check_set_position(case):
 CASES = (
     ('same-color-turns', check_same_color_turns),
     ('alternating-genmove', check_alternating_genmove),
+    ('mixed-evaluations', check_mixed_evaluations),
     ('interleaved-searches', check_interleaved_searches),
     ('same-position', check_same_position),
     ('opposite-color-replaces', check_opposite_color_replaces),
@@ -201,7 +229,8 @@ def run(engine: Path, model: Path, output: Path):
     config.write_text(
         'rules = chinese\nnumSearchThreads = 1\nmaxVisits = 8\n'
         'allowResignation = true\nresignThreshold = -0.8\nresignConsecTurns = 3\n'
-        'resignMinMovesPerBoardArea = 0\nresignMinScoreDifference = 0\n'
+        # Two played moves on 9x9, including consecutive moves by the same side.
+        'resignMinMovesPerBoardArea = 0.025\nresignMinScoreDifference = 0\n'
         'playoutDoublingAdvantage = 0\nchosenMoveTemperature = 0\n'
         'chosenMoveTemperatureEarly = 0\nnnRandomize = false\n'
         'nnRandSeed = resignation\nsearchRandSeed = resignation\n'

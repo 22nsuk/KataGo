@@ -265,8 +265,10 @@ python3 python/test_gtp_parameter_commands.py --engine build-eigen/katago \
 GTP 항복 이력 회귀는 실제 엔진과 저장소의 테스트 모델로 흑·백 각각의
 `resignConsecTurns`가 자신의 차례만 세는지 검사합니다. 같은 수순의 재검색은 마지막
 결과 하나로 대체하고, 실제 덤 변경은 이전 이력을 지우며 동일한 덤의 재전송과 거부된
-덤 명령은 이력을 보존해야 합니다. 연속 같은 색 착수에서도 GTP의 실제 수순을 기준으로
-누적되는지 확인합니다. `match`는 기존대로 양쪽 차례를 함께 세며 이번 검사의 대상이 아닙니다.
+덤 명령은 이력을 보존해야 합니다. 같은 색이 연속 착수하면 항복에 필요한 최소 수순도
+GTP의 실제 착수 횟수로 계산하는지 확인합니다. 또한 우세하던 쪽이 돌을 잡을 기회를 놓쳐
+열세가 된 뒤에는 세 번째 연속 열세 평가에서 처음 항복해야 합니다.
+`match`는 기존대로 양쪽 차례를 함께 세며 이번 검사의 대상이 아닙니다.
 
 ```sh
 python3 python/test_gtp_resignation.py --engine build-eigen/katago \
