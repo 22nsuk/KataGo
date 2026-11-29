@@ -172,23 +172,26 @@ static int parseByoYomiPeriods(const vector<string>& args, int argIdx) {
 }
 
 //Assumes that stones are worth 15 points area and 14 points territory, and that 7 komi is fair
-static double initialBlackAdvantage(const BoardHistory& hist) {
-  BoardHistory histCopy = hist;
-  histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
-  int handicapStones = histCopy.computeNumHandicapStones();
+static double initialBlackAdvantage(const Rules& rules, int handicapStones) {
   if(handicapStones <= 1)
-    return 7.0 - hist.rules.komi;
+    return 7.0 - rules.komi;
 
   //Subtract one since white gets the first move afterward
   int extraBlackStones = handicapStones - 1;
-  double stoneValue = hist.rules.scoringRule == Rules::SCORING_AREA ? 15.0 : 14.0;
+  double stoneValue = rules.scoringRule == Rules::SCORING_AREA ? 15.0 : 14.0;
   double whiteHandicapBonus = 0.0;
-  if(hist.rules.whiteHandicapBonusRule == Rules::WHB_N)
+  if(rules.whiteHandicapBonusRule == Rules::WHB_N)
     whiteHandicapBonus += handicapStones;
-  else if(hist.rules.whiteHandicapBonusRule == Rules::WHB_N_MINUS_ONE)
+  else if(rules.whiteHandicapBonusRule == Rules::WHB_N_MINUS_ONE)
     whiteHandicapBonus += handicapStones-1;
 
-  return stoneValue * extraBlackStones + (7.0 - hist.rules.komi - whiteHandicapBonus);
+  return stoneValue * extraBlackStones + (7.0 - rules.komi - whiteHandicapBonus);
+}
+
+static double initialBlackAdvantage(const BoardHistory& hist) {
+  BoardHistory histCopy = hist;
+  histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+  return initialBlackAdvantage(hist.rules,histCopy.computeNumHandicapStones());
 }
 
 static double getBoardSizeScaling(const Board& board) {
@@ -272,9 +275,9 @@ static void updateDynamicPDAHelper(
 }
 
 static bool shouldResign(
-  const Board& board,
-  const BoardHistory& hist,
-  size_t turnIdx,
+  const Board& initialBoard,
+  const vector<Move>& moveHistory,
+  const Rules& rules,
   Player pla,
   const vector<double>& recentWinLossValues,
   const vector<Player>& recentWinLossValuePlas,
@@ -284,17 +287,21 @@ static bool shouldResign(
   const double resignMinScoreDifference,
   const double resignMinMovesPerBoardArea
 ) {
-  double initialBlackAdvantageInPoints = initialBlackAdvantage(hist);
+  // The search history can restart on a color switch. Use the GTP game for both the handicap and the turn.
+  int handicapStones = BoardHistory::computeNumHandicapStones(initialBoard,moveHistory,true);
+  double initialBlackAdvantageInPoints = initialBlackAdvantage(rules,handicapStones);
+  size_t turnIdx = moveHistory.size();
+  int boardArea = initialBoard.x_size * initialBoard.y_size;
 
   int minTurnForResignation = 0;
-  double noResignationWhenWhiteScoreAbove = board.x_size * board.y_size;
+  double noResignationWhenWhiteScoreAbove = boardArea;
   if(initialBlackAdvantageInPoints > 0.9 && pla == P_WHITE) {
     //Play at least some moves no matter what
-    minTurnForResignation = 1 + board.x_size * board.y_size / 5;
+    minTurnForResignation = 1 + boardArea / 5;
 
     //In a handicap game, also only resign if the lead difference is well behind schedule assuming
     //that we're supposed to catch up over many moves.
-    double numTurnsToCatchUp = 0.60 * board.x_size * board.y_size - minTurnForResignation;
+    double numTurnsToCatchUp = 0.60 * boardArea - minTurnForResignation;
     double numTurnsSpent = (double)turnIdx - minTurnForResignation;
     if(numTurnsToCatchUp <= 1.0)
       numTurnsToCatchUp = 1.0;
@@ -309,8 +316,9 @@ static bool shouldResign(
 
     noResignationWhenWhiteScoreAbove = resignScore;
   }
-  if(minTurnForResignation < resignMinMovesPerBoardArea * board.x_size * board.y_size)
-    minTurnForResignation = (int)(resignMinMovesPerBoardArea * board.x_size * board.y_size);
+  double configuredMinMoves = resignMinMovesPerBoardArea * initialBoard.x_size * initialBoard.y_size;
+  if(minTurnForResignation < configuredMinMoves)
+    minTurnForResignation = (int)configuredMinMoves;
 
   if(turnIdx < minTurnForResignation)
     return false;
@@ -1279,7 +1287,7 @@ struct GTPEngine {
 
     //Decide whether we should resign---------------------
     bool resigned = gargs.allowResignation && shouldResign(
-      search->getRootBoard(),search->getRootHist(),turnIdx,pla,recentWinLossValues,recentWinLossValuePlas,lead,
+      initialBoard,moveHistory,currentRules,pla,recentWinLossValues,recentWinLossValuePlas,lead,
       gargs.resignThreshold,gargs.resignConsecTurns,gargs.resignMinScoreDifference,gargs.resignMinMovesPerBoardArea
     );
 

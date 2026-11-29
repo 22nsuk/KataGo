@@ -208,6 +208,41 @@ def check_set_position(case):
     check_same_color_turns(case)
 
 
+def check_handicap_after_color_switch(case, *, handicap_as_moves):
+    case.probe.command('clear_board')
+    case.probe.command('kata-set-rules japanese')
+    case.probe.command('komi 0.5')
+    stones = 'C3 G3 C7 G7 E5'
+    if handicap_as_moves:
+        for stone in stones.split():
+            case.play(stone, player='B')
+    else:
+        case.probe.command('set_free_handicap ' + stones)
+
+    for white, black in zip('A9 B9 B8 A8 C9 D9 C8'.split(), 'C4 D3 E3 F3 G4 H3 F5'.split(), strict=True):
+        case.play(white)
+        case.play(black, player='B')
+    case.search()
+    case.play('D8')
+    case.play('E4', player='B')
+    case.search()
+    case.play('E9')
+    case.play('H4', player='B')
+    case.search(player='B', command='kata-search')
+    # The third losing White search is past the minimum turn. Its deficit is
+    # enough to resign without handicap stones, but within the five-stone allowance.
+    case.search(command='kata-genmove_analyze')
+    lead = case.searches[-1]['root']['scoreLead']
+    assert -62 < lead < -15, (case.name, 'Expected a deficit between the two resignation thresholds', lead)
+
+    # Later in the same game the handicap allowance shrinks and White should resign.
+    case.play('A6', player='B')
+    for black in 'F7 F6 D7 D6 D5 C5 B5 B6'.split():
+        case.play('pass')
+        case.play(black, player='B')
+    case.search(resigned=True)
+
+
 CASES = (
     ('same-color-turns', check_same_color_turns),
     ('alternating-genmove', check_alternating_genmove),
@@ -253,6 +288,10 @@ def run(engine: Path, model: Path, output: Path):
                     case.setup()
                     check(case)
                     results.append({'player': player, 'case': name, 'searches': case.searches})
+            for name, as_moves in [('handicap-setup-color-switch', False), ('handicap-moves-color-switch', True)]:
+                case = ResignationCase(probe, 'W', name)
+                check_handicap_after_color_switch(case, handicap_as_moves=as_moves)
+                results.append({'player': 'W', 'case': name, 'searches': case.searches})
         finally:
             clean_exit = probe.close()
         assert clean_exit, f'KataGo did not exit cleanly: {probe.process.returncode}'
@@ -260,6 +299,7 @@ def run(engine: Path, model: Path, output: Path):
     (output / 'result.json').write_text(json.dumps(
         {'status': 'PASS', 'version': version, **identity, 'cases': results}, indent=2) + '\n',
         encoding='utf-8')
+    return len(results)
 
 
 if __name__ == '__main__':
@@ -268,5 +308,5 @@ if __name__ == '__main__':
     parser.add_argument('--model', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    run(args.engine, args.model, args.output)
-    print(f'GTP resignation history: PASS ({2 * len(CASES)} color/case combinations)')
+    count = run(args.engine, args.model, args.output)
+    print(f'GTP resignation history: PASS ({count} color/case combinations)')

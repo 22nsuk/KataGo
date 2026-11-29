@@ -223,6 +223,7 @@ struct BoardHistory {
 
   //Does not do anything like assumeMultipleStartingBlackMovesAreHandicap, computes based on board alone
   static int numHandicapStonesOnBoard(const Board& b);
+  static int computeNumHandicapStones(const Board& initialBoard, const std::vector<Move>& moveHistory, bool assumeMultipleStartingBlackMovesAreHandicap);
   //Takes into account assumeMultipleStartingBlackMovesAreHandicap and/or overrideNumHandicapStones
   int computeNumHandicapStones() const;
   int computeWhiteHandicapBonus() const;
