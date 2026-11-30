@@ -2,7 +2,6 @@
 """Check incomplete and scored SGF conversion with an Eigen engine and actual training targets."""
 
 import argparse
-from collections import Counter
 import json
 from pathlib import Path
 import struct
@@ -24,19 +23,20 @@ def target_rows(directory: Path):
                 yield path, row
 
 
+def check_incomplete_result(path: Path, row, turn: int, winner: str):
+    player = 'B' if turn % 2 == 0 else 'W'
+    expected = (1.0, 0.0, 0.0) if player == winner else (0.0, 1.0, 0.0)
+    assert row[:3] == expected, (path, turn, player, winner, row[:3], expected)
+    # Incomplete records train the result with positive weight.
+    assert 0.0 <= row[35] < 1.0, (path, winner, turn, 'value weight', 1.0 - row[35])
+
+
 def check_winner_targets(directory: Path, winner: str) -> int:
     turns = []
     for path, row in target_rows(directory):
-        # Channel 51 records the turn. The fixture alternates from Black,
-        # while channels 0:3 encode win/loss/no-result for the player to move.
         turn = int(row[51])
         assert row[51] == turn and 0 <= turn < MOVE_COUNT, (path, row[51])
-        player = 'B' if turn % 2 == 0 else 'W'
-        expected = (1.0, 0.0, 0.0) if player == winner else (0.0, 1.0, 0.0)
-        assert row[:3] == expected, (path, turn, player, winner, row[:3], expected)
-        # Incomplete records still train the result with positive weight,
-        # but must not claim a known final ownership map.
-        assert 0.0 <= row[35] < 1.0, (path, turn, 'value weight', 1.0 - row[35])
+        check_incomplete_result(path, row, turn, winner)
         assert row[27] == 0.0, (path, turn, 'ownership weight', row[27])
         turns.append(turn)
     assert sorted(turns) == list(range(MOVE_COUNT)), (directory, turns)
@@ -44,27 +44,20 @@ def check_winner_targets(directory: Path, winner: str) -> int:
 
 
 def check_scored_batch_targets(directory: Path, scored_turns: int) -> int:
-    observed = Counter()
-    for path, row in target_rows(directory):
-        turn = int(row[51])
-        assert row[51] == turn and 0 <= turn < scored_turns, (path, row[51])
+    # One worker appends these three files in order to a single archive.
+    games = (('B', MOVE_COUNT), ('scored', scored_turns), ('W', MOVE_COUNT))
+    expected_rows = ((kind, turn) for kind, length in games for turn in range(length))
+    for (path, row), (kind, turn) in zip(target_rows(directory), expected_rows, strict=True):
+        assert row[51] == turn, (path, kind, turn, row[51])
         assert row[25] == row[26] == 1.0, (path, turn, 'row and policy weights', row[25:27])
         assert row[27] == 0.0, (path, turn, 'ownership weight', row[27])
-        if row[35] == 1.0:
+        if kind == 'scored':
             # An unfinished position with a numeric result keeps its human moves,
             # without inventing trusted value, TD, lead or ownership targets.
-            assert row[24] == 1.0 and row[29] == 0.0, (path, turn, row[24], row[29])
-            kind = 'scored'
+            assert row[35] == row[24] == 1.0 and row[29] == 0.0, (path, turn, row[35], row[24], row[29])
         else:
-            assert 0.0 <= row[35] < 1.0, (path, turn, 'value weight', row[35])
-            assert row[:3] in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), (path, turn, row[:3])
-            player = 'B' if turn % 2 == 0 else 'W'
-            kind = player if row[0] == 1.0 else ('W' if player == 'B' else 'B')
-        observed[kind, turn] += 1
-    expected = Counter({(winner, turn): 1 for winner in ('B', 'W') for turn in range(MOVE_COUNT)})
-    expected.update({('scored', turn): 1 for turn in range(scored_turns)})
-    assert observed == expected, (directory, observed, expected)
-    return sum(observed.values())
+            check_incomplete_result(path, row, turn, kind)
+    return sum(length for _, length in games)
 
 
 SCORED_CASES = (
@@ -74,17 +67,11 @@ SCORED_CASES = (
 )
 
 
-def check_scored_case(engine: Path, model: Path, root: Path, name: str,
-                      result: str, extra_moves: str, scored_turns: int) -> dict:
-    record = sgf('0', '6.5', 'Japanese', result=result)
-    assert record.endswith(')\n'), record
-    record = record[:-2] + extra_moves + ')\n'
-    # The same unfinished board is evaluated with both colors. Even/odd histories
-    # exercise both search initializations; the odd case also restores the history
-    # after trailing passes. The added Black move at bg has liberties and joins its group.
-    records = [sgf('0', '6.5', 'Japanese', result='B+'), record,
-               sgf('0', '6.5', 'Japanese', result='W+')]
-    observed = run_case(engine, model, root, name, 'fox', records, {'Used': 3},
+def check_scored_case(engine: Path, model: Path, root: Path, name: str, source: str,
+                      record: str, scored_turns: int) -> dict:
+    records = [sgf('0', '6.5', 'Japanese', result='B+', app=source == 'fox'), record,
+               sgf('0', '6.5', 'Japanese', result='W+', app=source == 'fox')]
+    observed = run_case(engine, model, root, name, source, records, {'Used': 3},
                         2 * MOVE_COUNT + scored_turns, workers=1, ordered_files=True, max_rows=128)
     directory = root / name / 'data'
     checked = check_scored_batch_targets(directory, scored_turns)
@@ -94,8 +81,7 @@ def check_scored_case(engine: Path, model: Path, root: Path, name: str,
     assert 'All done' in log, (name, log)
     # All rows are buffered until the batch ends. Both neighboring records must survive.
     assert observed['npz_files'] == 1, observed
-    return {**observed, 'result': result, 'nextPlayer': 'B' if scored_turns % 2 == 0 else 'W',
-            'scoredTargetRows': scored_turns, 'checkedTargetRows': checked}
+    return {**observed, 'scoredTargetRows': scored_turns, 'checkedTargetRows': checked}
 
 
 def run(engine: Path, model: Path, root: Path):
@@ -118,8 +104,18 @@ def run(engine: Path, model: Path, root: Path):
         checked = check_winner_targets(root / name / 'data', winner)
         results.append({**observed, 'result': result, 'winner': winner, 'checkedTargetRows': checked})
 
-    for case in SCORED_CASES:
-        results.append(check_scored_case(engine, model, root, *case))
+    for name, result, extra_moves, scored_turns in SCORED_CASES:
+        record = sgf('0', '6.5', 'Japanese', result=result)
+        record = record.removesuffix(')\n') + extra_moves + ')\n'
+        observed = check_scored_case(engine, model, root, name, 'fox', record, scored_turns)
+        results.append({**observed, 'result': result, 'nextPlayer': 'B' if scored_turns % 2 == 0 else 'W'})
+
+    # Move the fixture's first black stone into setup and finish on a black move.
+    # White is next; the alternate black search must keep the four-point handicap bonus.
+    record = sgf('4', '0.5', 'Chinese', app=False, result='W+1.5', placements='AB[aa][cc][gc][cg]')
+    record = record.replace(';B[aa]', '', 1).removesuffix(')\n') + ';B[bg])\n'
+    observed = check_scored_case(engine, model, root, 'scored-chinese-handicap', 'ogs', record, MOVE_COUNT)
+    results.append({**observed, 'result': 'W+1.5', 'nextPlayer': 'W'})
 
     (root / 'result.json').write_text(json.dumps(
         {'status': 'PASS', 'cases': results}, indent=2) + '\n', encoding='utf-8')
