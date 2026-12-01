@@ -84,6 +84,56 @@ def check_scored_case(engine: Path, model: Path, root: Path, name: str, source: 
     return {**observed, 'scoredTargetRows': scored_turns, 'checkedTargetRows': checked}
 
 
+def check_handicap_openings(engine: Path, model: Path, root: Path):
+    record = sgf('2', '0.5', 'Chinese', app=False, result='W+1.5')
+    # All four spellings start actual play with White at ia after two black setup stones.
+    openings = (
+        ('ab', 'AB[cc][aa]'),
+        ('moves', ';B[cc];B[aa]'),
+        ('mixed', 'AB[cc];B[aa]'),
+        ('untagged', ';B[cc];B[aa]'),
+    )
+    reference = None
+    for kind, opening in openings:
+        name = 'handicap-opening-' + kind
+        game = record.replace(';B[aa]', opening, 1)
+        if kind == 'untagged':
+            game = game.replace('HA[2]', '')
+        observed = check_scored_case(engine, model, root, name, 'ogs', game, MOVE_COUNT - 1)
+        directory = root / name / 'data'
+        rows = [row for _, row in target_rows(directory)][MOVE_COUNT:2 * MOVE_COUNT - 1]
+        for turn, row in enumerate(rows):
+            # White handicap bonus, empty play history, two handicap stones and two stones on the initial board.
+            assert row[47] == (2.5 if turn % 2 == 0 else -2.5), (name, turn, row[47])
+            assert (row[53], row[54], row[56]) == (0, 2, 2), (name, turn, row[53:57])
+        archive_path, = directory.glob('*.npz')
+        with zipfile.ZipFile(archive_path) as archive:
+            inputs_and_policy = [archive.read(key) for key in ('binaryInputNCHWPacked', 'globalInputNC', 'policyTargetsNCMove')]
+        if reference is None:
+            reference = inputs_and_policy
+        else:
+            assert inputs_and_policy == reference, name
+        yield observed
+
+    # Invalid setups and repeated moves during play must only reject their own record.
+    name = 'invalid-handicap-opening'
+    repeated = record.replace(';B[aa]', ';B[cc];B[aa]', 1)
+    records = [sgf('0', '6.5', 'Japanese', app=False, result='B+'),
+               repeated.replace('HA[2]', 'HA[3]'), repeated.replace(';B[cc]', ';B[aa]'),
+               record.replace(';B[ab]', ';B[cc];B[ab]', 1),
+               # After skipping the opening pass and its reply, replay expects Black.
+               record.replace(';B[aa];W[ia];B[ab]', ';B[];W[ia];W[ab]', 1),
+               sgf('0', '6.5', 'Japanese', app=False, result='W+')]
+    observed = run_case(engine, model, root, name, 'ogs', records,
+                        {'Used': 2, 'BadInitialSetup': 1, 'MovesNonAlternating': 3},
+                        2 * MOVE_COUNT, workers=1, ordered_files=True, max_rows=128)
+    for i, (path, row) in enumerate(target_rows(root / name / 'data')):
+        turn = i % MOVE_COUNT
+        assert row[51] == turn, (path, i, row[51])
+        check_incomplete_result(path, row, turn, 'B' if i < MOVE_COUNT else 'W')
+    yield {**observed, 'checkedTargetRows': 2 * MOVE_COUNT}
+
+
 def check_cleanup_cases(engine: Path, model: Path, root: Path):
     fixtures = Path(__file__).parent / 'testdata' / 'training_data'
     # Keep the NN orientation fixed for these model-based near-end decisions.
@@ -158,6 +208,7 @@ def run(engine: Path, model: Path, root: Path):
     observed = check_scored_case(engine, model, root, 'scored-chinese-handicap', 'ogs', record, MOVE_COUNT)
     results.append({**observed, 'result': 'W+1.5', 'nextPlayer': 'W'})
 
+    results.extend(check_handicap_openings(engine, model, root))
     results.extend(check_cleanup_cases(engine, model, root))
 
     (root / 'result.json').write_text(json.dumps(

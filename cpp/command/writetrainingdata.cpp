@@ -16,6 +16,7 @@
 #include "../tests/tests.h"
 #include "../main.h"
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 
@@ -59,6 +60,30 @@ void Tests::runTrainingDataEndTests() {
       testAssert(isNearEndByOwnership(boardArea,count,count,count) == expected);
     }
   }
+}
+
+// Some SGFs record free handicap placement as consecutive black moves before White's first turn.
+static void normalizeHandicapOpening(CompactSgf& sgf, int handicap, int maxHandicap) {
+  if(handicap == 0 || handicap == 1)
+    return;
+  auto firstPlay = std::find_if(sgf.moves.begin(),sgf.moves.end(),[](const Move& move) {
+    return move.pla != P_BLACK || move.loc == Board::PASS_LOC;
+  });
+  if(firstPlay == sgf.moves.begin() || firstPlay == sgf.moves.end() || firstPlay->pla != P_WHITE)
+    return;
+  if(std::any_of(sgf.placements.begin(),sgf.placements.end(),[](const Move& move) { return move.pla != P_BLACK; }))
+    return;
+
+  size_t openingMoves = firstPlay - sgf.moves.begin();
+  size_t stones = sgf.placements.size() + openingMoves;
+  // Without HA, a single black play on a setup board is ambiguous.
+  if(handicap < 0 && (openingMoves < 2 || stones > (size_t)maxHandicap))
+    return;
+  if(handicap >= 0 && stones != (size_t)handicap)
+    return;
+
+  sgf.placements.insert(sgf.placements.end(),sgf.moves.begin(),firstPlay);
+  sgf.moves.erase(sgf.moves.begin(),firstPlay);
 }
 
 static ValueTargets makeForcedWinnerValueTarget(Player winner) {
@@ -1191,8 +1216,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     }
 
     int sgfHandicapParsed = -1;
+    const int maxAllowedHandicap = (int)(sqrtBoardArea / 2.0);
     if(sgfHandicap != "") {
-      const int maxAllowedHandicap = (int)(sqrtBoardArea / 2.0);
       if(Global::tryStringToInt(sgfHandicap,sgfHandicapParsed) && sgfHandicapParsed >= 0 && sgfHandicapParsed <= maxAllowedHandicap) {
         // Yay
       }
@@ -1475,6 +1500,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     try {
       //Set up before replaying so game replay/adjudication, featurization, and targets are all uniform
       //with each other and with the searches (whose setPosition resolves to the same value from params).
+      normalizeHandicapOpening(*sgf,sgfHandicapParsed,maxAllowedHandicap);
       sgf->setupInitialBoardAndHist(rules, board, nextPla, hist, historyModes);
     }
     catch(const StringError& e) {
@@ -1897,7 +1923,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     sgfMeta.source = sgfSource;
     sgfMeta.initialized = true;
 
-    const int consecBlackMovesTurns = 6 + boardArea / 40;
     const int skipEarlyPassesTurns = 12 + boardArea / 20;
     const int disallowEarlyPassesTurns = 14 + boardArea / 10;
     const int minGameLenToWrite = 15 + boardArea / 8;
@@ -1919,13 +1944,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         );
         reportSgfDone(false,"MovesSemiEarlyPass");
         return;
-      }
-    }
-
-    // If there are multiple black moves in a row to start, start at the last one.
-    for(size_t m = 1; m<sgfMoves.size() && m < consecBlackMovesTurns; m++) {
-      if(sgfMoves[m].pla == P_BLACK && sgfMoves[m-1].pla == P_BLACK) {
-        startGameAt = std::max(startGameAt,(int)m);
       }
     }
 
@@ -1956,8 +1974,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       hist.makeBoardMoveAssumeLegal(board,move.loc,move.pla,NULL,preventEncore);
     }
 
-    // Use the actual first player of the game.
-    nextPla = sgfMoves[startGameAt].pla;
+    nextPla = hist.presumedNextMovePla;
 
     // Set up handicap behavior
     hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
