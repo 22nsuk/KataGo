@@ -15,6 +15,7 @@
 #include "../game/rules.h"
 #include "../game/boardhistory.h"
 #include "../neuralnet/nninputs.h"
+#include "../neuralnet/nninterface.h"
 #include "../program/gtpconfig.h"
 #include "../program/setup.h"
 #include "../tests/tests.h"
@@ -62,6 +63,28 @@ int MainCmds::runtests(const vector<string>& args) {
   ScoreValue::freeTables();
 
   Tests::runInlineConfigTests();
+
+#ifdef USE_METAL_BACKEND
+  {
+    using Policy = NeuralNet::BatchPolicy;
+    ConfigParser cfg;
+    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::FixedShape);
+    cfg.overrideKey("nnMaxBatchSize", "64");
+    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::Dynamic);
+    cfg.overrideKey("metalPadBatch", "true");
+    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::FixedShape);
+    cfg.overrideKey("metalPadBatch", "auto");
+    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::Dynamic);
+    cfg.overrideKey("nnMaxBatchSize", "");
+    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::FixedShape);
+    cfg.overrideKey("metalPadBatch", "false");
+    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::Dynamic);
+    testAssert(NeuralNet::getNumEffectiveDevices(cfg, {-1, 0}) == 1);
+    testAssert(NeuralNet::getNumEffectiveDevices(cfg, {-1, 0, 100}) == 2);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(2, 1) == 1);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(9, 2) == 3);
+  }
+#endif
 
   // Pick an arbitrary file that the test uses
   if(FileUtils::exists("tests/data/configs/folded/test-parent.cfg"))

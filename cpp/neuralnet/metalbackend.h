@@ -114,6 +114,11 @@ struct ComputeContext {
   MetalComputeContext metalContext;
 
   /**
+   * @brief metalPadBatch: whether GPU (MPSGraph) threads run every batch at the max batch size.
+   */
+  bool padBatch;
+
+  /**
    * @brief True only when every configured device is METAL_MUX_ANE, so no
    * MPSGraph (GPU) handle will ever read modelDesc weights. Gates the call to
    * ModelDesc::releaseWeights() so a mixed GPU+ANE config can never free live
@@ -126,8 +131,9 @@ struct ComputeContext {
    * @param nnX The width of the input tensor.
    * @param nnY The height of the input tensor.
    * @param useFP16Mode Whether to use half-precision floating-point (FP16) mode.
+   * @param padBatch Whether to pad short MPSGraph batches.
    */
-  ComputeContext(int nnX, int nnY, enabled_t useFP16Mode);
+  ComputeContext(int nnX, int nnY, enabled_t useFP16Mode, bool padBatch);
 
   ~ComputeContext();
   ComputeContext() = delete;
@@ -154,6 +160,11 @@ struct ComputeHandle {
    * @brief The index of the GPU to use for computation.
    */
   int gpuIndex;
+
+  /**
+   * @brief Whether this handle runs every MPSGraph batch at the max batch size (see metalPadBatch).
+   */
+  bool padBatch;
 
   /**
    * @brief The version of the loaded model.

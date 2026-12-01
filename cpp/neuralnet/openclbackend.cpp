@@ -628,7 +628,6 @@ struct ComputeHandleInternal {
 
     const InitializedDevice* device = computeContext->devicesContext->findGpuExn(gpuIdx);
     clContext = device->context;
-    commandQueue = device->commandQueue;
     deviceId = device->info.deviceId;
     CompiledPrograms* progs = computeContext->compiledProgramsByDeviceId[device->info.deviceId];
     testAssert(progs != NULL);
@@ -732,6 +731,12 @@ struct ComputeHandleInternal {
     if(usingFP16TensorCoresFor1x1) {
       hgemmWmmaNCHWKernel = clCreateKernel(progs->hgemmWmmaNCHWProgram, "hgemmWmmaNCHW", &err);
     }
+    CHECK_ERR(err);
+
+    // Each handle has its own kernels, buffers and in-order queue. Create the queue last so a
+    // failed kernel setup cannot leave a queue for a handle whose destructor will never run.
+    const cl_command_queue_properties queueProps = ComputeContext::liveProfilingKernels ? CL_QUEUE_PROFILING_ENABLE : 0;
+    commandQueue = clCreateCommandQueue(clContext, deviceId, queueProps, &err);
     CHECK_ERR(err);
   }
 
@@ -2432,6 +2437,8 @@ ComputeHandleInternal::~ComputeHandleInternal() {
     if(profileEvents[i] != NULL)
       clReleaseEvent(profileEvents[i]);
   }
+  clFinish(commandQueue);
+  clReleaseCommandQueue(commandQueue);
 }
 
 const TransformerAttentionKernelSet* ComputeHandleInternal::getOrCreateAttnKernels(int qHeadDim, int vHeadDim) {

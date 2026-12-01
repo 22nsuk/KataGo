@@ -330,6 +330,35 @@ jobs:
         run: |
           ./katago runtests
 
+      - name: Check Metal deployment target and Core ML staging
+        working-directory: cpp
+        run: |
+          xcrun vtool -show-build ./katago | tee "$RUNNER_TEMP/katago-metal-build-version"
+          grep -Eq '^[[:space:]]*minos 13\.0(\.0)?$' "$RUNNER_TEMP/katago-metal-build-version"
+          export TMPDIR="$(mktemp -d "$RUNNER_TEMP/katago-coreml.XXXXXX")"
+          ./katago benchmarknn -config configs/gtp_example.cfg \
+            -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+            -override-config metalDeviceToUse=100,metalUseFP16=false \
+            -boardsize 9 -batch-size 1 -warmup 0 -iterations 1
+          shopt -s nullglob
+          bundles=("$TMPDIR"/katago_coreml/*.mlmodelc)
+          packages=("$TMPDIR"/katago_coreml/*.mlpackage)
+          [[ ${#bundles[@]} -gt 0 && ${#packages[@]} -eq 0 ]]
+
+      - name: Check padded and dynamic MPSGraph batches when a GPU is available
+        working-directory: cpp
+        run: |
+          gpu=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')
+          if [[ "$gpu" == "false" ]]; then
+            echo "Skipping MPSGraph inference: this runner has no Metal device."
+            exit 0
+          fi
+          for pad in true false; do
+            ./katago testgpuerror -config configs/gtp_example.cfg \
+              -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+              -override-config "nnMaxBatchSize=4,metalPadBatch=$pad" -boardsize rectangle -quick
+          done
+
       - name: Upload artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: actions/upload-artifact@v4
