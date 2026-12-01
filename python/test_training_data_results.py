@@ -162,32 +162,41 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
 
 def check_kgs_handicap(engine: Path, model: Path, root: Path):
     name = 'kgs-inferred-handicap'
-    game = sgf(None, '0.5', 'Chinese', app=False, result='W+1.5')
-    game = game.replace(';B[aa]', ';B[cc];B[aa]', 1)
+    even_game = sgf(None, '0.5', 'Chinese', app=False, result='W+1.5')
+    game = even_game.replace(';B[aa]', ';B[cc];B[aa]', 1)
     prefix = '2024/01/01/filter-test-white-filter-test-black'
-    records = {
-        prefix + '-1.sgf': game,
-        prefix + '-2.sgf': game,
-        prefix + '-3.sgf': game.replace(';B[cc]', ';B[ee];B[cc]', 1),
+    # Each filename is paired with its CSV handicap and SGF.
+    cases = {
+        prefix + '-1.sgf': (2, game),
+        prefix + '-2.sgf': (3, game),
+        prefix + '-3.sgf': (3, game.replace(';B[cc]', ';B[ee];B[cc]', 1)),
         # Keep a Windows-style archive suffix in the parser input even on POSIX.
-        r'2024\01\01\filter-test-white-filter-test-black-4.sgf': game,
+        r'2024\01\01\filter-test-white-filter-test-black-4.sgf': (3, game),
+        # One root stone plus one Black play is ambiguous without HA.
+        prefix + '-5.sgf': (2, even_game.replace(';B[aa]', 'AB[cc];B[aa]', 1)),
+        prefix + '-6.sgf': (2, even_game),
+        prefix + '-7.sgf': (0, even_game),
+        prefix + '-8.sgf': (1, even_game),
     }
     # KGS indexes games between the same players on a date starting at zero in the CSV.
     csv = root / 'kgs.csv'
     csv.write_text(''.join(
         f'2024-01-01,filter-test-white,1d,filter-test-black,1d,{index},ranked,9,{handicap},0.5,,-1.5\n'
-        for index, handicap in enumerate((2, 3, 3, 3))
+        for index, (handicap, _) in enumerate(cases.values())
     ), encoding='utf-8')
     turns = MOVE_COUNT - 1
-    observed = run_case(engine, model, root, name, 'kgs', records, {'Used': 2, 'GameBadHandicap': 2},
-                        2 * turns, workers=1, ordered_files=True, max_rows=128, kgs_csv=csv)
-    for i, (path, row) in enumerate(target_rows(root / name / 'data')):
-        turn = i % turns
-        stones = 2 if i < turns else 3
-        assert (row[51], row[54], row[56]) == (turn, stones, stones), (path, i, row[51:57])
+    expected_rows = 2 * turns + 2 * MOVE_COUNT
+    records = {filename: record for filename, (_, record) in cases.items()}
+    observed = run_case(engine, model, root, name, 'kgs', records, {'Used': 4, 'GameBadHandicap': 4},
+                        expected_rows, workers=1, ordered_files=True, max_rows=128, kgs_csv=csv)
+    games = ((2, turns), (3, turns), (0, MOVE_COUNT), (0, MOVE_COUNT))
+    expected = ((stones, turn) for stones, length in games for turn in range(length))
+    for (path, row), (stones, turn) in zip(target_rows(root / name / 'data'), expected, strict=True):
+        assert (row[51], row[54], row[56]) == (turn, stones, stones), (path, turn, row[51:57])
         komi = 0.5 + stones
-        assert row[47] == (komi if turn % 2 == 0 else -komi), (path, i, row[47])
-    return {**observed, 'checkedTargetRows': 2 * turns}
+        white_to_play = turn % 2 == (0 if stones else 1)
+        assert row[47] == (komi if white_to_play else -komi), (path, turn, row[47])
+    return {**observed, 'checkedTargetRows': expected_rows}
 
 
 def check_cleanup_cases(engine: Path, model: Path, root: Path):

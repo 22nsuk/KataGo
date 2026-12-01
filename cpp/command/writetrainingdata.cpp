@@ -1916,7 +1916,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         throw StringError("Komi doesn't match csv for " + fileName);
       if(sgfGameEndedByScore && sgfGameWhiteFinalScore != kgsEntry.result)
         throw StringError("Score doesn't match csv for " + fileName);
-      if(numExtraBlack > 0 && numExtraBlack != kgsEntry.handicap) {
+      // With no HA, zero inferred stones can still contradict a multi-stone CSV handicap.
+      const bool csvRequiresStones = sgfHandicapParsed < 0 && kgsEntry.handicap >= 2;
+      if((numExtraBlack > 0 || csvRequiresStones) && numExtraBlack != kgsEntry.handicap) {
         if(sgfHandicapParsed >= 0)
           throw StringError("Handicap doesn't match csv for " + fileName);
         logger.write("Inferred handicap " + Global::intToString(numExtraBlack) + " doesn't match KGS csv handicap " +
