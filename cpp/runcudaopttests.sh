@@ -59,7 +59,7 @@ CMODELBASE=$(basename "$CMODEL")
 MMA_USED="using tensor-core mma flash attention kernel"
 MMA_REJECTED="mma flash attention kernel rejected this launch"
 # Suffix on the MMA_USED line when cudaMmaAttentionFP16Accum=false. run_case forbids it in every
-# other case. This checks that only that config key can turn on FP32 accumulation.
+# other case. This checks that the config key forces FP32 for every QK dot product.
 MMA_FP32_ACCUM="mma flash attention kernel with FP32 accumulation"
 SDPA_USED="using cudnn graph SDPA attention"
 # Older cuDNN (e.g. 8.9.x) rejects some attention shapes that newer cuDNN accepts, in which case
@@ -350,7 +350,7 @@ run_case t_fuseresnorm_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect
   "$MMA_USED@$QKV_COMBINED@$FFN_USED" \
   "$FUSED_RESNORM"
 
-# FP32 instead of FP16 accumulation inside the mma attention kernel, masked and exact-size paths.
+# Force FP32 QK accumulation in the mma attention kernel, masked and exact-size paths.
 run_case t_attn_fp32_accum_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
   "requireMaxBoardSize=False,cudaMmaAttentionFP16Accum=false" \
   "$MMA_USED@$MMA_FP32_ACCUM@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \

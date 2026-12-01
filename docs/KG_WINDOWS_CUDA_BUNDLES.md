@@ -105,10 +105,12 @@ The `using CUDA graphs for forward passes` log indicates the handle's setting;
 it does not prove that a capture or replay succeeded. Inspect capture-failure
 warnings and numerical results as well.
 
-`cudaMmaAttentionFP16Accum` defaults to `true`; `false` selects FP32 accumulation
-in the tensor-core attention kernel. The exporter now defaults to an attention
-logit bound limit of 7500 to leave room below FP16 dot-product overflow. This
-export guard does not retrospectively validate existing model files.
+`cudaMmaAttentionFP16Accum` defaults to `true`. The tensor-core attention kernel
+tries FP16 accumulation for QK dot products and recomputes a warp's score tile
+in FP32 if any score overflows. This also covers models from older exporters.
+Setting the option to `false` uses FP32 for every QK dot product. Both modes
+accumulate the unnormalized weighted values (PV) in FP32. The exporter's default
+attention logit bound remains 7500.
 
 Search `benchmark` and `genconfig` prepare all batch sizes needed for timing,
 including a second pass to capture CUDA graphs. This increases startup time and
@@ -128,6 +130,15 @@ checks with Eigen references, including Transformer and HumanSL models, graph
 on/off and FP16/FP32 accumulation, and multi-thread startup. Preserve the exact
 engine/model hashes and runtime/GPU details with repeated-run results. CUDA 12/13
 bundle CI and the Eigen startup tests do not execute these GPU paths.
+
+The standalone CUDA regression checks both accumulation modes on head dimensions
+32 and 64, including large values and overflowing scores. From the repository
+root, compile for your GPU (RTX 4090 shown) and run:
+
+```sh
+nvcc -std=c++17 -arch=sm_89 cpp/tests/testcudaattentionrange.cu -o testcudaattentionrange
+./testcudaattentionrange
+```
 
 The export-limit regression uses real tiny Transformer checkpoints on CPU and
 requires PyTorch and pytest. Run it from the repository root:
