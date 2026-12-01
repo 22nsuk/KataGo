@@ -91,13 +91,13 @@ static void normalizeHandicapOpening(CompactSgf& sgf, int handicap, int maxHandi
       continue;
     break;
   }
-  if(firstPlay == sgf.moves.end() || firstPlay->pla != P_WHITE)
-    return;
-  // Without HA, a single black play on a setup board is ambiguous.
-  if(handicap < 0 && (stones - setupStones < 2 || stones > (size_t)maxHandicap))
-    return;
   if(handicap >= 0 && stones != (size_t)handicap)
     throw StringError("Opening black stone count does not match HA");
+  if(firstPlay == sgf.moves.end())
+    return;
+  // Without HA, infer placement only from multiple black plays followed by White.
+  if(handicap < 0 && (firstPlay->pla != P_WHITE || stones - setupStones < 2 || stones > (size_t)maxHandicap))
+    return;
 
   for(auto it = sgf.moves.begin(); it != firstPlay; ++it) {
     if(it->pla == P_WHITE)

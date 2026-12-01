@@ -120,15 +120,19 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
             assert inputs_and_policy == reference, name
         yield observed
 
-    # The second pass comes after the declared handicap and its reply is ordinary play.
-    name = 'handicap-opening-pass-then-play'
-    game = record.replace(';B[aa]', ';B[cc];W[];B[aa];W[];B[ee]', 1)
-    observed = run_case(engine, model, root, name, 'ogs', [game], {'Used': 1}, MOVE_COUNT - 1, workers=1)
-    rows = [row for _, row in target_rows(root / name / 'data')]
-    for row in rows:
-        # The early-pass filter keeps the pass and reply in the starting history.
-        assert (row[53], row[54], row[56]) == (2, 2, 2), (name, row[53:57])
-    yield {**observed, 'checkedTargetRows': len(rows)}
+    # Once both handicap stones are placed, either player's pass and its reply are ordinary play.
+    for kind, opening, turns in (
+        ('pass-then-play', ';B[cc];W[];B[aa];W[];B[ee]', MOVE_COUNT - 1),
+        ('root-black-pass', 'AB[cc][aa];B[]', MOVE_COUNT - 2),
+        ('mixed-black-pass', 'AB[cc];B[aa];B[]', MOVE_COUNT - 2),
+    ):
+        name = 'handicap-opening-' + kind
+        game = record.replace(';B[aa]', opening, 1)
+        observed = run_case(engine, model, root, name, 'ogs', [game], {'Used': 1}, turns, workers=1)
+        for _, row in target_rows(root / name / 'data'):
+            # The early-pass filter keeps the pass and reply in the starting history.
+            assert (row[53], row[54], row[56]) == (2, 2, 2), (name, row[53:57])
+        yield {**observed, 'checkedTargetRows': turns}
 
     # Invalid setups and repeated moves during play must only reject their own record.
     name = 'invalid-handicap-opening'
@@ -139,13 +143,15 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
                repeated.replace('HA[2]', 'HA[3]'), repeated.replace(';B[cc]', ';B[aa]'),
                mixed_mismatch,
                root_setup.replace('HA[2]', 'HA[3]'), root_setup.replace('AB[cc][aa]', 'AB[cc][aa][ee]'),
+               record.replace(';B[aa]', 'AB[cc];B[]', 1),
+               record.replace(';B[aa]', 'AB[cc][aa][ee];B[]', 1),
                mixed_mismatch.replace(';B[aa]', ';W[];B[aa]', 1),
                repeated.replace(';B[ab]', ';B[ee];B[ab]', 1),
                # After skipping the opening pass and its reply, replay expects Black.
-               record.replace(';B[aa];W[ia];B[ab]', ';B[];W[ia];W[ab]', 1),
+               root_setup.replace(';W[ia];B[ab]', ';B[];W[ia];W[ab]', 1),
                sgf('0', '6.5', 'Japanese', app=False, result='W+')]
     observed = run_case(engine, model, root, name, 'ogs', records,
-                        {'Used': 2, 'BadInitialSetup': 6, 'MovesNonAlternating': 2},
+                        {'Used': 2, 'BadInitialSetup': 8, 'MovesNonAlternating': 2},
                         2 * MOVE_COUNT, workers=1, ordered_files=True, max_rows=128)
     for i, (path, row) in enumerate(target_rows(root / name / 'data')):
         turn = i % MOVE_COUNT
