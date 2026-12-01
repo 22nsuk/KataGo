@@ -89,6 +89,53 @@ runtime and test model, for both colors and one/four threads before claiming
 GPU acceptance. Preserve executable hash, GPU/driver, profile, and probe logs
 as described in [KG_CUDA13_WINDOWS.md](KG_CUDA13_WINDOWS.md).
 
+## CUDA optimization and timing controls
+
+The CUDA implementation follows upstream's adopted
+[`dae514b1`](https://github.com/lightvector/KataGo/commit/dae514b126aaa7e4195e0052687c20a164841131)
+and its warmup/logging follow-ups
+[`d5df15d9`](https://github.com/lightvector/KataGo/commit/d5df15d9e799d7b3b9196823b5f3168ad921a153)
+and [`00eacf8c`](https://github.com/lightvector/KataGo/commit/00eacf8c08195bf232492ef430cbecd78011a64d).
+This includes FP16 kernel vectorization, CUDA Graph replay, and FP16 attention
+accumulation. The GEMM autotuning proposed in upstream PR #1282 was not adopted.
+
+`cudaUseCudaGraphs` defaults to `true` for FP16 handles. Setting it to `false`
+disables graph capture and avoids the GPU memory retained by per-batch graphs.
+The `using CUDA graphs for forward passes` log indicates the handle's setting;
+it does not prove that a capture or replay succeeded. Inspect capture-failure
+warnings and numerical results as well.
+
+`cudaMmaAttentionFP16Accum` defaults to `true`; `false` selects FP32 accumulation
+in the tensor-core attention kernel. The exporter now defaults to an attention
+logit bound limit of 7500 to leave room below FP16 dot-product overflow. This
+export guard does not retrospectively validate existing model files.
+
+Search `benchmark` and `genconfig` prepare all batch sizes needed for timing,
+including a second pass to capture CUDA graphs. This increases startup time and
+GPU memory use with the maximum batch size. `benchmark -no-timing-warmup`
+skips that additional timing preparation while retaining required backend startup.
+
+`benchmarknn` keeps the fork's startup pass using the actual benchmark batch and
+buffers, followed by the requested `-warmup` count (default 20). With CUDA
+graphs, use at least one optional warmup for steady-state comparisons: `-warmup 0`
+can include the first graph capture in the measured region. Keep the same model,
+runtime, board sizes, batch size, thread counts, and warmup settings when comparing
+revisions. Measure initial startup time and peak GPU memory separately from search
+and NN throughput; a successful build establishes no speedup.
+
+Before GPU acceptance, run the existing `runcudaopttests.sh` / `testgpuerror`
+checks with Eigen references, including Transformer and HumanSL models, graph
+on/off and FP16/FP32 accumulation, and multi-thread startup. Preserve the exact
+engine/model hashes and runtime/GPU details with repeated-run results. CUDA 12/13
+bundle CI and the Eigen startup tests do not execute these GPU paths.
+
+The export-limit regression uses real tiny Transformer checkpoints on CPU and
+requires PyTorch and pytest. Run it from the repository root:
+
+```sh
+python -m pytest -c pytest.ini python/tests/test_export_attention_bound.py
+```
+
 ## Build helper checks
 
 ```powershell
