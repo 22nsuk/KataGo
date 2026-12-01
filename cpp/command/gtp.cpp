@@ -1331,10 +1331,17 @@ struct GTPEngine {
     tc.getTime(search->getRootBoard(),search->getRootHist(),params.lagBuffer,minTime,recommendedTime,maxTime);
     const double searchFactor = lastSearchFactor * search->getSearchFactorAfterPass();
     const double timeLimit = std::min(maxTime, params.maxTime) * searchFactor;
-    std::function<bool()> shouldStopPostprocessing = [this,searchId,timeLimit]() noexcept {
+    // Search workers can poll concurrently. Record an observed cancellation for
+    // the search log, which is written after the workers have returned.
+    std::atomic<bool> friendlyPassSawCancellation(false);
+    std::function<bool()> shouldStopPostprocessing = [this,searchId,timeLimit,&friendlyPassSawCancellation]() noexcept {
       // The cancellable callback holds AsyncBot's control mutex, so only use
       // the request's atomic id here, never a locking AsyncBot method.
-      return searchId != genmoveExpectedId.load() || genmoveTimer.getSeconds() >= timeLimit;
+      if(searchId != genmoveExpectedId.load()) {
+        friendlyPassSawCancellation.store(true,std::memory_order_relaxed);
+        return true;
+      }
+      return genmoveTimer.getSeconds() >= timeLimit;
     };
     int64_t numVisitsForFriendlyPass = 8 + std::min((int64_t)1000, std::min(params.maxVisits, params.maxPlayouts) / 10);
     const Loc mainSearchMove = moveLoc;
@@ -1356,6 +1363,9 @@ struct GTPEngine {
     // Recheck after postprocessing, before committing or publishing the result.
     // A later stop may race with completion, as documented for cancellable GTP commands.
     if(searchId != genmoveExpectedId.load()) {
+      if(gargs.logSearchInfo)
+        logger.write(friendlyPassSawCancellation.load(std::memory_order_relaxed) ?
+          "Friendly pass observed cancellation: yes" : "Friendly pass observed cancellation: no");
       response = args.analyzing ? "play cancelled" : "cancelled";
       return;
     }

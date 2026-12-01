@@ -61,6 +61,9 @@ class SearchLog:
                 self.records[-1]['replacedMove'] = match[1]
                 self.records[-1]['friendlyPassStart'] = float(match[2])
                 self.records[-1]['friendlyPassEnd'] = float(match[3])
+            match = re.search(r'Friendly pass observed cancellation: (yes|no)$', text)
+            if match and self.records:
+                self.records[-1]['friendlyPassSawCancellation'] = match[1] == 'yes'
             self.condition.notify_all()
         return len(text)
 
@@ -71,11 +74,10 @@ class SearchLog:
         with self.condition:
             return len(self.records)
 
-    def record(self, index, expect_friendly_pass):
+    def record(self, index, required_fields):
         with self.condition:
             ready = self.condition.wait_for(
-                lambda: (len(self.records) > index and 'rootVisits' in self.records[index]
-                         and (not expect_friendly_pass or 'friendlyPassEnd' in self.records[index])),
+                lambda: len(self.records) > index and required_fields <= self.records[index].keys(),
                 timeout=10,
             )
             assert ready, ('Incomplete search log', index, self.records)
@@ -110,7 +112,12 @@ def search(probe, log, command, *, expect_friendly_pass=False):
     started = time.monotonic()
     response = probe.command(command).strip()
     finished = time.monotonic()
-    record = log.record(index, expect_friendly_pass and response == 'play pass')
+    required_fields = {'rootVisits'}
+    if expect_friendly_pass and response == 'play pass':
+        required_fields.add('friendlyPassEnd')
+    if response in ('cancelled', 'play cancelled'):
+        required_fields.add('friendlyPassSawCancellation')
+    record = log.record(index, required_fields)
     after = float(probe.command('cputime'))
     reported = after - before
     assert math.isfinite(reported) and reported >= 0, reported
@@ -127,6 +134,7 @@ def search(probe, log, command, *, expect_friendly_pass=False):
         'wallSeconds': finished - started,
         'afterMainLogSeconds': max(0.0, finished - record['observedAt']),
         'cancelSent': 'cancelSentAt' in record,
+        'friendlyPassSawCancellation': record.get('friendlyPassSawCancellation'),
     }
 
 
@@ -214,14 +222,15 @@ def check_cancel(probe, log, analyzing):
             assert result['mainSeconds'] > result['roundingTolerance'], result
             assert result['reportedSeconds'] + result['roundingTolerance'] >= result['mainSeconds'], (
                 'cputime omitted the cancelled search', result)
-            return results
-        # Reading stderr is not a producer-side barrier. A delayed reader may
-        # send cancellation after the engine has completed; GTP permits a move
-        # response in that race. Retry with a cold search, preserving all attempts,
-        # but never accept a run without an actual cancellation response.
+            if result['friendlyPassSawCancellation']:
+                assert result['replacedMove'] is None, ('Cancelled friendly pass replaced the move', result)
+                return results
+            # The final ID check alone can return cancelled after friendly pass finishes.
+            continue
+        # A later cancellation can also race with publication of the move.
         move_response = r'play (?:G4|pass)' if analyzing else r'(?:[A-HJ][1-9]|pass)'
         assert re.fullmatch(move_response, result['response']), ('Unexpected GTP response', results)
-    raise AssertionError(('Postprocessing cancellation window not established', results))
+    raise AssertionError(('Friendly pass did not observe GTP cancellation in any attempt', results))
 
 
 EXHAUSTED_CASES = ('max-time', 'absolute', 'byoyomi', 'fischer-cap', 'scaled-byoyomi')
