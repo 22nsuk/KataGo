@@ -84,6 +84,47 @@ def check_scored_case(engine: Path, model: Path, root: Path, name: str, source: 
     return {**observed, 'scoredTargetRows': scored_turns, 'checkedTargetRows': checked}
 
 
+def check_cleanup_cases(engine: Path, model: Path, root: Path):
+    fixtures = Path(__file__).parent / 'testdata' / 'training_data'
+    # Keep the NN orientation fixed for these model-based near-end decisions.
+    config = 'nnRandomize = false\n'
+    name = 'single-visit-cleanup'
+    records = [sgf('0', '6.5', 'Japanese', app=False, result='W+'),
+               (fixtures / 'near_end_aga.sgf').read_text(encoding='utf-8')]
+    # The first record has 30 moves and the second 70. Budget for a variable number
+    # of cleanup moves (the 9x9 converter allows up to 46).
+    human_rows = MOVE_COUNT + 70
+    observed = run_case(engine, model, root, name, 'ogs', records, {'Used': 2},
+                        range(human_rows + 2, human_rows + 47), workers=1, ordered_files=True,
+                        max_rows=160, max_visits=1, extra_config=config)
+    directory = root / name / 'data'
+    rows = [row for _, row in target_rows(directory)]
+    for turn, row in enumerate(rows[:MOVE_COUNT]):
+        assert row[51] == turn, (turn, row[51])
+        check_incomplete_result(directory, row, turn, 'W')
+    assert [row[51] for row in rows[MOVE_COUNT:]] == list(range(len(rows) - MOVE_COUNT))
+    archive_path, = directory.glob('*.npz')
+    with zipfile.ZipFile(archive_path) as archive, archive.open('policyTargetsNCMove') as data:
+        header = npy_header(data)
+        assert header['shape'] == (len(rows), 2, 82) and header['descr'] == '<i2', header
+        policies = list(struct.iter_unpack('<164h', data.read()))
+        for row, policy in zip(rows[human_rows:], policies[human_rows:], strict=True):
+            # Channel 0 is the policy for the current cleanup move.
+            assert row[26] == 1.0 and max(policy[:82]) > 0, (row[51], policy[:82])
+    yield {**observed, 'checkedTargetRows': len(rows)}
+
+    name = 'claimed-aga-button'
+    record = (fixtures / 'claimed_button.sgf').read_text(encoding='utf-8')
+    # White claims the button, then play continues. This position is near the end
+    # with the half point awarded. Sixty-eight human rows survive pass filtering.
+    observed = run_case(engine, model, root, name, 'ogs', [record], {'Used': 1},
+                        range(70, 115), workers=1, max_rows=128, extra_config=config)
+    rows = [row for _, row in target_rows(root / name / 'data')]
+    for row in rows:
+        assert row[35] == row[24] == 0.0 and row[27] == 1.0, (row[51], row[35], row[24], row[27])
+    yield {**observed, 'checkedTargetRows': len(rows)}
+
+
 def run(engine: Path, model: Path, root: Path):
     root.mkdir(parents=True, exist_ok=False)
     cases = (
@@ -116,6 +157,8 @@ def run(engine: Path, model: Path, root: Path):
     record = record.replace(';B[aa]', '', 1).removesuffix(')\n') + ';B[bg])\n'
     observed = check_scored_case(engine, model, root, 'scored-chinese-handicap', 'ogs', record, MOVE_COUNT)
     results.append({**observed, 'result': 'W+1.5', 'nextPlayer': 'W'})
+
+    results.extend(check_cleanup_cases(engine, model, root))
 
     (root / 'result.json').write_text(json.dumps(
         {'status': 'PASS', 'cases': results}, indent=2) + '\n', encoding='utf-8')

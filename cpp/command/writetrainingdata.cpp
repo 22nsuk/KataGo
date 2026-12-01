@@ -691,6 +691,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     gameKeepFracMin = gameKeepFracMinArg.getValue();
     gameKeepFracMax = gameKeepFracMaxArg.getValue();
     maxVisits = maxVisitsArg.getValue();
+    if(maxVisits < 1)
+      throw TCLAP::ArgException("Must be at least 1",maxVisitsArg.getName());
     outputDir = outputDirArg.getValue();
     verbosity = verbosityArg.getValue();
 
@@ -2072,7 +2074,12 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
             // The other player needs a fresh ko history, but the handicap belongs to the original game.
             Board otherBoard = board;
             otherBoard.clearSimpleKoLoc();
-            BoardHistory otherHist(otherBoard,pla,hist.rules,hist.encorePhase,hist.modes);
+            Rules otherRules = hist.rules;
+            otherRules.hasButton = hist.hasButton;
+            BoardHistory otherHist(otherBoard,pla,otherRules,hist.encorePhase,hist.modes);
+            // Carry points already awarded (including a claimed button) into the new starting komi.
+            // The fresh history may already account for some points from stones and captures.
+            otherHist.setKomi(otherRules.komi + (hist.whiteBonusScore - otherHist.whiteBonusScore));
             otherHist.setOverrideNumHandicapStones(hist.computeNumHandicapStones());
             search->setPosition(pla,otherBoard,otherHist);
           }
@@ -2133,7 +2140,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
 
           moves.push_back(moveLoc);
           policyTargets.emplace_back();
-          Play::extractPolicyTarget(policyTargets[policyTargets.size()-1],search,search->rootNode,locsBuf,playSelectionValuesBuf);
+          // With only the root evaluated, the cleanup move itself is chosen from the direct policy.
+          Play::extractPolicyTarget(policyTargets.back(),search,search->rootNode,locsBuf,playSelectionValuesBuf,maxVisits == 1);
 
           // KataGo cleanup moves get weighted a tiny bit, so we can preserve the instinct to cleanup
           // in the right way for strict rules as according to KataGo's cleanup instincts.

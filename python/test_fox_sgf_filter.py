@@ -107,9 +107,10 @@ def done_counts(log: str) -> dict[str, int]:
 
 
 def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
-             records: list[str], expected: dict[str, int], expected_rows: int, *,
+             records: list[str], expected: dict[str, int], expected_rows: int | range, *,
              workers: int | str | None = None, max_files: int | None = None,
-             ordered_files: bool = False, max_rows: int = 32) -> dict:
+             ordered_files: bool = False, max_rows: int = 32, max_visits: int = 2,
+             extra_config: str = "") -> dict:
     directory = root / name
     inputs = directory / "sgfs"
     inputs.mkdir(parents=True)
@@ -123,7 +124,7 @@ def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
         f"maxApproxRowsPerTrainFile = {max_rows}\n"
         "nnMaxBatchSize = 8\n"
         "nnCacheSizePowerOfTwo = 10\n"
-        + (f"numWorkerThreads = {workers}\n" if workers is not None else ""),
+        + (f"numWorkerThreads = {workers}\n" if workers is not None else "") + extra_config,
         encoding="utf-8",
     )
     output = directory / "data"
@@ -131,7 +132,7 @@ def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
         str(engine), "writetrainingdata", "-model", str(model), "-config", str(config),
         "-what-data-source", source, "-output-dir", str(output),
         "-no-train-users-file", str(empty), "-no-game-users-file", str(empty),
-        "-is-bot-users-file", str(empty), "-keep-prob", "1", "-max-visits", "2",
+        "-is-bot-users-file", str(empty), "-keep-prob", "1", "-max-visits", str(max_visits),
     ]
     # Explicit file arguments preserve order without relying on directory traversal.
     for path in sorted(inputs.glob('*.sgf')) if ordered_files else [inputs]:
@@ -158,7 +159,9 @@ def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
     assert counts == expected, f"{name}: completion counts {counts} != {expected}"
     expected_processed = len(records) if max_files is None else min(len(records), max_files)
     assert sum(counts.values()) == expected_processed, (name, counts)
-    assert int(totals[0]) == rows == expected_rows, (name, observed, expected_rows)
+    assert int(totals[0]) == rows, (name, observed)
+    allowed_rows = expected_rows if isinstance(expected_rows, range) else (expected_rows,)
+    assert rows in allowed_rows, (name, observed, expected_rows)
     assert not list(output.glob("*.tmp")), f"{name}: incomplete output archive"
     if expected_rows == 0:
         assert not archives, f"{name}: excluded records produced NPZ output"
