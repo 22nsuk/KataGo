@@ -56,10 +56,11 @@ class SearchLog:
             match = re.search(r'^Root visits: (\d+)', text)
             if match and self.records:
                 self.records[-1]['rootVisits'] = int(match[1])
-            match = re.search(r'Friendly pass replaced \S+ \(request seconds ([\d.]+) to ([\d.]+)\)', text)
+            match = re.search(r'Friendly pass replaced (\S+) \(request seconds ([\d.]+) to ([\d.]+)\)', text)
             if match and self.records:
-                self.records[-1]['friendlyPassStart'] = float(match[1])
-                self.records[-1]['friendlyPassEnd'] = float(match[2])
+                self.records[-1]['replacedMove'] = match[1]
+                self.records[-1]['friendlyPassStart'] = float(match[2])
+                self.records[-1]['friendlyPassEnd'] = float(match[3])
             self.condition.notify_all()
         return len(text)
 
@@ -119,6 +120,7 @@ def search(probe, log, command, *, expect_friendly_pass=False):
         'rootVisits': record['rootVisits'],
         'mainSeconds': record['mainSeconds'],
         'reportedSeconds': reported,
+        'replacedMove': record.get('replacedMove'),
         'friendlyPassStart': record.get('friendlyPassStart'),
         'friendlyPassEnd': record.get('friendlyPassEnd'),
         'roundingTolerance': 1e-5 * (1 + abs(before) + abs(after) + abs(record['mainSeconds'])),
@@ -128,9 +130,11 @@ def search(probe, log, command, *, expect_friendly_pass=False):
     }
 
 
+# Permit both the protective fill and its friendly-pass replacement at the root.
+ROOT_ALLOW = 'allow W G4,pass 1'
 CONSTRAINED_SEARCH = (
     'kata-search_analyze W interval 1000000000 rootInfo true '
-    'reuseRootTree true allow W G4 1'
+    f'reuseRootTree true {ROOT_ALLOW}'
 )
 
 
@@ -174,7 +178,8 @@ def check_ample(probe, log):
     probe.command('kata-set-params ' + json.dumps(
         {'maxTime': 1000000000, 'maxVisits': 1000, 'maxPlayouts': 400}))
     result = search(probe, log, CONSTRAINED_SEARCH, expect_friendly_pass=True)
-    assert result['response'] == 'play pass', ('Friendly-pass control did not apply', result)
+    assert (result['replacedMove'], result['response']) == ('G4', 'play pass'), (
+        'Expected friendly pass to replace the main search move G4', result)
     assert probe.command('showboard') == board, 'Friendly-pass search changed the board'
     # Both endpoints use the engine's request clock. Require enough work to distinguish
     # accounting before vs. after friendly pass even with rounded cputime responses.
@@ -189,7 +194,7 @@ def check_cancel(probe, log, analyzing):
     probe.command('kata-set-params ' + json.dumps(
         {'maxTime': 1000000000, 'maxVisits': 1000, 'maxPlayouts': 400}))
     command = (
-        'kata-search_analyze_cancellable W interval 1000000000 rootInfo true allow W G4 1'
+        f'kata-search_analyze_cancellable W interval 1000000000 rootInfo true {ROOT_ALLOW}'
         if analyzing else 'kata-search_cancellable W'
     )
     expected = 'play cancelled' if analyzing else 'cancelled'
