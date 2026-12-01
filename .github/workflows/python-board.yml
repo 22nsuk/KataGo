@@ -25,15 +25,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Install board-only test dependencies
-        run: python -m pip install --disable-pip-version-check numpy==2.2.6 pytest==8.3.5
-      - name: Check incremental hashes and capture undo
+      - name: Install board and position generator test dependencies
+        run: python -m pip install --disable-pip-version-check numpy==2.2.6 pytest==8.3.5 pillow==13.0.0 sgfmill==1.1.1
+      - name: Check board hashes, capture undo, and generated positions
         working-directory: python
         run: |
           git rev-parse HEAD
-          git hash-object katago/game/board.py tests/test_board_zobrist.py
+          git hash-object katago/game/board.py genrandomposes.py genclumpyposes.py query_analysis_engine_example.py tests/test_board_zobrist.py tests/test_position_generators.py
           # python/pytest.ini adds the entire tests directory; clear only that extra selection.
-          python -m pytest -o addopts= tests/test_board_zobrist.py -v --junitxml="$RUNNER_TEMP/python-board.xml"
+          python -m pytest -o addopts= tests/test_board_zobrist.py tests/test_position_generators.py -v --junitxml="$RUNNER_TEMP/python-board.xml"
           git diff --exit-code
       - name: Preserve test results
         if: always()

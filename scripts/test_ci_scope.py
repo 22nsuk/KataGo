@@ -62,6 +62,8 @@ class ScopeTests(unittest.TestCase):
 
     def test_board_and_ancestor_hooks_select_board_regression(self):
         for name in ('python/katago/__init__.py', 'python/katago/game/board.py', 'python/tests/test_board_zobrist.py',
+                     'python/genrandomposes.py', 'python/genclumpyposes.py', 'python/query_analysis_engine_example.py',
+                     'python/tests/test_position_generators.py',
                      'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
                      'pytest.ini', 'python/pytest.ini'):
             with self.subTest(path=name):

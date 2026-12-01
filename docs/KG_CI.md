@@ -15,7 +15,7 @@
 | Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
 | Windows CUDA source bundles | C++·번들 스크립트·잠금 파일·CI 설정 변경 PR에서 CI가 호출합니다. | CUDA 12·13 프로필을 모두 빌드·검사합니다. `master` push는 중복 번들을 만들지 않으며, 릴리스 소스 검증은 별도로 수동 실행합니다. |
-| Python board regressions | 바둑판 코드·테스트·`python/katago/__init__.py`·상위 conftest·pytest 설정 또는 CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | Python 3.12에서 Board 해시·캡처 undo 회귀를 실행합니다. |
+| Python board regressions | 바둑판 코드, 국면 생성기와 분석 요청 헬퍼, 관련 테스트, `python/katago/__init__.py`, 상위 conftest, pytest 설정 또는 CI 설정이 바뀐 PR와 `master` push에서 실행합니다. | Python 3.12에서 Board 해시·캡처 undo, 두 생성기의 출력과 분석 요청 좌표를 검사합니다. |
 
 문서 전용 판정은 루트의 Markdown, `docs/`의 Markdown, `LICENSE`, `CONTRIBUTORS`로
 한정합니다. 코드 삭제·코드에서 문서로의 이름 변경·알 수 없는 파일은 빌드를 유지합니다.
