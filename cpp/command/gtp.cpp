@@ -1329,7 +1329,8 @@ struct GTPEngine {
     const TimeControls& tc = pla == P_BLACK ? bTimeControls : wTimeControls;
     double minTime, recommendedTime, maxTime;
     tc.getTime(search->getRootBoard(),search->getRootHist(),params.lagBuffer,minTime,recommendedTime,maxTime);
-    double timeLimit = std::min(maxTime, params.maxTime * lastSearchFactor * search->getSearchFactorAfterPass());
+    const double searchFactor = lastSearchFactor * search->getSearchFactorAfterPass();
+    const double timeLimit = std::min(maxTime, params.maxTime) * searchFactor;
     std::function<bool()> shouldStopPostprocessing = [this,searchId,timeLimit]() {
       // The cancellable callback holds AsyncBot's control mutex, so only use
       // the request's atomic id here, never a locking AsyncBot method.

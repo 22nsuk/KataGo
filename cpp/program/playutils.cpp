@@ -1159,16 +1159,9 @@ Loc PlayUtils::maybeFriendlyPass(
   if(!shouldProceed)
     return moveLoc;
 
-  //Make absolutely sure we can restore the bot's old state
-  const Player oldPla = bot->getRootPla();
-  const Board oldBoard = bot->getRootBoard();
-  const BoardHistory oldHist = bot->getRootHist();
-  auto restorePosition = [&]() { bot->setPosition(oldPla,oldBoard,oldHist); };
-  Global::CustomScopeGuard<decltype(restorePosition)> positionGuard(std::move(restorePosition));
-
   const Board board = bot->getRootBoard();
   const BoardHistory hist = bot->getRootHist();
-  testAssert(oldPla == pla);
+  testAssert(bot->getRootPla() == pla);
 
   if(!hist.isLegal(board,moveLoc,pla))
     throw StringError("PlayUtils::maybeFriendlyPass called on illegal move " + Location::toString(moveLoc,board));
@@ -1222,11 +1215,12 @@ Loc PlayUtils::maybeFriendlyPass(
 
     //And also, the bot must rate passing as not significantly worse than playing its move
     SearchParams oldParams = bot->searchParams;
-    auto restoreParams = [&]() {
+    // Ownership uses the original position. Only the two comparisons replace it.
+    auto restore = [&]() {
       bot->setParams(oldParams);
-      bot->clearSearch();
+      bot->setPosition(pla,board,hist);
     };
-    Global::CustomScopeGuard<decltype(restoreParams)> paramsGuard(std::move(restoreParams));
+    Global::CustomScopeGuard<decltype(restore)> guard(std::move(restore));
     SearchParams newParams = getNoiselessParams(oldParams,numVisits);
     newParams.playoutDoublingAdvantagePla = C_EMPTY;
     newParams.playoutDoublingAdvantage = 0.0;

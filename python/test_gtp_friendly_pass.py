@@ -129,17 +129,28 @@ CONSTRAINED_SEARCH = (
 
 def check_exhausted(probe, log, name):
     board = setup(probe)
-    probe.command('kata-set-params ' + json.dumps(
-        {'maxTime': 0 if name == 'max-time' else 1000000000,
-         'maxVisits': 1000, 'maxPlayouts': 4}))
+    params = {'maxTime': 0 if name == 'max-time' else 1000000000,
+              'maxVisits': 1000, 'maxPlayouts': 4}
+    if name == 'scaled-byoyomi':
+        # Ten seconds scales to at most 10 microseconds after the opponent passes.
+        # Keep enough scaled visits for the next request to demonstrate root reuse.
+        params.update(searchFactorAfterOnePass=1e-6, maxVisits=10000000, maxPlayouts=4000000,
+                      delayMoveScale=1, delayMoveMax=0.0001)
+    probe.command('kata-set-params ' + json.dumps(params))
     controls = {
         'max-time': 'none',
         'absolute': 'absolute 0',
         'byoyomi': 'byoyomi 0 0 1',
+        'scaled-byoyomi': 'byoyomi 0 10 1',
         'fischer-cap': 'fischer-capped 100 1 100 0',
     }
     probe.command('kata-time_settings ' + controls[name])
     results = [search(probe, log, CONSTRAINED_SEARCH) for _ in range(2)]
+    if name == 'scaled-byoyomi':
+        # The configured move delay guarantees that the scaled deadline has passed.
+        assert all(result['mainSeconds'] >= 0.00001 for result in results), results
+        probe.command('kata-set-params ' + json.dumps(
+            {'searchFactorAfterOnePass': 1, 'delayMoveScale': 0, 'delayMoveMax': 1000000}))
     assert all(result['response'] == 'play G4' for result in results), (name, results)
     # An exhausted request must not start the ownership/comparison searches.
     # Their setPosition/clearSearch would discard this retained root. Observing
@@ -199,7 +210,8 @@ def check_cancel(probe, log, analyzing):
     raise AssertionError(('Postprocessing cancellation window not established', results))
 
 
-CASES = ('max-time', 'absolute', 'byoyomi', 'fischer-cap', 'ample', 'cancel-search', 'cancel-analyze')
+EXHAUSTED_CASES = ('max-time', 'absolute', 'byoyomi', 'fischer-cap', 'scaled-byoyomi')
+CASES = (*EXHAUSTED_CASES, 'ample', 'cancel-search', 'cancel-analyze')
 
 
 def run(engine: Path, model: Path, output: Path, cases):
@@ -226,7 +238,7 @@ def run(engine: Path, model: Path, output: Path, cases):
         try:
             version = probe.command('version')
             for name in cases:
-                if name in CASES[:4]:
+                if name in EXHAUSTED_CASES:
                     searches = check_exhausted(probe, log, name)
                 elif name == 'ample':
                     searches = check_ample(probe, log)

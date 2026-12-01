@@ -1211,20 +1211,28 @@ static void runFriendlyPassInterruptionTests(const string& modelFile) {
   BoardHistory hist(board,P_BLACK,Rules::parseRules("Chinese"),0,Search::resolveHistoryModes(params,nnEval.get()));
   hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
   const Loc originalMove = Location::getLoc(4,4,board.x_size);
-  auto checkSkipped = [&](enabled_t cleanup, enabled_t friendly, Loc move, const BoardHistory& positionHist) {
+  auto checkSkipped = [&](enabled_t cleanup, enabled_t friendly, Loc move, const BoardHistory& positionHist, int stopOnCheck = 0) {
     Search search(params,nnEval.get(),&logger,"friendly-pass-skipped");
     search.setPosition(pla,board,positionHist);
+    vector<int> avoid(Board::MAX_ARR_SIZE,0);
+    avoid[Location::getLoc(0,0,board.x_size)] = 1;
+    search.setAvoidMoveUntilByLoc({},avoid);
     search.runWholeSearch(pla);
     SearchNode* root = search.rootNode;
     const int64_t visits = search.getRootVisits();
     const int64_t searches = search.numSearchesBegun;
-    std::function<bool()> neverStop = []() { return false; };
-    testAssert(PlayUtils::maybeFriendlyPass(cleanup,friendly,pla,move,&search,auxiliaryVisits,&neverStop) == move);
+    int checks = 0;
+    std::function<bool()> shouldStop = [&]() noexcept { return stopOnCheck > 0 && ++checks >= stopOnCheck; };
+    testAssert(PlayUtils::maybeFriendlyPass(cleanup,friendly,pla,move,&search,auxiliaryVisits,&shouldStop) == move);
+    testAssert(checks >= stopOnCheck);
     testAssert(search.numSearchesBegun == searches);
     testAssert(search.rootNode == root && search.getRootVisits() == visits);
+    testAssert(search.avoidMoveUntilByLocWhite == avoid);
     testAssert(search.getRootBoard().isEqualForTesting(board));
     testAssert(search.searchParams == params && !search.alwaysIncludeOwnerMap);
   };
+  // Expire after eligibility is checked but before the ownership search changes the bot.
+  checkSkipped(enabled_t::False,enabled_t::True,originalMove,hist,2);
   checkSkipped(enabled_t::False,enabled_t::False,originalMove,hist);
   checkSkipped(enabled_t::True,enabled_t::True,originalMove,hist);
   checkSkipped(enabled_t::False,enabled_t::True,Board::PASS_LOC,hist);
