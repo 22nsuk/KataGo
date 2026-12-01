@@ -725,6 +725,9 @@ vector<double> PlayUtils::computeOwnership(
 
   bot->setParams(newParams);
   bot->setPosition(pla,board,hist);
+  // Preparing the position can discard a large tree. Check again before evaluating the root.
+  if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+    return {};
   bot->runWholeSearch(pla,shouldStopEarly);
   // An explicit stop may leave no root evaluation at all. Do not interpret an
   // incomplete ownership search as evidence that any stones are dead.

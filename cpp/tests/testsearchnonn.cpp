@@ -1212,11 +1212,11 @@ static void runFriendlyPassInterruptionTests(const string& modelFile) {
   BoardHistory hist(board,P_BLACK,Rules::parseRules("Chinese"),0,Search::resolveHistoryModes(params,nnEval.get()));
   hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
   const Loc originalMove = Location::getLoc(4,4,board.x_size);
+  vector<int> avoid(Board::MAX_ARR_SIZE,0);
+  avoid[Location::getLoc(0,0,board.x_size)] = 1;
   auto checkSkipped = [&](enabled_t cleanup, enabled_t friendly, Loc move, const BoardHistory& positionHist, int stopOnCheck = 0) {
     Search search(params,nnEval.get(),&logger,"friendly-pass-skipped");
     search.setPosition(pla,board,positionHist);
-    vector<int> avoid(Board::MAX_ARR_SIZE,0);
-    avoid[Location::getLoc(0,0,board.x_size)] = 1;
     search.setAvoidMoveUntilByLoc({},avoid);
     search.runWholeSearch(pla);
     SearchNode* root = search.rootNode;
@@ -1245,6 +1245,28 @@ static void runFriendlyPassInterruptionTests(const string& modelFile) {
   BoardHistory territoryHist(board,P_BLACK,Rules::parseRules("Japanese"),0,Search::resolveHistoryModes(params,nnEval.get()));
   territoryHist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
   checkSkipped(enabled_t::False,enabled_t::True,originalMove,territoryHist);
+
+  // setPosition clears the main search's move restrictions. Use that boundary to stop
+  // after ownership setup, before runWholeSearch can evaluate a new root.
+  {
+    Search search(params,nnEval.get(),&logger,"friendly-pass-ownership-setup");
+    search.setPosition(pla,board,hist);
+    search.setAvoidMoveUntilByLoc({},avoid);
+    search.runWholeSearch(pla);
+    const int64_t searchesBefore = search.numSearchesBegun;
+    testAssert(!search.avoidMoveUntilByLocWhite.empty());
+    bool stopped = false;
+    std::function<bool()> stopAfterSetup = [&]() noexcept {
+      stopped = stopped || search.avoidMoveUntilByLocWhite.empty();
+      return stopped;
+    };
+    Loc result = PlayUtils::maybeFriendlyPass(
+      enabled_t::False,enabled_t::True,pla,originalMove,&search,auxiliaryVisits,&stopAfterSetup
+    );
+    testAssert(stopped && result == originalMove);
+    testAssert(search.numSearchesBegun == searchesBefore);
+    testAssert(search.searchParams == params && !search.alwaysIncludeOwnerMap);
+  }
 }
 
 void Tests::runNNLessSearchTests() {
