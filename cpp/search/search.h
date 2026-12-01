@@ -336,6 +336,9 @@ struct Search {
     double searchFactor
   );
 
+  // The same pass-based limit multiplier applies to search and move postprocessing.
+  double getSearchFactorAfterPass() const;
+
   //Without performing a whole search, recompute the root nn output for any root-level parameters.
   void maybeRecomputeRootNNOutput();
 

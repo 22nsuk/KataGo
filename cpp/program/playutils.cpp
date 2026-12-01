@@ -699,13 +699,23 @@ vector<double> PlayUtils::computeOwnership(
   const Board& board,
   const BoardHistory& hist,
   Player pla,
-  int64_t numVisits
+  int64_t numVisits,
+  std::function<bool()>* shouldStopEarly
 ) {
   testAssert(numVisits > 0);
-  bool oldAlwaysIncludeOwnerMap = bot->alwaysIncludeOwnerMap;
-  bot->setAlwaysIncludeOwnerMap(true);
+  if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+    return {};
 
+  bool oldAlwaysIncludeOwnerMap = bot->alwaysIncludeOwnerMap;
   SearchParams oldParams = bot->searchParams;
+  auto restore = [&]() {
+    bot->setParams(oldParams);
+    bot->setAlwaysIncludeOwnerMap(oldAlwaysIncludeOwnerMap);
+    bot->clearSearch();
+  };
+  Global::CustomScopeGuard<decltype(restore)> guard(std::move(restore));
+
+  bot->setAlwaysIncludeOwnerMap(true);
   SearchParams newParams = getNoiselessParams(oldParams,numVisits);
   newParams.playoutDoublingAdvantagePla = C_EMPTY;
   newParams.playoutDoublingAdvantage = 0.0;
@@ -715,15 +725,13 @@ vector<double> PlayUtils::computeOwnership(
 
   bot->setParams(newParams);
   bot->setPosition(pla,board,hist);
-  bot->runWholeSearch(pla);
+  bot->runWholeSearch(pla,shouldStopEarly);
+  // An explicit stop may leave no root evaluation at all. Do not interpret an
+  // incomplete ownership search as evidence that any stones are dead.
+  if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+    return {};
 
-  vector<double> ownerships = bot->getAverageTreeOwnership();
-
-  bot->setParams(oldParams);
-  bot->setAlwaysIncludeOwnerMap(oldAlwaysIncludeOwnerMap);
-  bot->clearSearch();
-
-  return ownerships;
+  return bot->getAverageTreeOwnership();
 }
 
 //Tromp-taylor-like scoring, except recognizes pass-dead stones.
@@ -767,7 +775,8 @@ vector<bool> PlayUtils::computeAnticipatedStatusesWithOwnership(
   const BoardHistory& hist,
   Player pla,
   int64_t numVisits,
-  vector<double>& ownershipsBuf
+  vector<double>& ownershipsBuf,
+  std::function<bool()>* shouldStopEarly
 ) {
   vector<bool> isAlive(Board::MAX_ARR_SIZE,false);
   bool solved[Board::MAX_ARR_SIZE];
@@ -776,7 +785,9 @@ vector<bool> PlayUtils::computeAnticipatedStatusesWithOwnership(
     solved[i] = false;
   }
 
-  ownershipsBuf = computeOwnership(bot,board,hist,pla,numVisits);
+  ownershipsBuf = computeOwnership(bot,board,hist,pla,numVisits,shouldStopEarly);
+  if(ownershipsBuf.empty())
+    return {};
   const vector<double>& ownerships = ownershipsBuf;
   int nnXLen = bot->nnXLen;
   int nnYLen = bot->nnYLen;
@@ -1117,9 +1128,12 @@ Loc PlayUtils::maybeFriendlyPass(
   const Player pla,
   Loc moveLoc,
   Search* bot,
-  int64_t numVisits
+  int64_t numVisits,
+  std::function<bool()>* shouldStopEarly
 ) {
   if(cleanupBeforePass == enabled_t::True)
+    return moveLoc;
+  if(shouldStopEarly != nullptr && (*shouldStopEarly)())
     return moveLoc;
   bool shouldProceed;
   {
@@ -1149,6 +1163,8 @@ Loc PlayUtils::maybeFriendlyPass(
   const Player oldPla = bot->getRootPla();
   const Board oldBoard = bot->getRootBoard();
   const BoardHistory oldHist = bot->getRootHist();
+  auto restorePosition = [&]() { bot->setPosition(oldPla,oldBoard,oldHist); };
+  Global::CustomScopeGuard<decltype(restorePosition)> positionGuard(std::move(restorePosition));
 
   const Board board = bot->getRootBoard();
   const BoardHistory hist = bot->getRootHist();
@@ -1158,7 +1174,9 @@ Loc PlayUtils::maybeFriendlyPass(
     throw StringError("PlayUtils::maybeFriendlyPass called on illegal move " + Location::toString(moveLoc,board));
 
   vector<double> ownerships;
-  vector<bool> isAlive = computeAnticipatedStatusesWithOwnership(bot, board, hist, pla, numVisits, ownerships);
+  vector<bool> isAlive = computeAnticipatedStatusesWithOwnership(bot, board, hist, pla, numVisits, ownerships, shouldStopEarly);
+  if(isAlive.empty() || (shouldStopEarly != nullptr && (*shouldStopEarly)()))
+    return moveLoc;
 
   //Delete all dead groups from board
   Board cleanBoard = board;
@@ -1199,8 +1217,16 @@ Loc PlayUtils::maybeFriendlyPass(
   //and maybe has some false positives but it's a free extra check.
   if(!foundUnsurroundedSpot && !cleanBoard.isAdjacentToPla(moveLoc,getOpp(pla)) && !cleanBoard.wouldBeCapture(moveLoc,getOpp(pla))) {
 
+    if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+      return moveLoc;
+
     //And also, the bot must rate passing as not significantly worse than playing its move
     SearchParams oldParams = bot->searchParams;
+    auto restoreParams = [&]() {
+      bot->setParams(oldParams);
+      bot->clearSearch();
+    };
+    Global::CustomScopeGuard<decltype(restoreParams)> paramsGuard(std::move(restoreParams));
     SearchParams newParams = getNoiselessParams(oldParams,numVisits);
     newParams.playoutDoublingAdvantagePla = C_EMPTY;
     newParams.playoutDoublingAdvantage = 0.0;
@@ -1219,7 +1245,11 @@ Loc PlayUtils::maybeFriendlyPass(
       histAfterPass.makeBoardMoveAssumeLegal(boardAfterPass,Board::PASS_LOC,pla,NULL);
       Player plaAfterPass = getOpp(pla);
       bot->setPosition(plaAfterPass,boardAfterPass,histAfterPass);
-      bot->runWholeSearch(plaAfterPass);
+      if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+        return moveLoc;
+      bot->runWholeSearch(plaAfterPass,shouldStopEarly);
+      if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+        return moveLoc;
       valuesAfterPass = bot->getRootValuesRequireSuccess();
     }
     {
@@ -1228,12 +1258,13 @@ Loc PlayUtils::maybeFriendlyPass(
       histAfterMove.makeBoardMoveAssumeLegal(boardAfterMove,moveLoc,pla,NULL);
       Player plaAfterMove = getOpp(pla);
       bot->setPosition(plaAfterMove,boardAfterMove,histAfterMove);
-      bot->runWholeSearch(plaAfterMove);
+      if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+        return moveLoc;
+      bot->runWholeSearch(plaAfterMove,shouldStopEarly);
+      if(shouldStopEarly != nullptr && (*shouldStopEarly)())
+        return moveLoc;
       valuesAfterMove = bot->getRootValuesRequireSuccess();
     }
-
-    bot->setParams(oldParams);
-    bot->clearSearch();
 
     if(
       pla == P_WHITE
@@ -1251,9 +1282,6 @@ Loc PlayUtils::maybeFriendlyPass(
     }
 
   }
-  //Restore
-  bot->setPosition(oldPla,oldBoard,oldHist);
-
   return moveLoc;
 }
 

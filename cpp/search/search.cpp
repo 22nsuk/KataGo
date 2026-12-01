@@ -600,6 +600,15 @@ void Search::runWholeSearch(Player movePla, bool pondering, std::function<bool()
   runWholeSearch(searchBegun,shouldStopEarly,pondering,TimeControls(),1.0);
 }
 
+double Search::getSearchFactorAfterPass() const {
+  if(rootHistory.moveHistory.size() >= 1 && rootHistory.moveHistory.back().loc == Board::PASS_LOC) {
+    if(rootHistory.moveHistory.size() >= 3 && rootHistory.moveHistory[rootHistory.moveHistory.size()-3].loc == Board::PASS_LOC)
+      return searchParams.searchFactorAfterTwoPass;
+    return searchParams.searchFactorAfterOnePass;
+  }
+  return 1.0;
+}
+
 void Search::runWholeSearch(
   const std::function<void()>* searchBegun,
   std::function<bool()>* shouldStopEarly,
@@ -630,12 +639,7 @@ void Search::runWholeSearch(
 
   {
     //Possibly reduce computation time, for human friendliness
-    if(rootHistory.moveHistory.size() >= 1 && rootHistory.moveHistory[rootHistory.moveHistory.size()-1].loc == Board::PASS_LOC) {
-      if(rootHistory.moveHistory.size() >= 3 && rootHistory.moveHistory[rootHistory.moveHistory.size()-3].loc == Board::PASS_LOC)
-        searchFactor *= searchParams.searchFactorAfterTwoPass;
-      else
-        searchFactor *= searchParams.searchFactorAfterOnePass;
-    }
+    searchFactor *= getSearchFactorAfterPass();
 
     if(searchFactor != 1.0) {
       double cap = (double)((int64_t)1L << 62);
