@@ -1078,11 +1078,12 @@ struct GTPEngine {
   ) {
     bool onMoveWasCalled = false;
     Loc genmoveMoveLoc = Board::NULL_LOC;
-    auto onMove = [&genmoveMoveLoc,&onMoveWasCalled](Loc moveLoc, int searchId, Search* search) noexcept {
-      (void)searchId;
+    int genmoveSearchId = -1;
+    auto onMove = [&genmoveMoveLoc,&genmoveSearchId,&onMoveWasCalled](Loc moveLoc, int searchId, Search* search) noexcept {
       (void)search;
       onMoveWasCalled = true;
       genmoveMoveLoc = moveLoc;
+      genmoveSearchId = searchId;
     };
     launchGenMove(pla,gargs,args,onMove);
     bot->waitForSearchToEnd();
@@ -1090,7 +1091,7 @@ struct GTPEngine {
     string response;
     bool responseIsError = false;
     Loc moveLocToPlay = Board::NULL_LOC;
-    handleGenMoveResult(pla,bot->getSearchStopAndWait(),logger,gargs,args,genmoveMoveLoc,response,responseIsError,moveLocToPlay);
+    handleGenMoveResult(pla,bot->getSearchStopAndWait(),genmoveSearchId,logger,gargs,args,genmoveMoveLoc,response,responseIsError,moveLocToPlay);
     printGTPResponse(response,responseIsError);
     if(moveLocToPlay != Board::NULL_LOC && playChosenMove) {
       bool suc = bot->makeMove(moveLocToPlay,pla,preventEncore);
@@ -1125,6 +1126,7 @@ struct GTPEngine {
 
       // Search invalidated before completion
       if(searchId != genmoveExpectedId.load()) {
+        genmoveTimeSum += genmoveTimer.getSeconds();
         if(args.analyzing)
           response = "play cancelled";
         else
@@ -1132,7 +1134,7 @@ struct GTPEngine {
         printGTPResponse(response,responseIsError);
         return;
       }
-      handleGenMoveResult(pla,search,logger,gargs,args,moveLoc,response,responseIsError,moveLocToPlay);
+      handleGenMoveResult(pla,search,searchId,logger,gargs,args,moveLoc,response,responseIsError,moveLocToPlay);
       printGTPResponse(response,responseIsError);
     };
     launchGenMove(pla,gargs,args,onMove);
@@ -1220,6 +1222,7 @@ struct GTPEngine {
   void handleGenMoveResult(
     Player pla,
     Search* searchBot,
+    int searchId,
     Logger& logger,
     const GenmoveArgs& gargs,
     const AnalyzeArgs& args,
@@ -1232,6 +1235,8 @@ struct GTPEngine {
     moveLocToPlay = Board::NULL_LOC;
 
     const Search* search = searchBot;
+    auto recordTime = [&]() { genmoveTimeSum += genmoveTimer.getSeconds(); };
+    Global::CustomScopeGuard<decltype(recordTime)> timeGuard(std::move(recordTime));
 
     bool isLegal = search->isLegalStrict(moveLoc,pla);
     if(moveLoc == Board::NULL_LOC || !isLegal) {
@@ -1243,7 +1248,6 @@ struct GTPEngine {
       sout << "Pla: " << PlayerIO::playerToString(pla) << "\n";
       sout << "MoveLoc: " << Location::toString(moveLoc,search->getRootBoard()) << "\n";
       logger.write(sout.str());
-      genmoveTimeSum += genmoveTimer.getSeconds();
       return;
     }
 
@@ -1272,29 +1276,9 @@ struct GTPEngine {
       lead = values.lead;
     }
 
-    //Record data for resignation or adjusting handicap behavior ------------------------
-    //Searching the same position again, which can happen with the commands that search without playing the move,
-    //replaces the earlier value so that it does not count as another turn.
-    //Uses our own moveHistory since the one in search restarts upon consecutive moves by the same side.
-    size_t turnIdx = moveHistory.size();
-    if(!recentWinLossValues.empty() && recentWinLossValuesLastTurnIdx == turnIdx) {
-      recentWinLossValues.pop_back();
-      recentWinLossValuePlas.pop_back();
-    }
-    recentWinLossValues.push_back(winLossValue);
-    recentWinLossValuePlas.push_back(pla);
-    recentWinLossValuesLastTurnIdx = turnIdx;
-
-    //Decide whether we should resign---------------------
-    bool resigned = gargs.allowResignation && shouldResign(
-      initialBoard,moveHistory,currentRules,pla,recentWinLossValues,recentWinLossValuePlas,lead,
-      gargs.resignThreshold,gargs.resignConsecTurns,gargs.resignMinScoreDifference,gargs.resignMinMovesPerBoardArea
-    );
-
-    //Snapshot the time NOW - all meaningful play-related computation time is done, the rest is just
-    //output of various things.
+    // Preserve the main search's time, PV and statistics before friendly pass
+    // replaces its tree. The cumulative GTP time is recorded after postprocessing.
     double timeTaken = genmoveTimer.getSeconds();
-    genmoveTimeSum += timeTaken;
 
     //Chatting and logging ----------------------------
 
@@ -1340,12 +1324,70 @@ struct GTPEngine {
 
     //Implement friendly pass - in area scoring rules other than tromp-taylor, maybe pass once there are no points
     //left to gain.
+    // All auxiliary searches share the original request's remaining time. In
+    // particular, do not give each hypothetical position a fresh time control.
+    const TimeControls& tc = pla == P_BLACK ? bTimeControls : wTimeControls;
+    double minTime, recommendedTime, maxTime;
+    tc.getTime(search->getRootBoard(),search->getRootHist(),params.lagBuffer,minTime,recommendedTime,maxTime);
+    const double searchFactor = lastSearchFactor * search->getSearchFactorAfterPass();
+    const double timeLimit = std::min(maxTime, params.maxTime) * searchFactor;
+    // Search workers can poll concurrently. Record an observed cancellation for
+    // the search log, which is written after the workers have returned.
+    std::atomic<bool> friendlyPassSawCancellation(false);
+    std::function<bool()> shouldStopPostprocessing = [this,searchId,timeLimit,&friendlyPassSawCancellation]() noexcept {
+      // The cancellable callback holds AsyncBot's control mutex, so only use
+      // the request's atomic id here, never a locking AsyncBot method.
+      if(searchId != genmoveExpectedId.load()) {
+        friendlyPassSawCancellation.store(true,std::memory_order_relaxed);
+        return true;
+      }
+      return genmoveTimer.getSeconds() >= timeLimit;
+    };
     int64_t numVisitsForFriendlyPass = 8 + std::min((int64_t)1000, std::min(params.maxVisits, params.maxPlayouts) / 10);
-    moveLoc = PlayUtils::maybeFriendlyPass(gargs.cleanupBeforePass, gargs.friendlyPass, pla, moveLoc, searchBot, numVisitsForFriendlyPass);
+    const Loc mainSearchMove = moveLoc;
+    const double friendlyPassStart = gargs.logSearchInfo ? genmoveTimer.getSeconds() : 0.0;
+    moveLoc = PlayUtils::maybeFriendlyPass(
+      gargs.cleanupBeforePass, gargs.friendlyPass, pla, moveLoc, searchBot, numVisitsForFriendlyPass, &shouldStopPostprocessing
+    );
+
+    if(gargs.logSearchInfo && moveLoc != mainSearchMove) {
+      const double friendlyPassEnd = genmoveTimer.getSeconds();
+      logger.write(Global::strprintf("Friendly pass replaced %s (request seconds %.9f to %.9f)",
+        Location::toString(mainSearchMove,search->getRootBoard()).c_str(),friendlyPassStart,friendlyPassEnd));
+    }
 
     //Implement cleanupBeforePass hack - if the bot wants to pass, instead cleanup if there is something to clean
     //and we are in a ruleset where this is necessary or the user has configured it.
     moveLoc = PlayUtils::maybeCleanupBeforePass(gargs.cleanupBeforePass, gargs.friendlyPass, pla, moveLoc, bot);
+
+    // Recheck after postprocessing, before committing or publishing the result.
+    // A later stop may race with completion, as documented for cancellable GTP commands.
+    if(searchId != genmoveExpectedId.load()) {
+      if(gargs.logSearchInfo)
+        logger.write(friendlyPassSawCancellation.load(std::memory_order_relaxed) ?
+          "Friendly pass observed cancellation: yes" : "Friendly pass observed cancellation: no");
+      response = args.analyzing ? "play cancelled" : "cancelled";
+      return;
+    }
+
+    //Record data for resignation or adjusting handicap behavior ------------------------
+    //Searching the same position again, which can happen with the commands that search without playing the move,
+    //replaces the earlier value so that it does not count as another turn.
+    //Uses our own moveHistory since the one in search restarts upon consecutive moves by the same side.
+    size_t turnIdx = moveHistory.size();
+    if(!recentWinLossValues.empty() && recentWinLossValuesLastTurnIdx == turnIdx) {
+      recentWinLossValues.pop_back();
+      recentWinLossValuePlas.pop_back();
+    }
+    recentWinLossValues.push_back(winLossValue);
+    recentWinLossValuePlas.push_back(pla);
+    recentWinLossValuesLastTurnIdx = turnIdx;
+
+    //Decide whether we should resign---------------------
+    bool resigned = gargs.allowResignation && shouldResign(
+      initialBoard,moveHistory,currentRules,pla,recentWinLossValues,recentWinLossValuePlas,lead,
+      gargs.resignThreshold,gargs.resignConsecTurns,gargs.resignMinScoreDifference,gargs.resignMinMovesPerBoardArea
+    );
 
     //Actual reporting of chosen move---------------------
     if(resigned)

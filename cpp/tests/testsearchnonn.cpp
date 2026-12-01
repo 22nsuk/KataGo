@@ -1083,6 +1083,192 @@ static void runEvalCachePDAContextTests(const string& modelFile) {
   delete nnEval;
 }
 
+//Exercise the actual auxiliary searches, with visit-driven interruption rather than wall-clock sleeps.
+//A completed control must reach ownership, after-pass, and after-move searches, so the interruption
+//cases cannot pass merely because the friendly-pass eligibility checks rejected the position.
+static void runFriendlyPassInterruptionTests(const string& modelFile) {
+  Logger logger(nullptr,false,false,false);
+  std::unique_ptr<NNEvaluator> nnEval(startNNEval(modelFile,logger,"friendly-pass-interruption",9,9,0,true,false,false,true,false));
+  SearchParams params = SearchParams::forTestsV1();
+  params.numThreads = 1;
+  params.maxVisits = 24;
+  params.maxPlayouts = 24;
+  params.searchFactorAfterOnePass = 0.75;
+  params.searchFactorAfterTwoPass = 0.5;
+  params.playoutDoublingAdvantage = 0.5;
+  params.playoutDoublingAdvantagePla = P_WHITE;
+  const int64_t auxiliaryVisits = 32;
+
+  auto runCase = [&](Player pla, bool includeOwnerMap, int stopStage, bool throwFromSearch) {
+    Board board(9,9);
+    BoardHistory hist(board,getOpp(pla),Rules::parseRules("Chinese"),0,Search::resolveHistoryModes(params,nnEval.get()));
+    hist.setInitialTurnNumber(37);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,getOpp(pla),NULL);
+    const Loc originalMove = Location::getLoc(4,4,board.x_size);
+    Search search(params,nnEval.get(),&logger,"friendly-pass-interruption");
+    search.setPosition(pla,board,hist);
+    search.setAlwaysIncludeOwnerMap(includeOwnerMap);
+    search.runWholeSearch(pla);
+    testAssert(search.isLegalStrict(originalMove,pla));
+    testAssert(hist.passWouldEndPhase(board,pla));
+    const int64_t searchesBefore = search.numSearchesBegun;
+    SearchNode* originalRoot = search.rootNode;
+    const int64_t visitsBefore = search.getRootVisits();
+    ostringstream historyBefore;
+    hist.printDebugInfo(historyBefore,board);
+
+    auto checkRestored = [&]() {
+      testAssert(search.getRootPla() == pla);
+      testAssert(search.getRootBoard().isEqualForTesting(board));
+      testAssert(search.searchParams == params);
+      testAssert(search.alwaysIncludeOwnerMap == includeOwnerMap);
+      const BoardHistory& restored = search.getRootHist();
+      ostringstream historyAfter;
+      restored.printDebugInfo(historyAfter,search.getRootBoard());
+      testAssert(historyAfter.str() == historyBefore.str());
+      testAssert(restored.initialTurnNumber == hist.initialTurnNumber);
+      testAssert(restored.modes == hist.modes);
+      testAssert(restored.koHashHistory == hist.koHashHistory);
+      testAssert(restored.preventEncoreHistory == hist.preventEncoreHistory);
+      testAssert(restored.moveHistory.size() == hist.moveHistory.size());
+      for(size_t i = 0; i<hist.moveHistory.size(); i++) {
+        testAssert(restored.moveHistory[i].loc == hist.moveHistory[i].loc);
+        testAssert(restored.moveHistory[i].pla == hist.moveHistory[i].pla);
+      }
+      for(int i = 0; i<BoardHistory::NUM_RECENT_BOARDS; i++)
+        testAssert(restored.getRecentBoard(i).isEqualForTesting(hist.getRecentBoard(i)));
+      testAssert(search.isLegalStrict(originalMove,pla));
+    };
+
+    std::atomic<bool> interrupted(stopStage == 0);
+    int64_t visitsWhenInterrupted = -1;
+    //The fixture deliberately uses one search thread. Root visits advance only between calls
+    //to this predicate, which makes an interruption at two visits reproducible.
+    std::function<bool()> shouldStop = [&]() {
+      if(interrupted.load())
+        return true;
+      if(stopStage > 0 && search.numSearchesBegun - searchesBefore == stopStage && search.getRootVisits() >= 2) {
+        visitsWhenInterrupted = search.getRootVisits();
+        interrupted.store(true);
+        if(throwFromSearch)
+          throw StringError("friendly-pass test interruption");
+        return true;
+      }
+      return false;
+    };
+
+    Loc result = Board::NULL_LOC;
+    bool caught = false;
+    try {
+      result = PlayUtils::maybeFriendlyPass(
+        enabled_t::False,includeOwnerMap ? enabled_t::Auto : enabled_t::True,
+        pla,originalMove,&search,auxiliaryVisits,&shouldStop
+      );
+    }
+    catch(const StringError& error) {
+      testAssert(throwFromSearch && string(error.what()) == "friendly-pass test interruption");
+      caught = true;
+    }
+    testAssert(caught == throwFromSearch);
+    checkRestored();
+    if(stopStage < 0) {
+      testAssert(!interrupted.load());
+      testAssert(search.numSearchesBegun == searchesBefore + 3);
+      testAssert(result == originalMove || result == Board::PASS_LOC);
+    }
+    else {
+      testAssert(interrupted.load());
+      testAssert(search.numSearchesBegun == searchesBefore + stopStage);
+      if(!throwFromSearch)
+        testAssert(result == originalMove);
+      if(stopStage == 0) {
+        testAssert(search.rootNode == originalRoot);
+        testAssert(search.getRootVisits() == visitsBefore);
+      }
+      else {
+        //If only a stage-boundary check received the predicate, it would see all 32 visits.
+        testAssert(visitsWhenInterrupted == 2 && visitsWhenInterrupted < auxiliaryVisits);
+      }
+    }
+    //Restoration must leave the same Search usable for the next request, including after
+    //the after-pass search temporarily installed a game-ending position.
+    search.runWholeSearch(pla);
+    testAssert(search.isLegalStrict(search.getChosenMoveLoc(),pla));
+    checkRestored();
+  };
+
+  for(Player pla: {P_BLACK,P_WHITE})
+    for(bool includeOwnerMap: {false,true})
+      for(int stopStage: {-1,0,1,2,3})
+        runCase(pla,includeOwnerMap,stopStage,false);
+  // With exactly one search thread, an exception unwinds directly to this caller.
+  // Verify restoration of the comparison position on that path.
+  testAssert(params.numThreads == 1);
+  runCase(P_WHITE,false,2,true);
+
+  //Unchanged applicability gates must not discard a usable main-search tree or do extra work.
+  Board board(9,9);
+  const Player pla = P_WHITE;
+  BoardHistory hist(board,P_BLACK,Rules::parseRules("Chinese"),0,Search::resolveHistoryModes(params,nnEval.get()));
+  hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+  const Loc originalMove = Location::getLoc(4,4,board.x_size);
+  vector<int> avoid(Board::MAX_ARR_SIZE,0);
+  avoid[Location::getLoc(0,0,board.x_size)] = 1;
+  auto checkSkipped = [&](enabled_t cleanup, enabled_t friendly, Loc move, const BoardHistory& positionHist, int stopOnCheck = 0) {
+    Search search(params,nnEval.get(),&logger,"friendly-pass-skipped");
+    search.setPosition(pla,board,positionHist);
+    search.setAvoidMoveUntilByLoc({},avoid);
+    search.runWholeSearch(pla);
+    SearchNode* root = search.rootNode;
+    const int64_t visits = search.getRootVisits();
+    const int64_t searches = search.numSearchesBegun;
+    int checks = 0;
+    std::function<bool()> shouldStop = [&]() noexcept { return stopOnCheck > 0 && ++checks >= stopOnCheck; };
+    testAssert(PlayUtils::maybeFriendlyPass(cleanup,friendly,pla,move,&search,auxiliaryVisits,&shouldStop) == move);
+    testAssert(checks >= stopOnCheck);
+    testAssert(search.numSearchesBegun == searches);
+    testAssert(search.rootNode == root && search.getRootVisits() == visits);
+    testAssert(search.avoidMoveUntilByLocWhite == avoid);
+    testAssert(search.getRootBoard().isEqualForTesting(board));
+    testAssert(search.searchParams == params && !search.alwaysIncludeOwnerMap);
+  };
+  // Expire after eligibility is checked but before the ownership search changes the bot.
+  checkSkipped(enabled_t::False,enabled_t::True,originalMove,hist,2);
+  checkSkipped(enabled_t::False,enabled_t::False,originalMove,hist);
+  checkSkipped(enabled_t::True,enabled_t::True,originalMove,hist);
+  checkSkipped(enabled_t::False,enabled_t::True,Board::PASS_LOC,hist);
+  BoardHistory noOpponentPass(board,pla,Rules::parseRules("Chinese"),0,Search::resolveHistoryModes(params,nnEval.get()));
+  checkSkipped(enabled_t::False,enabled_t::True,originalMove,noOpponentPass);
+  BoardHistory noFriendlyRules = hist;
+  noFriendlyRules.rules.friendlyPassOk = false;
+  checkSkipped(enabled_t::False,enabled_t::Auto,originalMove,noFriendlyRules);
+  BoardHistory territoryHist(board,P_BLACK,Rules::parseRules("Japanese"),0,Search::resolveHistoryModes(params,nnEval.get()));
+  territoryHist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+  checkSkipped(enabled_t::False,enabled_t::True,originalMove,territoryHist);
+
+  // setPosition clears the main search's move restrictions. Use that boundary to stop
+  // after ownership setup, before runWholeSearch can evaluate a new root.
+  {
+    Search search(params,nnEval.get(),&logger,"friendly-pass-ownership-setup");
+    search.setPosition(pla,board,hist);
+    search.setAvoidMoveUntilByLoc({},avoid);
+    search.runWholeSearch(pla);
+    const int64_t searchesBefore = search.numSearchesBegun;
+    testAssert(!search.avoidMoveUntilByLocWhite.empty());
+    bool stopped = false;
+    std::function<bool()> stopAfterSetup = [&]() noexcept {
+      stopped = stopped || search.avoidMoveUntilByLocWhite.empty();
+      return stopped;
+    };
+    Loc result = PlayUtils::maybeFriendlyPass(
+      enabled_t::False,enabled_t::True,pla,originalMove,&search,auxiliaryVisits,&stopAfterSetup
+    );
+    testAssert(stopped && result == originalMove);
+    testAssert(search.numSearchesBegun == searchesBefore);
+    testAssert(search.searchParams == params && !search.alwaysIncludeOwnerMap);
+  }
+}
+
 void Tests::runNNLessSearchTests() {
   cout << "Running neuralnetless search tests" << endl;
   NeuralNet::globalInitialize();
@@ -1101,6 +1287,7 @@ void Tests::runNNLessSearchTests() {
   runRootReuseEvalCacheTests(modelFile,logger);
   runDeepRestrictionEvalCacheTests(modelFile);
   runEvalCachePDAContextTests(modelFile);
+  runFriendlyPassInterruptionTests(modelFile);
 
   {
     cout << "===================================================================" << endl;

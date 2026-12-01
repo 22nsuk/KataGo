@@ -78,6 +78,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
           * `MAXTIMEPERMOVE` is a limit on the maximum time that may be spent on any individual move.
           * Setting either of these two floats to a negative value such as `-1` indicates that the value is unused and there is no such limit.
       * Additionally, unlike `time_settings` or `kgs-time_settings` which demand integer values, for `kata-time_settings`, floating point values are explicitly allowed for all times, periods, or increments. Values must be finite and non-negative. An implementation should continue to support values at least up to 2^31-1.
+      * For `genmove` and the `kata-search` variants, friendly-pass postprocessing shares the original move's remaining time. The move budget is the smaller of the time control's lag-adjusted maximum and the `maxTime` setting, reduced by the same winning and pass factors as the main search. When that budget is exhausted, KataGo keeps the move selected by the main search. Stopping is cooperative between playouts; an NN evaluation already in progress can still take time to finish.
       * More time settings might be added in the future.
    * `kata-list_time_settings`
       * Reports all time settings supported by `kata-time_settings`, separated by whitespace. Currently the list is `none absolute byo-yomi canadian fischer`.
@@ -180,6 +181,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
         * A GTP controller that does wish to make the move can issue the normal GTP `play` command, passing the move back.
      * `kata-search_cancellable` can be interrupted and cancelled by sending a newline or any other command.
         * If interrupted, the move will be the string `cancelled`.
+        * Cancellation also applies during friendly-pass postprocessing, after the main search has finished.
         * A GTP controller should be prepared that when it cancels a search, it's possible that the search has just finished at the same time, and reports a real move rather than `cancelled`. Unlike `genmove`, since this command doesn't change the board state, this race should hopefully not be hard for a controller to handle.
      * Important: Unlike genmove, `kata-search` and `kata-search_cancellable` will NOT begin pondering at the end of search even if pondering is enabled. If a GTP controller does wish to make the move suggested rather than cancel it, it should send the followup `play <MOVE>` command *as soon as possible*, so that pondering on the opponent's turn for the next move can begin.
         * In particular, a GTP controller should NOT follow the pattern where it waits for the opponent to make a move and then sends both the bot and opponent's `play` commands followed by the next search command. Instead, it should send the bot's `play` command immediately, and then once the opponent makes a move, send the `play` command for the opponent and the next search command.
@@ -188,6 +190,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
      * Similar to `kata-genmove_analyze`, but do not actually make a move on the board.
      * `kata-search_analyze_cancellable` can be interrupted by sending a newline or any other command.
         * If interrupted, final move chosen made will be reported as the string `play cancelled`.
+        * Cancellation also applies during friendly-pass postprocessing.
         * A GTP controller should be prepared that when it cancels a search, it's possible that the search has just finished at the same time, and reports a real move rather than `play cancelled`. Unlike `kata-genmove_analyze`, since this command doesn't change the board state, this race should hopefully not be hard for a controller to handle.
      * The same note about pondering as for `kata-search` and `kata-search_cancellable` applies here. GTP controllers should reply with the `play` command confirming the move they wish to make as soon as possible.
 
@@ -266,6 +269,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
 
   * `cputime`, `gomill-cpu_time`
      * Returns the approximate total wall-clock-time spent during the handling of `genmove` or the various flavors of `genmove_analyze` commands described above so far during the entire current instance of the engine, as a floating point number of seconds. Does NOT currently count time spent during pondering or during the various `lz-analyze`, `kata-analyze`, etc.
+     * Includes friendly-pass postprocessing and time spent on cancelled search requests. Search logs retain the main search's time, PV, and statistics, captured before postprocessing can replace its tree.
      * Note: Gomill specifies that its variant of the command should return the total time summed across CPUs. For KataGo, this time is both unuseful and hard to measure because much of the time is spent waiting on the GPU, not on the CPU, and with different threads sometimes blocking each other through the multitheading and often exceeding the number of cores on a user's system, time spent on CPUs is hard to make sense of. So instead we report wall-clock-time, which is far more useful to record and should correspond more closely to what users may want to know for actual practical benchmarking and performance.
   * `kata-benchmark NVISITS`
      * Run a benchmark using exactly the current search settings and board size except for any visit or playout or time limits ignored, instead using NVISITS visits.

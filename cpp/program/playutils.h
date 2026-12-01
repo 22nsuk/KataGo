@@ -99,12 +99,16 @@ namespace PlayUtils {
 
   double getHackedLCBForWinrate(const Search* search, const AnalysisData& data, Player pla);
 
+  // For all three interruptible helpers below, a stop predicate must stay true once stopped.
+  // With multiple search threads it must support concurrent calls and must not throw.
+  // computeOwnership returns an empty vector if interrupted.
   std::vector<double> computeOwnership(
     Search* bot,
     const Board& board,
     const BoardHistory& hist,
     Player pla,
-    int64_t numVisits
+    int64_t numVisits,
+    std::function<bool()>* shouldStopEarly = nullptr
   );
 
   //Determine all living and dead stones, if the game were terminated right now and
@@ -118,13 +122,15 @@ namespace PlayUtils {
   //Determine all living and dead stones, trying to be clever and use the ownership prediction
   //of the neural net.
   //Returns a vector indexed by board Loc (length Board::MAX_ARR_SIZE).
+  //If interrupted, returns an empty vector and clears ownershipsBuf.
   std::vector<bool> computeAnticipatedStatusesWithOwnership(
     Search* bot,
     const Board& board,
     const BoardHistory& hist,
     Player pla,
     int64_t numVisits,
-    std::vector<double>& ownershipsBuf
+    std::vector<double>& ownershipsBuf,
+    std::function<bool()>* shouldStopEarly = nullptr
   );
 
 
@@ -179,13 +185,16 @@ namespace PlayUtils {
     const AsyncBot* bot
   );
 
+  // On interruption, retain moveLoc rather than using incomplete comparisons.
+  // The same stop predicate is shared by all auxiliary searches.
   Loc maybeFriendlyPass(
     enabled_t cleanupBeforePass,
     enabled_t friendlyPass,
     const Player pla,
     Loc moveLoc,
     Search* bot,
-    int64_t numVisits
+    int64_t numVisits,
+    std::function<bool()>* shouldStopEarly = nullptr
   );
 
   std::shared_ptr<NNOutput> getFullSymmetryNNOutput(

@@ -39,7 +39,9 @@ echo -e 'genmove b\ngenmove w\ngenmove b\ngenmove w\ngenmove b\ngenmove w\ngenmo
 echo tests/results/gtp/humansl2
 echo -e 'loadsgf tests/data/humanslbigdiff.sgf\nkata-search_analyze w' | ./katago gtp -config configs/gtp_human5k_example.cfg -model models/b18c384nbt-uec.bin.gz -human-model models/b18c384nbt-humanv0.bin.gz -override-config "logFile=tests/results/gtp/humansl2.log, logConfigContents=false, logDir=, logTimeStamp=false, numSearchThreads=1, nnRandomize=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false, defaultBoardSize = 19, humanSLProfile = preaz_12k, humanSLRootExploreProbWeightless = 0.8, humanSLCpuctPermanent = 2.0, maxVisits=30" 1> tests/results/gtp/humansl2.stdout 2> tests/results/gtp/humansl2.stderr
 
-sed 's/^Time taken:.*/Time taken: ###/g' -i tests/results/gtp/*
+sed -e 's/^Time taken:.*/Time taken: ###/' \
+    -e '/Friendly pass replaced /s/(request seconds [0-9.]* to [0-9.]*)/(request seconds ### to ###)/' \
+    -i tests/results/gtp/*
 
 mkdir -p tests/results/cmd
 rm -f tests/results/cmd/*
