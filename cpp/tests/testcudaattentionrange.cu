@@ -10,10 +10,10 @@ static void checkCuda(cudaError_t status) {
   }
 }
 
-enum class Case { LargeValues, LargeScores, OneLargeRow };
+enum class Case { LargeValues, LargeScores, OneLargeRow, CancellingScores };
 
 static bool runCase(Case test, int dim, bool fp16QK) {
-  constexpr int rows = 64;
+  const int rows = test == Case::CancellingScores ? 4 : 64;
   const int size = rows * dim;
   half* data = nullptr;
   checkCuda(cudaMallocManaged(&data, 4 * size * sizeof(half)));
@@ -33,12 +33,23 @@ static bool runCase(Case test, int dim, bool fp16QK) {
       q[offset] = k[offset] = __float2half(300.0f);
       v[offset] = __float2half(1.0f);
     }
-    else {
+    else if(test == Case::OneLargeRow) {
       // Two raw scores overflow in just one query row. After scaling and softmax
       // only key 0 has appreciable weight in that row. Other rows weight all keys equally.
       q[offset] = __float2half(row == 7 ? 300.0f : 0.0f);
       k[offset] = __float2half(row == 0 ? 300.0f : row == 1 ? 299.0f : 0.0f);
       v[offset] = __float2half(row == 0 ? 3.0f : 0.0f);
+    }
+    else {
+      // Raw scores 16384 + 1 + 1 - 16384 and 16384 + 7 + 7 - 16384.
+      if(row % 2 == 0) {
+        q[offset] = q[offset + 48] = __float2half(128.0f);
+        q[offset + 16] = q[offset + 32] = __float2half(1.0f);
+      }
+      k[offset] = __float2half(128.0f);
+      k[offset + 48] = __float2half(-128.0f);
+      k[offset + 16] = k[offset + 32] = __float2half(row % 2 == 0 ? 1.0f : 7.0f);
+      v[offset] = __float2half(row % 2 == 0 ? 0.0f : 1.0f);
     }
   }
 
@@ -51,6 +62,10 @@ static bool runCase(Case test, int dim, bool fp16QK) {
     if(i % dim == 0) {
       if(test == Case::LargeValues) expected = 2048.0f;
       else if(test == Case::LargeScores) expected = 1.0f;
+      else if(test == Case::CancellingScores) {
+        // P(high key) = sigmoid((14 - 2) / sqrt(64)) for a nonzero query.
+        expected = (i / dim) % 2 == 0 ? __half2float(__float2half(1.0f / (1.0f + expf(-1.5f)))) : 0.5f;
+      }
       else expected = i / dim == 7 ? 3.0f : 3.0f / rows;
     }
     const float actual = __half2float(out[i]);
@@ -77,6 +92,7 @@ int main() {
       ok &= runCase(Case::OneLargeRow, dim, mode != 0);
     }
   }
+  ok &= runCase(Case::CancellingScores, 64, false);
   if(ok)
     std::puts("Attention accumulation range tests passed.");
   return ok ? 0 : 1;

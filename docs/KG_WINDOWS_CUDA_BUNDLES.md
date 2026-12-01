@@ -101,16 +101,17 @@ accumulation. The GEMM autotuning proposed in upstream PR #1282 was not adopted.
 
 `cudaUseCudaGraphs` defaults to `true` for FP16 handles. Setting it to `false`
 disables graph capture and avoids the GPU memory retained by per-batch graphs.
-The `using CUDA graphs for forward passes` log indicates the handle's setting;
-it does not prove that a capture or replay succeeded. Inspect capture-failure
-warnings and numerical results as well.
+The `using CUDA graphs for forward passes` startup message reports configuration.
+Set `cudaLogGraphReplay=true` to log each handle's first completed replay of a
+cached graph, including the NN server thread index and precision.
 
-`cudaMmaAttentionFP16Accum` defaults to `true`. The tensor-core attention kernel
-tries FP16 accumulation for QK dot products and recomputes a warp's score tile
-in FP32 if any score overflows. This also covers models from older exporters.
-Setting the option to `false` uses FP32 for every QK dot product. Both modes
-accumulate the unnormalized weighted values (PV) in FP32. The exporter's default
-attention logit bound remains 7500.
+`cudaMmaAttentionFP16Accum` defaults to `false`. The tensor-core attention kernel
+accumulates QK dot products in FP32 to preserve score differences when
+large terms cancel. Setting it to `true` opts into reduced precision. That path
+retries overflowing score tiles in FP32, but finite rounding errors can still
+change attention weights even for models within the exporter's logit bound.
+Both modes accumulate the unnormalized weighted values (PV) in FP32. The
+exporter defaults to an attention logit bound of 7500.
 
 Search `benchmark` and `genconfig` prepare all batch sizes needed for timing,
 including a second pass to capture CUDA graphs. This increases startup time and
@@ -132,8 +133,9 @@ engine/model hashes and runtime/GPU details with repeated-run results. CUDA 12/1
 bundle CI and the Eigen startup tests do not execute these GPU paths.
 
 The standalone CUDA regression checks both accumulation modes on head dimensions
-32 and 64, including large values and overflowing scores. From the repository
-root, compile for your GPU (RTX 4090 shown) and run:
+32 and 64, including large values and overflowing scores. It also checks
+cancellation in the default FP32 mode. From the repository root, compile for
+your GPU (RTX 4090 shown) and run:
 
 ```sh
 nvcc -std=c++17 -arch=sm_89 cpp/tests/testcudaattentionrange.cu -o testcudaattentionrange

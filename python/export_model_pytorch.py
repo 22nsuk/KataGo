@@ -245,7 +245,7 @@ def main(args):
     # ATTN LOGIT BOUND GUARD -------------------------------------------------------
     # Check from the weights alone that attention logits stay within what fp16 inference backends
     # can handle, for any input. Some backends compute the q.k dot product in fp16, for example the
-    # CUDA backend's default tensor-core attention (which retries overflowing tiles in fp32).
+    # CUDA backend's optional fp16 QK accumulation mode (which retries overflowing tiles in fp32).
     # The raw fp16 dot product overflows when a logit reaches
     # 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64.
     # Other backends mask off-board keys by adding -3e4, so logits must also stay well below 3e4.

@@ -58,8 +58,7 @@ CMODELBASE=$(basename "$CMODEL")
 # which any one suffices.
 MMA_USED="using tensor-core mma flash attention kernel"
 MMA_REJECTED="mma flash attention kernel rejected this launch"
-# Suffix on the MMA_USED line when cudaMmaAttentionFP16Accum=false. run_case forbids it in every
-# other case. This checks that the config key forces FP32 for every QK dot product.
+# Default QK accumulation is FP32. Only the explicit low-precision cases omit this suffix.
 MMA_FP32_ACCUM="mma flash attention kernel with FP32 accumulation"
 SDPA_USED="using cudnn graph SDPA attention"
 # Older cuDNN (e.g. 8.9.x) rejects some attention shapes that newer cuDNN accepts, in which case
@@ -76,10 +75,8 @@ QKV_COMBINED="using combined QKV projection"
 FUSED_RESNORM="using fused residual add and pre-norm"
 # Fires once per handle, from the first 1x1 conv that takes the GEMM instead of a cuDNN conv.
 MATMUL_1X1="running 1x1 NHWC convolutions as a GEMM"
-# Logged once per handle at handle creation when the handle will use CUDA graphs. Graphs are
-# captured later, during queries, and only failed captures are logged then. run_case checks for
-# this line in every case. It must appear in FP16 runs unless cudaUseCudaGraphs=false, and it must
-# not appear in any other run. A failed capture must not appear in any run.
+# Configuration is logged at startup. The replay diagnostic follows a cache hit and stream sync.
+GRAPHS_REPLAYED="replayed cached CUDA graph"
 GRAPHS_USED="using CUDA graphs for forward passes"
 GRAPHS_FAILED="CUDA graph capture failed"
 
@@ -127,6 +124,32 @@ filter_out() {
   echo "$out"
 }
 
+# Each configured FP16 worker must finish a cache hit. The FP32 reference evaluator
+# in testgpuerror and cases with graphs disabled must never report a replay.
+check_graph_replays() {
+  local outfile="$1" overrides="$2" threads=1 idx
+  if [[ ",$overrides," == *,cudaUseCudaGraphs=false,* || ",$overrides," == *,useFP16=false,* ]]; then
+    if grep -qF "$GRAPHS_REPLAYED" "$outfile"; then
+      echo "  unexpected cached graph replay with graphs disabled"
+      return 1
+    fi
+    return 0
+  fi
+  if grep -qF "$GRAPHS_REPLAYED (FP32)" "$outfile"; then
+    echo "  unexpected cached graph replay on an FP32 handle"
+    return 1
+  fi
+  if [[ ",$overrides," =~ ,numNNServerThreadsPerModel=([0-9]+), ]]; then
+    threads=${BASH_REMATCH[1]}
+  fi
+  for ((idx=0; idx<threads; idx++)); do
+    if ! grep -qF "Cuda backend thread $idx: $GRAPHS_REPLAYED (FP16)" "$outfile"; then
+      echo "  no completed cached graph replay on FP16 thread $idx"
+      return 1
+    fi
+  done
+}
+
 # run_case <name> <model> <boardsize> <quick|full> <reference-file-name> <overrides> <expects> <forbids>
 # expects/forbids: '@'-separated lists of literal substrings that must / must not appear in the output.
 run_case() {
@@ -148,8 +171,10 @@ run_case() {
   esac
   forbids="$forbids@$GRAPHS_FAILED"
   case "$overrides" in
-    *cudaMmaAttentionFP16Accum=false*) ;;
-    *) forbids="$forbids@$MMA_FP32_ACCUM" ;;
+    *cudaMmaAttentionFP16Accum=true*) forbids="$forbids@$MMA_FP32_ACCUM" ;;
+    *)
+      if [[ "$expects" == *"$MMA_USED"* ]]; then expects="$expects@$MMA_FP32_ACCUM"; fi
+      ;;
   esac
   local outfile="$RESULTSDIR/$name.txt"
   local qflag=()
@@ -159,12 +184,13 @@ run_case() {
   echo "=== $name ==="
   local ok=1
   if ! "$KATAGO_BIN" testgpuerror -model "$model" -config "$CONFIG" -boardsize "$boardsize" ${qflag[@]+"${qflag[@]}"} \
-      -override-config "$overrides" \
+      -override-config "$overrides,cudaLogGraphReplay=true" \
       -reference-file "$REFERENCEDIR/$reffile" > "$outfile" 2>&1; then
     echo "  error thresholds or run FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
   fi
+  check_graph_replays "$outfile" "$overrides" || ok=0
   local pat alt found
   local oldifs="$IFS"
   IFS='@'
@@ -207,11 +233,12 @@ run_benchmarknn_case() {
   echo "=== $name ==="
   local ok=1
   if ! "$KATAGO_BIN" benchmarknn -model "$model" -config "$CONFIG" -batch-size "$batchsize" -iterations 20 -warmup 5 \
-      -boardsize 19 -require-exact-nnlen -override-config "$overrides" > "$outfile" 2>&1; then
+      -boardsize 19 -require-exact-nnlen -override-config "$overrides,cudaLogGraphReplay=true" > "$outfile" 2>&1; then
     echo "  benchmarknn FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
   fi
+  check_graph_replays "$outfile" "$overrides" || ok=0
   local pat
   local oldifs="$IFS"
   IFS='@'
@@ -350,16 +377,20 @@ run_case t_fuseresnorm_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect
   "$MMA_USED@$QKV_COMBINED@$FFN_USED" \
   "$FUSED_RESNORM"
 
-# Force FP32 QK accumulation in the mma attention kernel, masked and exact-size paths.
-run_case t_attn_fp32_accum_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
-  "requireMaxBoardSize=False,cudaMmaAttentionFP16Accum=false" \
-  "$MMA_USED@$MMA_FP32_ACCUM@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \
-  "$SDPA_USED"
+# Exercise explicit settings as well as the omitted default on both attention paths.
+for precision in fp32 fp16; do
+  fp16_accum=false
+  if [ "$precision" = "fp16" ]; then fp16_accum=true; fi
+  run_case "t_attn_${precision}_accum_rect" "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
+    "requireMaxBoardSize=False,cudaMmaAttentionFP16Accum=$fp16_accum" \
+    "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \
+    "$SDPA_USED"
 
-run_case t_attn_fp32_accum_exact19 "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
-  "requireMaxBoardSize=True,cudaMmaAttentionFP16Accum=false" \
-  "$MMA_USED@$MMA_FP32_ACCUM@$QKV_COMBINED@$FFN_USED" \
-  "$SDPA_USED@$FUSED_RESNORM"
+  run_case "t_attn_${precision}_accum_exact19" "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaMmaAttentionFP16Accum=$fp16_accum" \
+    "$MMA_USED@$QKV_COMBINED@$FFN_USED" \
+    "$SDPA_USED@$FUSED_RESNORM"
+done
 
 # CUDA graphs off: every forward pass launches its kernels directly.
 run_case t_graphs_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
