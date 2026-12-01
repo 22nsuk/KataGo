@@ -597,10 +597,11 @@ static void readKgsCsv(
 }
 
 static string parseFileNameToKgsCsvKey(
-  const string& fileName,
+  string fileName,
   const string& sgfWUsername,
   const string& sgfBUsername
 ) {
+  std::replace(fileName.begin(),fileName.end(),'\\','/');
   std::vector<string> fileNamePieces = Global::split(fileName,'/');
   if(fileNamePieces.size() >= 4) {
     int year, month, day;

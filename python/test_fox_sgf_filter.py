@@ -141,7 +141,7 @@ def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
     ]
     # Explicit file arguments preserve order without relying on directory traversal.
     for path in sorted(inputs.rglob('*.sgf')) if ordered_files else [inputs]:
-        command += ["-sgfdir", path.as_posix()]
+        command += ["-sgfdir", str(path)]
     if kgs_csv is not None:
         command += ["-kgs-csv", str(kgs_csv)]
     if max_files is not None:

@@ -169,15 +169,17 @@ def check_kgs_handicap(engine: Path, model: Path, root: Path):
         prefix + '-1.sgf': game,
         prefix + '-2.sgf': game,
         prefix + '-3.sgf': game.replace(';B[cc]', ';B[ee];B[cc]', 1),
+        # Keep a Windows-style archive suffix in the parser input even on POSIX.
+        r'2024\01\01\filter-test-white-filter-test-black-4.sgf': game,
     }
     # KGS indexes games between the same players on a date starting at zero in the CSV.
     csv = root / 'kgs.csv'
     csv.write_text(''.join(
         f'2024-01-01,filter-test-white,1d,filter-test-black,1d,{index},ranked,9,{handicap},0.5,,-1.5\n'
-        for index, handicap in enumerate((2, 3, 3))
+        for index, handicap in enumerate((2, 3, 3, 3))
     ), encoding='utf-8')
     turns = MOVE_COUNT - 1
-    observed = run_case(engine, model, root, name, 'kgs', records, {'Used': 2, 'GameBadHandicap': 1},
+    observed = run_case(engine, model, root, name, 'kgs', records, {'Used': 2, 'GameBadHandicap': 2},
                         2 * turns, workers=1, ordered_files=True, max_rows=128, kgs_csv=csv)
     for i, (path, row) in enumerate(target_rows(root / name / 'data')):
         turn = i % turns
