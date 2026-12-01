@@ -91,7 +91,7 @@ static void normalizeHandicapOpening(CompactSgf& sgf, int handicap, int maxHandi
       continue;
     break;
   }
-  if(firstPlay == sgf.moves.end() || firstPlay->pla != P_WHITE || stones == setupStones)
+  if(firstPlay == sgf.moves.end() || firstPlay->pla != P_WHITE)
     return;
   // Without HA, a single black play on a setup board is ambiguous.
   if(handicap < 0 && (stones - setupStones < 2 || stones > (size_t)maxHandicap))
@@ -1737,8 +1737,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       }
     }
 
-    bool assumeMultipleStartingBlackMovesAreHandicap = false;
-    int overrideNumHandicapStones = sgfHandicapParsed >= 0 ? sgfHandicapParsed : -1;
     bool tcIsUnknown = false;
     bool tcIsNone = false;
     bool tcIsAbsolute = false;
@@ -1908,15 +1906,23 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       return;
     }
 
-    // Error check
+    // The normalized starting board supplies the handicap when HA is absent.
+    hist.setOverrideNumHandicapStones(sgfHandicapParsed);
+    const int numExtraBlack = hist.computeNumHandicapStones();
     if(foundKgsEntry) {
-      if(overrideNumHandicapStones > 0 && overrideNumHandicapStones != kgsEntry.handicap)
-        throw StringError("Handicap doesn't match csv for " + fileName);
       float k;
       if(Global::tryStringToFloat(sgfKomi,k) && k != kgsEntry.komi)
         throw StringError("Komi doesn't match csv for " + fileName);
       if(sgfGameEndedByScore && sgfGameWhiteFinalScore != kgsEntry.result)
         throw StringError("Score doesn't match csv for " + fileName);
+      if(numExtraBlack > 0 && numExtraBlack != kgsEntry.handicap) {
+        if(sgfHandicapParsed >= 0)
+          throw StringError("Handicap doesn't match csv for " + fileName);
+        logger.write("Inferred handicap " + Global::intToString(numExtraBlack) + " doesn't match KGS csv handicap " +
+                     Global::intToString(kgsEntry.handicap) + " for " + fileName);
+        reportSgfDone(false,"GameBadHandicap");
+        return;
+      }
     }
 
     SGFMetadata sgfMeta;
@@ -2004,11 +2010,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     }
 
     nextPla = hist.presumedNextMovePla;
-
-    // Set up handicap behavior
-    hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
-    hist.setOverrideNumHandicapStones(overrideNumHandicapStones);
-    int numExtraBlack = hist.computeNumHandicapStones();
 
     const double drawEquivalentWinsForWhite = 0.5;
     const Player playoutDoublingAdvantagePla = C_EMPTY;

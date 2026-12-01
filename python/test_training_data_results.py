@@ -134,22 +134,52 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
     name = 'invalid-handicap-opening'
     repeated = record.replace(';B[aa]', ';B[cc];B[aa]', 1)
     mixed_mismatch = record.replace('HA[2]', 'HA[3]').replace(';B[aa]', 'AB[cc];B[aa]', 1)
+    root_setup = record.replace(';B[aa]', 'AB[cc][aa]', 1)
     records = [sgf('0', '6.5', 'Japanese', app=False, result='B+'),
                repeated.replace('HA[2]', 'HA[3]'), repeated.replace(';B[cc]', ';B[aa]'),
                mixed_mismatch,
+               root_setup.replace('HA[2]', 'HA[3]'), root_setup.replace('AB[cc][aa]', 'AB[cc][aa][ee]'),
                mixed_mismatch.replace(';B[aa]', ';W[];B[aa]', 1),
                repeated.replace(';B[ab]', ';B[ee];B[ab]', 1),
                # After skipping the opening pass and its reply, replay expects Black.
                record.replace(';B[aa];W[ia];B[ab]', ';B[];W[ia];W[ab]', 1),
                sgf('0', '6.5', 'Japanese', app=False, result='W+')]
     observed = run_case(engine, model, root, name, 'ogs', records,
-                        {'Used': 2, 'BadInitialSetup': 4, 'MovesNonAlternating': 2},
+                        {'Used': 2, 'BadInitialSetup': 6, 'MovesNonAlternating': 2},
                         2 * MOVE_COUNT, workers=1, ordered_files=True, max_rows=128)
     for i, (path, row) in enumerate(target_rows(root / name / 'data')):
         turn = i % MOVE_COUNT
         assert row[51] == turn, (path, i, row[51])
         check_incomplete_result(path, row, turn, 'B' if i < MOVE_COUNT else 'W')
     yield {**observed, 'checkedTargetRows': 2 * MOVE_COUNT}
+
+
+def check_kgs_handicap(engine: Path, model: Path, root: Path):
+    name = 'kgs-inferred-handicap'
+    game = sgf(None, '0.5', 'Chinese', app=False, result='W+1.5')
+    game = game.replace(';B[aa]', ';B[cc];B[aa]', 1)
+    prefix = '2024/01/01/filter-test-white-filter-test-black'
+    records = {
+        prefix + '-1.sgf': game,
+        prefix + '-2.sgf': game,
+        prefix + '-3.sgf': game.replace(';B[cc]', ';B[ee];B[cc]', 1),
+    }
+    # KGS indexes games between the same players on a date starting at zero in the CSV.
+    csv = root / 'kgs.csv'
+    csv.write_text(''.join(
+        f'2024-01-01,filter-test-white,1d,filter-test-black,1d,{index},ranked,9,{handicap},0.5,,-1.5\n'
+        for index, handicap in enumerate((2, 3, 3))
+    ), encoding='utf-8')
+    turns = MOVE_COUNT - 1
+    observed = run_case(engine, model, root, name, 'kgs', records, {'Used': 2, 'GameBadHandicap': 1},
+                        2 * turns, workers=1, ordered_files=True, max_rows=128, kgs_csv=csv)
+    for i, (path, row) in enumerate(target_rows(root / name / 'data')):
+        turn = i % turns
+        stones = 2 if i < turns else 3
+        assert (row[51], row[54], row[56]) == (turn, stones, stones), (path, i, row[51:57])
+        komi = 0.5 + stones
+        assert row[47] == (komi if turn % 2 == 0 else -komi), (path, i, row[47])
+    return {**observed, 'checkedTargetRows': 2 * turns}
 
 
 def check_cleanup_cases(engine: Path, model: Path, root: Path):
@@ -227,6 +257,7 @@ def run(engine: Path, model: Path, root: Path):
     results.append({**observed, 'result': 'W+1.5', 'nextPlayer': 'W'})
 
     results.extend(check_handicap_openings(engine, model, root))
+    results.append(check_kgs_handicap(engine, model, root))
     results.extend(check_cleanup_cases(engine, model, root))
 
     (root / 'result.json').write_text(json.dumps(
