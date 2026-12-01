@@ -86,12 +86,15 @@ def check_scored_case(engine: Path, model: Path, root: Path, name: str, source: 
 
 def check_handicap_openings(engine: Path, model: Path, root: Path):
     record = sgf('2', '0.5', 'Chinese', app=False, result='W+1.5')
-    # All four spellings start actual play with White at ia after two black setup stones.
+    # All spellings start actual play with White at ia after two black setup stones.
     openings = (
         ('ab', 'AB[cc][aa]'),
         ('moves', ';B[cc];B[aa]'),
         ('mixed', 'AB[cc];B[aa]'),
         ('untagged', ';B[cc];B[aa]'),
+        ('ab-empty', 'AB[cc][aa]AE[ee]'),
+        ('moves-empty', 'AE[ee];B[cc];B[aa]'),
+        ('mixed-empty', 'AB[cc]AE[aa];B[aa]'),
     )
     reference = None
     for kind, opening in openings:
@@ -118,14 +121,16 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
     # Invalid setups and repeated moves during play must only reject their own record.
     name = 'invalid-handicap-opening'
     repeated = record.replace(';B[aa]', ';B[cc];B[aa]', 1)
+    mixed_mismatch = record.replace('HA[2]', 'HA[3]').replace(';B[aa]', 'AB[cc];B[aa]', 1)
     records = [sgf('0', '6.5', 'Japanese', app=False, result='B+'),
                repeated.replace('HA[2]', 'HA[3]'), repeated.replace(';B[cc]', ';B[aa]'),
-               record.replace(';B[ab]', ';B[cc];B[ab]', 1),
+               mixed_mismatch,
+               repeated.replace(';B[ab]', ';B[ee];B[ab]', 1),
                # After skipping the opening pass and its reply, replay expects Black.
                record.replace(';B[aa];W[ia];B[ab]', ';B[];W[ia];W[ab]', 1),
                sgf('0', '6.5', 'Japanese', app=False, result='W+')]
     observed = run_case(engine, model, root, name, 'ogs', records,
-                        {'Used': 2, 'BadInitialSetup': 1, 'MovesNonAlternating': 3},
+                        {'Used': 2, 'BadInitialSetup': 3, 'MovesNonAlternating': 2},
                         2 * MOVE_COUNT, workers=1, ordered_files=True, max_rows=128)
     for i, (path, row) in enumerate(target_rows(root / name / 'data')):
         turn = i % MOVE_COUNT

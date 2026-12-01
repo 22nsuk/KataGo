@@ -71,18 +71,36 @@ static void normalizeHandicapOpening(CompactSgf& sgf, int handicap, int maxHandi
   });
   if(firstPlay == sgf.moves.begin() || firstPlay == sgf.moves.end() || firstPlay->pla != P_WHITE)
     return;
-  if(std::any_of(sgf.placements.begin(),sgf.placements.end(),[](const Move& move) { return move.pla != P_BLACK; }))
+  size_t setupStones = 0;
+  for(const Move& placement: sgf.placements) {
+    if(placement.pla == P_WHITE)
+      return;
+    if(placement.pla == P_BLACK)
+      setupStones++;
+  }
+  // If HA is already satisfied in the root, the first black move is part of play.
+  if(handicap >= 0 && setupStones == (size_t)handicap)
     return;
 
   size_t openingMoves = firstPlay - sgf.moves.begin();
-  size_t stones = sgf.placements.size() + openingMoves;
+  size_t stones = setupStones + openingMoves;
   // Without HA, a single black play on a setup board is ambiguous.
   if(handicap < 0 && (openingMoves < 2 || stones > (size_t)maxHandicap))
     return;
   if(handicap >= 0 && stones != (size_t)handicap)
-    return;
+    throw StringError("Opening black stone count does not match HA");
 
-  sgf.placements.insert(sgf.placements.end(),sgf.moves.begin(),firstPlay);
+  for(auto it = sgf.moves.begin(); it != firstPlay; ++it) {
+    // A root AE at this point precedes the opening move. Keep other setup entries
+    // intact so the regular board setup still checks for duplicate placements.
+    auto empty = std::find_if(sgf.placements.begin(),sgf.placements.end(),[&](const Move& placement) {
+      return placement.pla == C_EMPTY && placement.loc == it->loc;
+    });
+    if(empty != sgf.placements.end())
+      *empty = *it;
+    else
+      sgf.placements.push_back(*it);
+  }
   sgf.moves.erase(sgf.moves.begin(),firstPlay);
 }
 
