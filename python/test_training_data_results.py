@@ -91,6 +91,8 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
         ('ab', 'AB[cc][aa]'),
         ('moves', ';B[cc];B[aa]'),
         ('mixed', 'AB[cc];B[aa]'),
+        ('moves-pass', ';B[cc];W[];B[aa]'),
+        ('mixed-pass', 'AB[cc];W[];B[aa]'),
         ('untagged', ';B[cc];B[aa]'),
         ('ab-empty', 'AB[cc][aa]AE[ee]'),
         ('moves-empty', 'AE[ee];B[cc];B[aa]'),
@@ -118,6 +120,16 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
             assert inputs_and_policy == reference, name
         yield observed
 
+    # The second pass comes after the declared handicap and its reply is ordinary play.
+    name = 'handicap-opening-pass-then-play'
+    game = record.replace(';B[aa]', ';B[cc];W[];B[aa];W[];B[ee]', 1)
+    observed = run_case(engine, model, root, name, 'ogs', [game], {'Used': 1}, MOVE_COUNT - 1, workers=1)
+    rows = [row for _, row in target_rows(root / name / 'data')]
+    for row in rows:
+        # The early-pass filter keeps the pass and reply in the starting history.
+        assert (row[53], row[54], row[56]) == (2, 2, 2), (name, row[53:57])
+    yield {**observed, 'checkedTargetRows': len(rows)}
+
     # Invalid setups and repeated moves during play must only reject their own record.
     name = 'invalid-handicap-opening'
     repeated = record.replace(';B[aa]', ';B[cc];B[aa]', 1)
@@ -125,12 +137,13 @@ def check_handicap_openings(engine: Path, model: Path, root: Path):
     records = [sgf('0', '6.5', 'Japanese', app=False, result='B+'),
                repeated.replace('HA[2]', 'HA[3]'), repeated.replace(';B[cc]', ';B[aa]'),
                mixed_mismatch,
+               mixed_mismatch.replace(';B[aa]', ';W[];B[aa]', 1),
                repeated.replace(';B[ab]', ';B[ee];B[ab]', 1),
                # After skipping the opening pass and its reply, replay expects Black.
                record.replace(';B[aa];W[ia];B[ab]', ';B[];W[ia];W[ab]', 1),
                sgf('0', '6.5', 'Japanese', app=False, result='W+')]
     observed = run_case(engine, model, root, name, 'ogs', records,
-                        {'Used': 2, 'BadInitialSetup': 3, 'MovesNonAlternating': 2},
+                        {'Used': 2, 'BadInitialSetup': 4, 'MovesNonAlternating': 2},
                         2 * MOVE_COUNT, workers=1, ordered_files=True, max_rows=128)
     for i, (path, row) in enumerate(target_rows(root / name / 'data')):
         turn = i % MOVE_COUNT
