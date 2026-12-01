@@ -16,6 +16,7 @@
 #include "../tests/tests.h"
 #include "../main.h"
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 
@@ -59,6 +60,59 @@ void Tests::runTrainingDataEndTests() {
       testAssert(isNearEndByOwnership(boardArea,count,count,count) == expected);
     }
   }
+}
+
+// Some SGFs record free handicap placement as moves before play begins.
+static void normalizeHandicapOpening(CompactSgf& sgf, int handicap, int maxHandicap) {
+  if(handicap == 0 || handicap == 1)
+    return;
+  size_t setupStones = 0;
+  for(const Move& placement: sgf.placements) {
+    if(placement.pla == P_WHITE)
+      return;
+    if(placement.pla == P_BLACK)
+      setupStones++;
+  }
+  // If HA is already satisfied in the root, the first black move is part of play.
+  if(handicap >= 0 && setupStones == (size_t)handicap)
+    return;
+
+  auto isBlackStone = [](const Move& move) { return move.pla == P_BLACK && move.loc != Board::PASS_LOC; };
+  size_t stones = setupStones;
+  auto firstPlay = sgf.moves.begin();
+  for(; firstPlay != sgf.moves.end(); ++firstPlay) {
+    if(isBlackStone(*firstPlay)) {
+      stones++;
+      continue;
+    }
+    // Only an explicit, unfinished handicap makes a white pass between stones unambiguous.
+    if(firstPlay->pla == P_WHITE && firstPlay->loc == Board::PASS_LOC && handicap > 1 &&
+       stones > 0 && stones < (size_t)handicap && firstPlay+1 != sgf.moves.end() && isBlackStone(*(firstPlay+1)))
+      continue;
+    break;
+  }
+  if(handicap >= 0 && stones != (size_t)handicap)
+    throw StringError("Opening black stone count does not match HA");
+  if(firstPlay == sgf.moves.end())
+    return;
+  // Without HA, infer placement only from multiple black plays followed by White.
+  if(handicap < 0 && (firstPlay->pla != P_WHITE || stones - setupStones < 2 || stones > (size_t)maxHandicap))
+    return;
+
+  for(auto it = sgf.moves.begin(); it != firstPlay; ++it) {
+    if(it->pla == P_WHITE)
+      continue;
+    // A root AE at this point precedes the opening move. Keep other setup entries
+    // intact so the regular board setup still checks for duplicate placements.
+    auto empty = std::find_if(sgf.placements.begin(),sgf.placements.end(),[&](const Move& placement) {
+      return placement.pla == C_EMPTY && placement.loc == it->loc;
+    });
+    if(empty != sgf.placements.end())
+      *empty = *it;
+    else
+      sgf.placements.push_back(*it);
+  }
+  sgf.moves.erase(sgf.moves.begin(),firstPlay);
 }
 
 static ValueTargets makeForcedWinnerValueTarget(Player winner) {
@@ -543,10 +597,11 @@ static void readKgsCsv(
 }
 
 static string parseFileNameToKgsCsvKey(
-  const string& fileName,
+  string fileName,
   const string& sgfWUsername,
   const string& sgfBUsername
 ) {
+  std::replace(fileName.begin(),fileName.end(),'\\','/');
   std::vector<string> fileNamePieces = Global::split(fileName,'/');
   if(fileNamePieces.size() >= 4) {
     int year, month, day;
@@ -1191,8 +1246,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     }
 
     int sgfHandicapParsed = -1;
+    const int maxAllowedHandicap = (int)(sqrtBoardArea / 2.0);
     if(sgfHandicap != "") {
-      const int maxAllowedHandicap = (int)(sqrtBoardArea / 2.0);
       if(Global::tryStringToInt(sgfHandicap,sgfHandicapParsed) && sgfHandicapParsed >= 0 && sgfHandicapParsed <= maxAllowedHandicap) {
         // Yay
       }
@@ -1475,6 +1530,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     try {
       //Set up before replaying so game replay/adjudication, featurization, and targets are all uniform
       //with each other and with the searches (whose setPosition resolves to the same value from params).
+      normalizeHandicapOpening(*sgf,sgfHandicapParsed,maxAllowedHandicap);
       sgf->setupInitialBoardAndHist(rules, board, nextPla, hist, historyModes);
     }
     catch(const StringError& e) {
@@ -1682,8 +1738,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       }
     }
 
-    bool assumeMultipleStartingBlackMovesAreHandicap = false;
-    int overrideNumHandicapStones = sgfHandicapParsed >= 0 ? sgfHandicapParsed : -1;
     bool tcIsUnknown = false;
     bool tcIsNone = false;
     bool tcIsAbsolute = false;
@@ -1853,15 +1907,25 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       return;
     }
 
-    // Error check
+    // The normalized starting board supplies the handicap when HA is absent.
+    hist.setOverrideNumHandicapStones(sgfHandicapParsed);
+    const int numExtraBlack = hist.computeNumHandicapStones();
     if(foundKgsEntry) {
-      if(overrideNumHandicapStones > 0 && overrideNumHandicapStones != kgsEntry.handicap)
-        throw StringError("Handicap doesn't match csv for " + fileName);
       float k;
       if(Global::tryStringToFloat(sgfKomi,k) && k != kgsEntry.komi)
         throw StringError("Komi doesn't match csv for " + fileName);
       if(sgfGameEndedByScore && sgfGameWhiteFinalScore != kgsEntry.result)
         throw StringError("Score doesn't match csv for " + fileName);
+      // With no HA, zero inferred stones can still contradict a multi-stone CSV handicap.
+      const bool csvRequiresStones = sgfHandicapParsed < 0 && kgsEntry.handicap >= 2;
+      if((numExtraBlack > 0 || csvRequiresStones) && numExtraBlack != kgsEntry.handicap) {
+        if(sgfHandicapParsed >= 0)
+          throw StringError("Handicap doesn't match csv for " + fileName);
+        logger.write("Inferred handicap " + Global::intToString(numExtraBlack) + " doesn't match KGS csv handicap " +
+                     Global::intToString(kgsEntry.handicap) + " for " + fileName);
+        reportSgfDone(false,"GameBadHandicap");
+        return;
+      }
     }
 
     SGFMetadata sgfMeta;
@@ -1897,7 +1961,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     sgfMeta.source = sgfSource;
     sgfMeta.initialized = true;
 
-    const int consecBlackMovesTurns = 6 + boardArea / 40;
     const int skipEarlyPassesTurns = 12 + boardArea / 20;
     const int disallowEarlyPassesTurns = 14 + boardArea / 10;
     const int minGameLenToWrite = 15 + boardArea / 8;
@@ -1919,13 +1982,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         );
         reportSgfDone(false,"MovesSemiEarlyPass");
         return;
-      }
-    }
-
-    // If there are multiple black moves in a row to start, start at the last one.
-    for(size_t m = 1; m<sgfMoves.size() && m < consecBlackMovesTurns; m++) {
-      if(sgfMoves[m].pla == P_BLACK && sgfMoves[m-1].pla == P_BLACK) {
-        startGameAt = std::max(startGameAt,(int)m);
       }
     }
 
@@ -1956,13 +2012,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       hist.makeBoardMoveAssumeLegal(board,move.loc,move.pla,NULL,preventEncore);
     }
 
-    // Use the actual first player of the game.
-    nextPla = sgfMoves[startGameAt].pla;
-
-    // Set up handicap behavior
-    hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
-    hist.setOverrideNumHandicapStones(overrideNumHandicapStones);
-    int numExtraBlack = hist.computeNumHandicapStones();
+    nextPla = hist.presumedNextMovePla;
 
     const double drawEquivalentWinsForWhite = 0.5;
     const Player playoutDoublingAdvantagePla = C_EMPTY;

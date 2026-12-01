@@ -84,6 +84,121 @@ def check_scored_case(engine: Path, model: Path, root: Path, name: str, source: 
     return {**observed, 'scoredTargetRows': scored_turns, 'checkedTargetRows': checked}
 
 
+def check_handicap_openings(engine: Path, model: Path, root: Path):
+    record = sgf('2', '0.5', 'Chinese', app=False, result='W+1.5')
+    # All spellings start actual play with White at ia after two black setup stones.
+    openings = (
+        ('ab', 'AB[cc][aa]'),
+        ('moves', ';B[cc];B[aa]'),
+        ('mixed', 'AB[cc];B[aa]'),
+        ('moves-pass', ';B[cc];W[];B[aa]'),
+        ('mixed-pass', 'AB[cc];W[];B[aa]'),
+        ('untagged', ';B[cc];B[aa]'),
+        ('ab-empty', 'AB[cc][aa]AE[ee]'),
+        ('moves-empty', 'AE[ee];B[cc];B[aa]'),
+        ('mixed-empty', 'AB[cc]AE[aa];B[aa]'),
+    )
+    reference = None
+    for kind, opening in openings:
+        name = 'handicap-opening-' + kind
+        game = record.replace(';B[aa]', opening, 1)
+        if kind == 'untagged':
+            game = game.replace('HA[2]', '')
+        observed = check_scored_case(engine, model, root, name, 'ogs', game, MOVE_COUNT - 1)
+        directory = root / name / 'data'
+        rows = [row for _, row in target_rows(directory)][MOVE_COUNT:2 * MOVE_COUNT - 1]
+        for turn, row in enumerate(rows):
+            # White handicap bonus, empty play history, two handicap stones and two stones on the initial board.
+            assert row[47] == (2.5 if turn % 2 == 0 else -2.5), (name, turn, row[47])
+            assert (row[53], row[54], row[56]) == (0, 2, 2), (name, turn, row[53:57])
+        archive_path, = directory.glob('*.npz')
+        with zipfile.ZipFile(archive_path) as archive:
+            inputs_and_policy = [archive.read(key) for key in ('binaryInputNCHWPacked', 'globalInputNC', 'policyTargetsNCMove')]
+        if reference is None:
+            reference = inputs_and_policy
+        else:
+            assert inputs_and_policy == reference, name
+        yield observed
+
+    # Once both handicap stones are placed, either player's pass and its reply are ordinary play.
+    for kind, opening, turns in (
+        ('pass-then-play', ';B[cc];W[];B[aa];W[];B[ee]', MOVE_COUNT - 1),
+        ('root-black-pass', 'AB[cc][aa];B[]', MOVE_COUNT - 2),
+        ('mixed-black-pass', 'AB[cc];B[aa];B[]', MOVE_COUNT - 2),
+    ):
+        name = 'handicap-opening-' + kind
+        game = record.replace(';B[aa]', opening, 1)
+        observed = run_case(engine, model, root, name, 'ogs', [game], {'Used': 1}, turns, workers=1)
+        for _, row in target_rows(root / name / 'data'):
+            # The early-pass filter keeps the pass and reply in the starting history.
+            assert (row[53], row[54], row[56]) == (2, 2, 2), (name, row[53:57])
+        yield {**observed, 'checkedTargetRows': turns}
+
+    # Invalid setups and repeated moves during play must only reject their own record.
+    name = 'invalid-handicap-opening'
+    repeated = record.replace(';B[aa]', ';B[cc];B[aa]', 1)
+    mixed_mismatch = record.replace('HA[2]', 'HA[3]').replace(';B[aa]', 'AB[cc];B[aa]', 1)
+    root_setup = record.replace(';B[aa]', 'AB[cc][aa]', 1)
+    records = [sgf('0', '6.5', 'Japanese', app=False, result='B+'),
+               repeated.replace('HA[2]', 'HA[3]'), repeated.replace(';B[cc]', ';B[aa]'),
+               mixed_mismatch,
+               root_setup.replace('HA[2]', 'HA[3]'), root_setup.replace('AB[cc][aa]', 'AB[cc][aa][ee]'),
+               record.replace(';B[aa]', 'AB[cc];B[]', 1),
+               record.replace(';B[aa]', 'AB[cc][aa][ee];B[]', 1),
+               mixed_mismatch.replace(';B[aa]', ';W[];B[aa]', 1),
+               repeated.replace(';B[ab]', ';B[ee];B[ab]', 1),
+               # After skipping the opening pass and its reply, replay expects Black.
+               root_setup.replace(';W[ia];B[ab]', ';B[];W[ia];W[ab]', 1),
+               sgf('0', '6.5', 'Japanese', app=False, result='W+')]
+    observed = run_case(engine, model, root, name, 'ogs', records,
+                        {'Used': 2, 'BadInitialSetup': 8, 'MovesNonAlternating': 2},
+                        2 * MOVE_COUNT, workers=1, ordered_files=True, max_rows=128)
+    for i, (path, row) in enumerate(target_rows(root / name / 'data')):
+        turn = i % MOVE_COUNT
+        assert row[51] == turn, (path, i, row[51])
+        check_incomplete_result(path, row, turn, 'B' if i < MOVE_COUNT else 'W')
+    yield {**observed, 'checkedTargetRows': 2 * MOVE_COUNT}
+
+
+def check_kgs_handicap(engine: Path, model: Path, root: Path):
+    name = 'kgs-inferred-handicap'
+    even_game = sgf(None, '0.5', 'Chinese', app=False, result='W+1.5')
+    game = even_game.replace(';B[aa]', ';B[cc];B[aa]', 1)
+    prefix = '2024/01/01/filter-test-white-filter-test-black'
+    # Each filename is paired with its CSV handicap and SGF.
+    cases = {
+        prefix + '-1.sgf': (2, game),
+        prefix + '-2.sgf': (3, game),
+        prefix + '-3.sgf': (3, game.replace(';B[cc]', ';B[ee];B[cc]', 1)),
+        # Keep a Windows-style archive suffix in the parser input even on POSIX.
+        r'2024\01\01\filter-test-white-filter-test-black-4.sgf': (3, game),
+        # One root stone plus one Black play is ambiguous without HA.
+        prefix + '-5.sgf': (2, even_game.replace(';B[aa]', 'AB[cc];B[aa]', 1)),
+        prefix + '-6.sgf': (2, even_game),
+        prefix + '-7.sgf': (0, even_game),
+        prefix + '-8.sgf': (1, even_game),
+    }
+    # KGS indexes games between the same players on a date starting at zero in the CSV.
+    csv = root / 'kgs.csv'
+    csv.write_text(''.join(
+        f'2024-01-01,filter-test-white,1d,filter-test-black,1d,{index},ranked,9,{handicap},0.5,,-1.5\n'
+        for index, (handicap, _) in enumerate(cases.values())
+    ), encoding='utf-8')
+    turns = MOVE_COUNT - 1
+    expected_rows = 2 * turns + 2 * MOVE_COUNT
+    records = {filename: record for filename, (_, record) in cases.items()}
+    observed = run_case(engine, model, root, name, 'kgs', records, {'Used': 4, 'GameBadHandicap': 4},
+                        expected_rows, workers=1, ordered_files=True, max_rows=128, kgs_csv=csv)
+    games = ((2, turns), (3, turns), (0, MOVE_COUNT), (0, MOVE_COUNT))
+    expected = ((stones, turn) for stones, length in games for turn in range(length))
+    for (path, row), (stones, turn) in zip(target_rows(root / name / 'data'), expected, strict=True):
+        assert (row[51], row[54], row[56]) == (turn, stones, stones), (path, turn, row[51:57])
+        komi = 0.5 + stones
+        white_to_play = turn % 2 == (0 if stones else 1)
+        assert row[47] == (komi if white_to_play else -komi), (path, turn, row[47])
+    return {**observed, 'checkedTargetRows': expected_rows}
+
+
 def check_cleanup_cases(engine: Path, model: Path, root: Path):
     fixtures = Path(__file__).parent / 'testdata' / 'training_data'
     # Keep the NN orientation fixed for these model-based near-end decisions.
@@ -158,6 +273,8 @@ def run(engine: Path, model: Path, root: Path):
     observed = check_scored_case(engine, model, root, 'scored-chinese-handicap', 'ogs', record, MOVE_COUNT)
     results.append({**observed, 'result': 'W+1.5', 'nextPlayer': 'W'})
 
+    results.extend(check_handicap_openings(engine, model, root))
+    results.append(check_kgs_handicap(engine, model, root))
     results.extend(check_cleanup_cases(engine, model, root))
 
     (root / 'result.json').write_text(json.dumps(

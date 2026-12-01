@@ -107,15 +107,20 @@ def done_counts(log: str) -> dict[str, int]:
 
 
 def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
-             records: list[str], expected: dict[str, int], expected_rows: int | range, *,
+             records: list[str] | dict[str, str], expected: dict[str, int], expected_rows: int | range, *,
              workers: int | str | None = None, max_files: int | None = None,
              ordered_files: bool = False, max_rows: int = 32, max_visits: int = 2,
-             extra_config: str = "") -> dict:
+             extra_config: str = "", kgs_csv: Path | None = None) -> dict:
     directory = root / name
     inputs = directory / "sgfs"
     inputs.mkdir(parents=True)
-    for index, record in enumerate(records):
-        (inputs / f"{index:02d}.sgf").write_text(record, encoding="utf-8")
+    named_records = records.items() if isinstance(records, dict) else (
+        (f"{index:02d}.sgf", record) for index, record in enumerate(records)
+    )
+    for filename, record in named_records:
+        path = inputs / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(record, encoding="utf-8")
     empty = directory / "empty-users.txt"
     empty.write_text("", encoding="utf-8")
     config = directory / "test.cfg"
@@ -135,8 +140,10 @@ def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
         "-is-bot-users-file", str(empty), "-keep-prob", "1", "-max-visits", str(max_visits),
     ]
     # Explicit file arguments preserve order without relying on directory traversal.
-    for path in sorted(inputs.glob('*.sgf')) if ordered_files else [inputs]:
+    for path in sorted(inputs.rglob('*.sgf')) if ordered_files else [inputs]:
         command += ["-sgfdir", str(path)]
+    if kgs_csv is not None:
+        command += ["-kgs-csv", str(kgs_csv)]
     if max_files is not None:
         command += ["-max-files-to-load", str(max_files)]
     (directory / "command.json").write_text(json.dumps(command, indent=2), encoding="utf-8")
