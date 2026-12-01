@@ -28,7 +28,7 @@ POSITION = (
 
 
 class SearchLog:
-    """Observe existing main-search logs without adding an engine test hook."""
+    """Read per-request timing and visit counts from the engine's search log."""
 
     def __init__(self, stream):
         self.stream = stream
@@ -56,6 +56,10 @@ class SearchLog:
             match = re.search(r'^Root visits: (\d+)', text)
             if match and self.records:
                 self.records[-1]['rootVisits'] = int(match[1])
+            match = re.search(r'Friendly pass replaced \S+ \(request seconds ([\d.]+) to ([\d.]+)\)', text)
+            if match and self.records:
+                self.records[-1]['friendlyPassStart'] = float(match[1])
+                self.records[-1]['friendlyPassEnd'] = float(match[2])
             self.condition.notify_all()
         return len(text)
 
@@ -66,13 +70,14 @@ class SearchLog:
         with self.condition:
             return len(self.records)
 
-    def record(self, index):
+    def record(self, index, expect_friendly_pass):
         with self.condition:
             ready = self.condition.wait_for(
-                lambda: len(self.records) > index and 'rootVisits' in self.records[index],
+                lambda: (len(self.records) > index and 'rootVisits' in self.records[index]
+                         and (not expect_friendly_pass or 'friendlyPassEnd' in self.records[index])),
                 timeout=10,
             )
-            assert ready, ('Missing main-search log', index, self.records)
+            assert ready, ('Incomplete search log', index, self.records)
             return dict(self.records[index])
 
     def cancel_after_main_search(self, probe):
@@ -97,14 +102,14 @@ def setup(probe):
     return probe.command('showboard')
 
 
-def search(probe, log, command):
+def search(probe, log, command, *, expect_friendly_pass=False):
     before = float(probe.command('cputime'))
     index = log.count()
     probe.last = None
     started = time.monotonic()
     response = probe.command(command).strip()
     finished = time.monotonic()
-    record = log.record(index)
+    record = log.record(index, expect_friendly_pass and response == 'play pass')
     after = float(probe.command('cputime'))
     reported = after - before
     assert math.isfinite(reported) and reported >= 0, reported
@@ -114,6 +119,8 @@ def search(probe, log, command):
         'rootVisits': record['rootVisits'],
         'mainSeconds': record['mainSeconds'],
         'reportedSeconds': reported,
+        'friendlyPassStart': record.get('friendlyPassStart'),
+        'friendlyPassEnd': record.get('friendlyPassEnd'),
         'roundingTolerance': 1e-5 * (1 + abs(before) + abs(after) + abs(record['mainSeconds'])),
         'wallSeconds': finished - started,
         'afterMainLogSeconds': max(0.0, finished - record['observedAt']),
@@ -166,14 +173,13 @@ def check_ample(probe, log):
     probe.command('kata-time_settings none')
     probe.command('kata-set-params ' + json.dumps(
         {'maxTime': 1000000000, 'maxVisits': 1000, 'maxPlayouts': 400}))
-    result = search(probe, log, CONSTRAINED_SEARCH)
+    result = search(probe, log, CONSTRAINED_SEARCH, expect_friendly_pass=True)
     assert result['response'] == 'play pass', ('Friendly-pass control did not apply', result)
     assert probe.command('showboard') == board, 'Friendly-pass search changed the board'
-    # All three values (before/after cumulative cputime and the main-search log)
-    # are measured inside the engine and rounded to six significant digits.
-    # Account for their rounding before requiring additional postprocessing time.
-    # External wall/pipe timing remains diagnostic only.
-    assert result['reportedSeconds'] - result['mainSeconds'] > result['roundingTolerance'], (
+    # Both endpoints use the engine's request clock. Require enough work to distinguish
+    # accounting before vs. after friendly pass even with rounded cputime responses.
+    assert result['friendlyPassEnd'] - result['friendlyPassStart'] > 2 * result['roundingTolerance'], result
+    assert result['reportedSeconds'] + result['roundingTolerance'] >= result['friendlyPassEnd'], (
         'cputime omitted friendly-pass postprocessing', result)
     return [result]
 
@@ -200,6 +206,9 @@ def check_cancel(probe, log, analyzing):
         assert probe.command('name').strip() == 'KataGo'
         assert probe.command('showboard') == board, ('Cancelled search changed the board', results)
         if result['response'] == expected:
+            assert result['mainSeconds'] > result['roundingTolerance'], result
+            assert result['reportedSeconds'] + result['roundingTolerance'] >= result['mainSeconds'], (
+                'cputime omitted the cancelled search', result)
             return results
         # Reading stderr is not a producer-side barrier. A delayed reader may
         # send cancellation after the engine has completed; GTP permits a move

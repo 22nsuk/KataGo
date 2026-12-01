@@ -99,8 +99,9 @@ namespace PlayUtils {
 
   double getHackedLCBForWinrate(const Search* search, const AnalysisData& data, Player pla);
 
-  // An optional stop predicate may be called concurrently by search threads and
-  // must remain true once stopped. Returns an empty vector if interrupted.
+  // For all three interruptible helpers below, a stop predicate must stay true once stopped.
+  // With multiple search threads it must support concurrent calls and must not throw.
+  // computeOwnership returns an empty vector if interrupted.
   std::vector<double> computeOwnership(
     Search* bot,
     const Board& board,

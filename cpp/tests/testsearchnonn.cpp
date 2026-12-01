@@ -1201,8 +1201,9 @@ static void runFriendlyPassInterruptionTests(const string& modelFile) {
     for(bool includeOwnerMap: {false,true})
       for(int stopStage: {-1,0,1,2,3})
         runCase(pla,includeOwnerMap,stopStage,false);
-  //The callback may throw on the caller's search thread. In particular, the temporary
-  //parameters and opponent's position from the comparison search must still be restored.
+  // With exactly one search thread, an exception unwinds directly to this caller.
+  // Verify restoration of the comparison position on that path.
+  testAssert(params.numThreads == 1);
   runCase(P_WHITE,false,2,true);
 
   //Unchanged applicability gates must not discard a usable main-search tree or do extra work.

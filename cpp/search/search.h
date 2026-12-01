@@ -318,7 +318,8 @@ struct Search {
   bool isLegalTolerant(Loc moveLoc, Player movePla) const;
   bool isLegalStrict(Loc moveLoc, Player movePla) const;
 
-  //Run an entire search from start to finish
+  //Run an entire search from start to finish. With multiple search threads, shouldStopEarly
+  //may run on any of them concurrently and must not throw.
   Loc runWholeSearchAndGetMove(Player movePla);
   void runWholeSearch(Player movePla);
   void runWholeSearch(Player movePla, std::function<bool()>* shouldStopEarly);

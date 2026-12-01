@@ -1331,15 +1331,23 @@ struct GTPEngine {
     tc.getTime(search->getRootBoard(),search->getRootHist(),params.lagBuffer,minTime,recommendedTime,maxTime);
     const double searchFactor = lastSearchFactor * search->getSearchFactorAfterPass();
     const double timeLimit = std::min(maxTime, params.maxTime) * searchFactor;
-    std::function<bool()> shouldStopPostprocessing = [this,searchId,timeLimit]() {
+    std::function<bool()> shouldStopPostprocessing = [this,searchId,timeLimit]() noexcept {
       // The cancellable callback holds AsyncBot's control mutex, so only use
       // the request's atomic id here, never a locking AsyncBot method.
       return searchId != genmoveExpectedId.load() || genmoveTimer.getSeconds() >= timeLimit;
     };
     int64_t numVisitsForFriendlyPass = 8 + std::min((int64_t)1000, std::min(params.maxVisits, params.maxPlayouts) / 10);
+    const Loc mainSearchMove = moveLoc;
+    const double friendlyPassStart = gargs.logSearchInfo ? genmoveTimer.getSeconds() : 0.0;
     moveLoc = PlayUtils::maybeFriendlyPass(
       gargs.cleanupBeforePass, gargs.friendlyPass, pla, moveLoc, searchBot, numVisitsForFriendlyPass, &shouldStopPostprocessing
     );
+
+    if(gargs.logSearchInfo && moveLoc != mainSearchMove) {
+      const double friendlyPassEnd = genmoveTimer.getSeconds();
+      logger.write(Global::strprintf("Friendly pass replaced %s (request seconds %.9f to %.9f)",
+        Location::toString(mainSearchMove,search->getRootBoard()).c_str(),friendlyPassStart,friendlyPassEnd));
+    }
 
     //Implement cleanupBeforePass hack - if the bot wants to pass, instead cleanup if there is something to clean
     //and we are in a ruleset where this is necessary or the user has configured it.
