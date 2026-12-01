@@ -560,6 +560,7 @@ struct ComputeHandleInternal {
   ComputeContext* computeContext;
   cl_context clContext;
   cl_command_queue commandQueue;
+  bool ownsCommandQueue = true;
   cl_device_id deviceId;
   OpenCLTuneParams tuneParams;
 
@@ -733,11 +734,19 @@ struct ComputeHandleInternal {
     }
     CHECK_ERR(err);
 
-    // Each handle has its own kernels, buffers and in-order queue. Create the queue last so a
-    // failed kernel setup cannot leave a queue for a handle whose destructor will never run.
-    const cl_command_queue_properties queueProps = ComputeContext::liveProfilingKernels ? CL_QUEUE_PROFILING_ENABLE : 0;
-    commandQueue = clCreateCommandQueue(clContext, deviceId, queueProps, &err);
-    CHECK_ERR(err);
+#ifdef _WIN32
+    // Separate queues reduced throughput on NVIDIA's Windows driver with multiple NN threads.
+    ownsCommandQueue = !device->info.isNvidia;
+#endif
+    if(ownsCommandQueue) {
+      // Separate in-order queues allow independent handles to overlap their batches. Allocate
+      // after the kernels so a failed kernel setup cannot leak the queue.
+      const cl_command_queue_properties props = ComputeContext::liveProfilingKernels ? CL_QUEUE_PROFILING_ENABLE : 0;
+      commandQueue = clCreateCommandQueue(clContext, deviceId, props, &err);
+      CHECK_ERR(err);
+    }
+    else
+      commandQueue = device->commandQueue;
   }
 
   ~ComputeHandleInternal();
@@ -2437,8 +2446,10 @@ ComputeHandleInternal::~ComputeHandleInternal() {
     if(profileEvents[i] != NULL)
       clReleaseEvent(profileEvents[i]);
   }
-  clFinish(commandQueue);
-  clReleaseCommandQueue(commandQueue);
+  if(ownsCommandQueue) {
+    clFinish(commandQueue);
+    clReleaseCommandQueue(commandQueue);
+  }
 }
 
 const TransformerAttentionKernelSet* ComputeHandleInternal::getOrCreateAttnKernels(int qHeadDim, int vHeadDim) {
