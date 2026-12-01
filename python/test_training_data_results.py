@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check SGF winners in actual training targets using an Eigen engine and test model."""
+"""Check incomplete and scored SGF conversion with an Eigen engine and actual training targets."""
 
 import argparse
 import json
@@ -10,8 +10,7 @@ import zipfile
 from test_fox_sgf_filter import MOVE_COUNT, npy_header, run_case, sgf
 
 
-def check_winner_targets(directory: Path, winner: str) -> int:
-    turns = []
+def target_rows(directory: Path):
     for path in sorted(directory.glob('*.npz')):
         with zipfile.ZipFile(path) as archive, archive.open('globalTargetsNC') as data:
             header = npy_header(data)
@@ -21,20 +20,109 @@ def check_winner_targets(directory: Path, winner: str) -> int:
             payload = data.read()
             assert len(payload) == shape[0] * 80 * 4, (path, len(payload), shape)
             for row in struct.iter_unpack('<80f', payload):
-                # Channel 51 records the turn. The fixture alternates from Black,
-                # while channels 0:3 encode win/loss/no-result for the player to move.
-                turn = int(row[51])
-                assert row[51] == turn and 0 <= turn < MOVE_COUNT, (path, row[51])
-                player = 'B' if turn % 2 == 0 else 'W'
-                expected = (1.0, 0.0, 0.0) if player == winner else (0.0, 1.0, 0.0)
-                assert row[:3] == expected, (path, turn, player, winner, row[:3], expected)
-                # Incomplete records still train the result with positive weight,
-                # but must not claim a known final ownership map.
-                assert 0.0 <= row[35] < 1.0, (path, turn, 'value weight', 1.0 - row[35])
-                assert row[27] == 0.0, (path, turn, 'ownership weight', row[27])
-                turns.append(turn)
+                yield path, row
+
+
+def check_incomplete_result(path: Path, row, turn: int, winner: str):
+    player = 'B' if turn % 2 == 0 else 'W'
+    expected = (1.0, 0.0, 0.0) if player == winner else (0.0, 1.0, 0.0)
+    assert row[:3] == expected, (path, turn, player, winner, row[:3], expected)
+    # Incomplete records train the result with positive weight.
+    assert 0.0 <= row[35] < 1.0, (path, winner, turn, 'value weight', 1.0 - row[35])
+
+
+def check_winner_targets(directory: Path, winner: str) -> int:
+    turns = []
+    for path, row in target_rows(directory):
+        turn = int(row[51])
+        assert row[51] == turn and 0 <= turn < MOVE_COUNT, (path, row[51])
+        check_incomplete_result(path, row, turn, winner)
+        assert row[27] == 0.0, (path, turn, 'ownership weight', row[27])
+        turns.append(turn)
     assert sorted(turns) == list(range(MOVE_COUNT)), (directory, turns)
     return len(turns)
+
+
+def check_scored_batch_targets(directory: Path, scored_turns: int) -> int:
+    # One worker appends these three files in order to a single archive.
+    games = (('B', MOVE_COUNT), ('scored', scored_turns), ('W', MOVE_COUNT))
+    expected_rows = ((kind, turn) for kind, length in games for turn in range(length))
+    for (path, row), (kind, turn) in zip(target_rows(directory), expected_rows, strict=True):
+        assert row[51] == turn, (path, kind, turn, row[51])
+        assert row[25] == row[26] == 1.0, (path, turn, 'row and policy weights', row[25:27])
+        assert row[27] == 0.0, (path, turn, 'ownership weight', row[27])
+        if kind == 'scored':
+            # An unfinished position with a numeric result keeps its human moves,
+            # without inventing trusted value, TD, lead or ownership targets.
+            assert row[35] == row[24] == 1.0 and row[29] == 0.0, (path, turn, row[35], row[24], row[29])
+        else:
+            check_incomplete_result(path, row, turn, kind)
+    return sum(length for _, length in games)
+
+
+SCORED_CASES = (
+    # name, RE value, appended moves, policy turns after removing trailing passes
+    ('scored-next-black', 'B+1.5', '', MOVE_COUNT),
+    ('scored-next-white-after-passes', 'W+1.5', ';B[bg];W[];B[]', MOVE_COUNT + 1),
+)
+
+
+def check_scored_case(engine: Path, model: Path, root: Path, name: str, source: str,
+                      record: str, scored_turns: int) -> dict:
+    records = [sgf('0', '6.5', 'Japanese', result='B+', app=source == 'fox'), record,
+               sgf('0', '6.5', 'Japanese', result='W+', app=source == 'fox')]
+    observed = run_case(engine, model, root, name, source, records, {'Used': 3},
+                        2 * MOVE_COUNT + scored_turns, workers=1, ordered_files=True, max_rows=128)
+    directory = root / name / 'data'
+    checked = check_scored_batch_targets(directory, scored_turns)
+    log = (directory / 'log.log').read_text(encoding='utf-8')
+    assert any('01.sgf' in line and 'ended with score but is not near ending position' in line
+               for line in log.splitlines()), (name, log)
+    assert 'All done' in log, (name, log)
+    # All rows are buffered until the batch ends. Both neighboring records must survive.
+    assert observed['npz_files'] == 1, observed
+    return {**observed, 'scoredTargetRows': scored_turns, 'checkedTargetRows': checked}
+
+
+def check_cleanup_cases(engine: Path, model: Path, root: Path):
+    fixtures = Path(__file__).parent / 'testdata' / 'training_data'
+    # Keep the NN orientation fixed for these model-based near-end decisions.
+    config = 'nnRandomize = false\n'
+    name = 'single-visit-cleanup'
+    records = [sgf('0', '6.5', 'Japanese', app=False, result='W+'),
+               (fixtures / 'near_end_aga.sgf').read_text(encoding='utf-8')]
+    # The first record has 30 moves and the second 70. Budget for a variable number
+    # of cleanup moves (the 9x9 converter allows up to 46).
+    human_rows = MOVE_COUNT + 70
+    observed = run_case(engine, model, root, name, 'ogs', records, {'Used': 2},
+                        range(human_rows + 2, human_rows + 47), workers=1, ordered_files=True,
+                        max_rows=160, max_visits=1, extra_config=config)
+    directory = root / name / 'data'
+    rows = [row for _, row in target_rows(directory)]
+    for turn, row in enumerate(rows[:MOVE_COUNT]):
+        assert row[51] == turn, (turn, row[51])
+        check_incomplete_result(directory, row, turn, 'W')
+    assert [row[51] for row in rows[MOVE_COUNT:]] == list(range(len(rows) - MOVE_COUNT))
+    archive_path, = directory.glob('*.npz')
+    with zipfile.ZipFile(archive_path) as archive, archive.open('policyTargetsNCMove') as data:
+        header = npy_header(data)
+        assert header['shape'] == (len(rows), 2, 82) and header['descr'] == '<i2', header
+        policies = list(struct.iter_unpack('<164h', data.read()))
+        for row, policy in zip(rows[human_rows:], policies[human_rows:], strict=True):
+            # Channel 0 is the policy for the current cleanup move.
+            assert row[26] == 1.0 and max(policy[:82]) > 0, (row[51], policy[:82])
+    yield {**observed, 'checkedTargetRows': len(rows)}
+
+    name = 'claimed-aga-button'
+    record = (fixtures / 'claimed_button.sgf').read_text(encoding='utf-8')
+    # White claims the button, then play continues. This position is near the end
+    # with the half point awarded. Sixty-eight human rows survive pass filtering.
+    observed = run_case(engine, model, root, name, 'ogs', [record], {'Used': 1},
+                        range(70, 115), workers=1, max_rows=128, extra_config=config)
+    rows = [row for _, row in target_rows(root / name / 'data')]
+    for row in rows:
+        assert row[35] == row[24] == 0.0 and row[27] == 1.0, (row[51], row[35], row[24], row[27])
+    yield {**observed, 'checkedTargetRows': len(rows)}
 
 
 def run(engine: Path, model: Path, root: Path):
@@ -57,9 +145,24 @@ def run(engine: Path, model: Path, root: Path):
         checked = check_winner_targets(root / name / 'data', winner)
         results.append({**observed, 'result': result, 'winner': winner, 'checkedTargetRows': checked})
 
+    for name, result, extra_moves, scored_turns in SCORED_CASES:
+        record = sgf('0', '6.5', 'Japanese', result=result)
+        record = record.removesuffix(')\n') + extra_moves + ')\n'
+        observed = check_scored_case(engine, model, root, name, 'fox', record, scored_turns)
+        results.append({**observed, 'result': result, 'nextPlayer': 'B' if scored_turns % 2 == 0 else 'W'})
+
+    # Move the fixture's first black stone into setup and finish on a black move.
+    # White is next; the alternate black search must keep the four-point handicap bonus.
+    record = sgf('4', '0.5', 'Chinese', app=False, result='W+1.5', placements='AB[aa][cc][gc][cg]')
+    record = record.replace(';B[aa]', '', 1).removesuffix(')\n') + ';B[bg])\n'
+    observed = check_scored_case(engine, model, root, 'scored-chinese-handicap', 'ogs', record, MOVE_COUNT)
+    results.append({**observed, 'result': 'W+1.5', 'nextPlayer': 'W'})
+
+    results.extend(check_cleanup_cases(engine, model, root))
+
     (root / 'result.json').write_text(json.dumps(
         {'status': 'PASS', 'cases': results}, indent=2) + '\n', encoding='utf-8')
-    print(f'Training data results: PASS ({len(cases)} cases, {sum(c["checkedTargetRows"] for c in results)} target rows)')
+    print(f'Training data results: PASS ({len(results)} cases, {sum(c["checkedTargetRows"] for c in results)} target rows)')
 
 
 if __name__ == '__main__':
