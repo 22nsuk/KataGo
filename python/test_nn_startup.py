@@ -49,25 +49,31 @@ def run(engine: Path, model: Path, root: Path):
 
     # Eigen's search benchmark kills and respawns NN workers for each search-thread
     # count. Actual NN worker counts are also bounded by the machine's CPU count.
-    output = execute('respawn', [
-        'benchmark', *common, '-threads', '1,4,2', '-visits', '16', '-numpositions', '1',
-        '-boardsize', '9', '-no-half-batch-size-test', '-no-server-thread-test',
-        '-override-config', quiet,
-    ])
-    completed = re.findall(
-        r'numSearchThreads\s*=\s*(\d+):\s*1 / 1 positions,\s*visits/s = (\S+)'
-        r'\s+nnEvals/s = (\S+)\s+nnBatches/s = (\S+)', output)
-    if [int(row[0]) for row in completed] != [1, 4, 2]:
-        raise AssertionError(('Missing completed search benchmark', completed))
-    if not all(math.isfinite(float(value)) and float(value) > 0
-               for row in completed for value in row[1:]):
-        raise AssertionError(('Invalid completed search measurements', completed))
+    # Both timing policies must retain startup ordering through each respawn.
+    for name, timing_args in (
+        ('respawn', []),
+        ('respawn-no-timing-warmup', ['-no-timing-warmup']),
+    ):
+        output = execute(name, [
+            'benchmark', *common, '-threads', '1,4,2', '-visits', '16', '-numpositions', '1',
+            '-boardsize', '9', '-no-half-batch-size-test', '-no-server-thread-test',
+            *timing_args, '-override-config', quiet,
+        ])
+        completed = re.findall(
+            r'numSearchThreads\s*=\s*(\d+):\s*1 / 1 positions,\s*visits/s = (\S+)'
+            r'\s+nnEvals/s = (\S+)\s+nnBatches/s = (\S+)', output)
+        if [int(row[0]) for row in completed] != [1, 4, 2]:
+            raise AssertionError((name, 'Missing completed search benchmark', completed))
+        if not all(math.isfinite(float(value)) and float(value) > 0
+                   for row in completed for value in row[1:]):
+            raise AssertionError((name, 'Invalid completed search measurements', completed))
 
     (root / 'result.json').write_text(json.dumps({
         'status': 'PASS', 'scope': 'Eigen startup and respawn; no GPU validation',
         'engineSha256': hashlib.sha256(engine.read_bytes()).hexdigest(),
         'modelSha256': hashlib.sha256(model.read_bytes()).hexdigest(),
         'forwardNNThreads': [1, 4], 'respawnSearchThreads': [1, 4, 2],
+        'respawnTimingWarmup': [True, False],
     }, indent=2) + '\n', encoding='utf-8')
 
 

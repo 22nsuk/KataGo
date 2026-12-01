@@ -7,7 +7,8 @@
 # numerical error thresholds AND the backend's one-time path-selection log lines confirm that the
 # expected code paths were engaged (and that disabled ones were not) - guarding against a knob
 # silently failing to switch paths. Negative cases assert that invalid option combinations fail
-# at startup with a clear error instead of running with a wrong configuration.
+# at startup with a clear error instead of running with a wrong configuration. A few cases run a
+# short benchmarknn instead, for startup and threading scenarios that testgpuerror does not reach.
 #
 # Each testgpuerror run internally covers both the configured (usually FP16) evaluator and an
 # FP32 evaluator with the same knobs, and both unbatched and randomly-batched evaluation, so
@@ -57,6 +58,8 @@ CMODELBASE=$(basename "$CMODEL")
 # which any one suffices.
 MMA_USED="using tensor-core mma flash attention kernel"
 MMA_REJECTED="mma flash attention kernel rejected this launch"
+# Default QK accumulation is FP32. Only the explicit low-precision cases omit this suffix.
+MMA_FP32_ACCUM="mma flash attention kernel with FP32 accumulation"
 SDPA_USED="using cudnn graph SDPA attention"
 # Older cuDNN (e.g. 8.9.x) rejects some attention shapes that newer cuDNN accepts, in which case
 # the backend logs this graceful per-handle disable and uses the custom kernel instead. Cases
@@ -72,6 +75,10 @@ QKV_COMBINED="using combined QKV projection"
 FUSED_RESNORM="using fused residual add and pre-norm"
 # Fires once per handle, from the first 1x1 conv that takes the GEMM instead of a cuDNN conv.
 MATMUL_1X1="running 1x1 NHWC convolutions as a GEMM"
+# Configuration is logged at startup. The replay diagnostic follows a cache hit and stream sync.
+GRAPHS_REPLAYED="replayed cached CUDA graph"
+GRAPHS_USED="using CUDA graphs for forward passes"
+GRAPHS_FAILED="CUDA graph capture failed"
 
 NUM_PASS=0
 NUM_FAIL=0
@@ -117,6 +124,32 @@ filter_out() {
   echo "$out"
 }
 
+# Each configured FP16 worker must finish a cache hit. The FP32 reference evaluator
+# in testgpuerror and cases with graphs disabled must never report a replay.
+check_graph_replays() {
+  local outfile="$1" overrides="$2" threads=1 idx
+  if [[ ",$overrides," == *,cudaUseCudaGraphs=false,* || ",$overrides," == *,useFP16=false,* ]]; then
+    if grep -qF "$GRAPHS_REPLAYED" "$outfile"; then
+      echo "  unexpected cached graph replay with graphs disabled"
+      return 1
+    fi
+    return 0
+  fi
+  if grep -qF "$GRAPHS_REPLAYED (FP32)" "$outfile"; then
+    echo "  unexpected cached graph replay on an FP32 handle"
+    return 1
+  fi
+  if [[ ",$overrides," =~ ,numNNServerThreadsPerModel=([0-9]+), ]]; then
+    threads=${BASH_REMATCH[1]}
+  fi
+  for ((idx=0; idx<threads; idx++)); do
+    if ! grep -qF "Cuda backend thread $idx: $GRAPHS_REPLAYED (FP16)" "$outfile"; then
+      echo "  no completed cached graph replay on FP16 thread $idx"
+      return 1
+    fi
+  done
+}
+
 # run_case <name> <model> <boardsize> <quick|full> <reference-file-name> <overrides> <expects> <forbids>
 # expects/forbids: '@'-separated lists of literal substrings that must / must not appear in the output.
 run_case() {
@@ -132,6 +165,17 @@ run_case() {
     expects=$(filter_out "$expects" "$SDPA_USED" "$SDPA_KNOB_OFF")
     forbids="$forbids@$SDPA_USED"
   fi
+  case "$overrides" in
+    *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED" ;;
+    *) expects="$expects@$GRAPHS_USED" ;;
+  esac
+  forbids="$forbids@$GRAPHS_FAILED"
+  case "$overrides" in
+    *cudaMmaAttentionFP16Accum=true*) forbids="$forbids@$MMA_FP32_ACCUM" ;;
+    *)
+      if [[ "$expects" == *"$MMA_USED"* ]]; then expects="$expects@$MMA_FP32_ACCUM"; fi
+      ;;
+  esac
   local outfile="$RESULTSDIR/$name.txt"
   local qflag=()
   if [ "$quick" = "quick" ]; then
@@ -140,12 +184,13 @@ run_case() {
   echo "=== $name ==="
   local ok=1
   if ! "$KATAGO_BIN" testgpuerror -model "$model" -config "$CONFIG" -boardsize "$boardsize" ${qflag[@]+"${qflag[@]}"} \
-      -override-config "$overrides" \
+      -override-config "$overrides,cudaLogGraphReplay=true" \
       -reference-file "$REFERENCEDIR/$reffile" > "$outfile" 2>&1; then
     echo "  error thresholds or run FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
   fi
+  check_graph_replays "$outfile" "$overrides" || ok=0
   local pat alt found
   local oldifs="$IFS"
   IFS='@'
@@ -176,6 +221,43 @@ run_case() {
   local margin
   margin=$(grep "closest margin" "$outfile" | tail -1 | sed 's/^.*closest margin: */margin /' || true)
   record_result "$name" "$ok" "${margin:-"(no margin line)"}"
+}
+
+# run_benchmarknn_case <name> <model> <batch-size> <overrides> <expects> <forbids>
+# Runs a short benchmarknn instead of testgpuerror, for startup and threading scenarios that
+# testgpuerror does not reach. Passes if the command succeeds and the log markers match.
+run_benchmarknn_case() {
+  local name="$1" model="$2" batchsize="$3" overrides="$4" expects="$5" forbids="$6"
+  matches_filter "$name" || return 0
+  local outfile="$RESULTSDIR/$name.txt"
+  echo "=== $name ==="
+  local ok=1
+  if ! "$KATAGO_BIN" benchmarknn -model "$model" -config "$CONFIG" -batch-size "$batchsize" -iterations 20 -warmup 5 \
+      -boardsize 19 -require-exact-nnlen -override-config "$overrides,cudaLogGraphReplay=true" > "$outfile" 2>&1; then
+    echo "  benchmarknn FAILED (see $outfile)"
+    tail -5 "$outfile" | sed 's/^/    /'
+    ok=0
+  fi
+  check_graph_replays "$outfile" "$overrides" || ok=0
+  local pat
+  local oldifs="$IFS"
+  IFS='@'
+  for pat in $expects; do
+    [ -z "$pat" ] && continue
+    if ! grep -qF "$pat" "$outfile"; then
+      echo "  expected log line missing: '$pat'"
+      ok=0
+    fi
+  done
+  for pat in $forbids; do
+    [ -z "$pat" ] && continue
+    if grep -qF "$pat" "$outfile"; then
+      echo "  forbidden log line present: '$pat'"
+      ok=0
+    fi
+  done
+  IFS="$oldifs"
+  record_result "$name" "$ok" "(benchmarknn case)"
 }
 
 # run_fail_case <name> <model> <boardsize> <overrides> <expected-error-substring>
@@ -295,6 +377,27 @@ run_case t_fuseresnorm_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect
   "$MMA_USED@$QKV_COMBINED@$FFN_USED" \
   "$FUSED_RESNORM"
 
+# Exercise explicit settings as well as the omitted default on both attention paths.
+for precision in fp32 fp16; do
+  fp16_accum=false
+  if [ "$precision" = "fp16" ]; then fp16_accum=true; fi
+  run_case "t_attn_${precision}_accum_rect" "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
+    "requireMaxBoardSize=False,cudaMmaAttentionFP16Accum=$fp16_accum" \
+    "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \
+    "$SDPA_USED"
+
+  run_case "t_attn_${precision}_accum_exact19" "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaMmaAttentionFP16Accum=$fp16_accum" \
+    "$MMA_USED@$QKV_COMBINED@$FFN_USED" \
+    "$SDPA_USED@$FUSED_RESNORM"
+done
+
+# CUDA graphs off: every forward pass launches its kernels directly.
+run_case t_graphs_off_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
+  "requireMaxBoardSize=False,cudaUseCudaGraphs=false" \
+  "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED" \
+  "$SDPA_USED"
+
 # Pure FP32: none of the FP16-only paths may engage.
 run_case t_fp32_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
   "requireMaxBoardSize=False,useFP16=false" \
@@ -393,6 +496,28 @@ run_case c_nchw_share_weights_rect "$CMODEL" rectangle full "$CMODELBASE"_sizere
   "requireMaxBoardSize=False,cudaUseNHWC=false,numNNServerThreadsPerModel=2,cudaShareModelWeights=true" \
   "" \
   "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM@$MATMUL_1X1"
+
+run_case c_graphs_off_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
+  "requireMaxBoardSize=False,cudaUseCudaGraphs=false" \
+  "$MATMUL_1X1" \
+  "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM"
+
+#--------------------------------------------------------------------------------------------
+# One handle captures CUDA graphs while another handle on the same GPU is still being created.
+# In benchmarknn the first server thread starts running forward passes while the second thread
+# is still building its handle. With a small batch size, the first thread captures its graphs
+# during that time. If handle creation synchronizes the whole device, the process aborts. The
+# convnet case is the most sensitive because a convnet uploads the most weights.
+
+run_benchmarknn_case c_graphs_two_thread_startup "$CMODEL" 2 \
+  "numNNServerThreadsPerModel=2" \
+  "$GRAPHS_USED" \
+  "$GRAPHS_FAILED"
+
+run_benchmarknn_case t_graphs_two_thread_startup "$TMODEL" 2 \
+  "numNNServerThreadsPerModel=2" \
+  "$GRAPHS_USED" \
+  "$GRAPHS_FAILED"
 
 #--------------------------------------------------------------------------------------------
 # Invalid combinations must fail loudly at startup.
