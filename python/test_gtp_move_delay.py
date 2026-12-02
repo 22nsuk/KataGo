@@ -13,6 +13,10 @@ from test_gtp_friendly_pass import SearchLog
 
 
 DELAY_SECONDS = 3.0
+# procfs can catch a sleep already in progress, and a busy runner can wake
+# the engine or deliver its GTP response late.
+MIN_OBSERVED_DELAY = DELAY_SECONDS - 0.5
+MAX_OBSERVED_DELAY = DELAY_SECONDS + 1.0
 CANCEL_LIMIT = 1.0  # Generous scheduling allowance, well below the configured delay.
 CASES = tuple(f'cancel-{mode}-{trigger}' for mode in ('search', 'analyze')
               for trigger in ('newline', 'command', 'quit', 'eof')) + (
@@ -120,7 +124,10 @@ def run_case(engine, model, config, output, name):
                 else:
                     next_serial = send(probe, 'quit' if trigger == 'quit' else 'name')
             result['response'] = response(probe, serial, started=analyzing)
-            result['responseSeconds'] = time.monotonic() - started
+            finished = time.monotonic()
+            result['responseSeconds'] = finished - started
+            if not cancel:
+                result['sleepToResponseSeconds'] = finished - result['sleep']['observedAt']
             if next_serial is not None:
                 next_response = response(probe, next_serial)
                 assert next_response == ('' if trigger == 'quit' else 'KataGo'), next_response
@@ -154,6 +161,9 @@ def run_case(engine, model, config, output, name):
                                     result['response']), result
                 # The seeded first Gamma sample reaches this cap even at policy
                 # probability 1.0. A queued command must not cancel normal genmove.
+                assert MIN_OBSERVED_DELAY <= result['sleepToResponseSeconds'] <= MAX_OBSERVED_DELAY, (
+                    'Unexpected time from observed move delay to GTP response', result)
+                # The engine's reported search time must include the delay too.
                 assert record['mainSeconds'] >= DELAY_SECONDS - 0.0001, result
             checks_passed = True
         finally:
