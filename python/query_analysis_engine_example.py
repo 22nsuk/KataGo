@@ -4,23 +4,18 @@ analysis engine as a subprocess and send it a query. It queries the
 result of playing the 4-4 point on an empty board and prints out
 the json response.
 
-Use contextlib.closing so the engine is also cleaned up if a query or its
-caller raises. Closing waits for queued analyses and the engine to finish.
-Print results after close, or use print_line() for output interleaved with live
-diagnostics. Interrupting close can discard output waiting for a pipe or socket.
+Use the client as a context manager to finish pending queries and reap the
+engine. Diagnostics go directly to the process's stderr in the engine's
+original encoding. Board displays and query results go to stdout.
 """
 
 import argparse
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor, wait
 import errno
-import io
 import json
 import os
-import socket
-import stat
 import subprocess
 import sys
-from threading import Event, Lock, Thread
 import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
@@ -37,184 +32,60 @@ def sgfmill_to_str(move: Move) -> str:
     (y,x) = move
     return "ABCDEFGHJKLMNOPQRSTUVWXYZ"[x] + str(y+1)
 
-def _print_diagnostic(data, output):
-    line = "KataGo:  " + data.decode(errors="replace")
-    try:
-        print(line, end="", file=output)
-    except UnicodeEncodeError:
-        # Redirected stdout may not support every diagnostic character.
-        encoding = getattr(output, "encoding", None) or "ascii"
-        print(line.encode(encoding, "backslashreplace").decode(encoding), end="", file=output)
-
-
-def _pipe_relay(output):
-    if type(output) is not io.TextIOWrapper or output.closed:
-        return None
-    # A custom wrapper may transform bytes before they reach its descriptor.
-    buffer = output.buffer
-    raw = buffer.raw if type(buffer) is io.BufferedWriter else buffer
-    if type(raw) not in (io.FileIO, socket.SocketIO):
-        return None
-    try:
-        mode = os.fstat(output.fileno()).st_mode
-        if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
-            return None
-    except (OSError, ValueError):
-        return None
-    # A thread blocked in the receiver's pipe cannot be cancelled portably.
-    # The client sends complete lines through one relay for this destination.
-    # Stay in the POSIX job's group for SIGTERM; the client handles Ctrl+C.
-    copy_bytes = (
-        "import signal, sys\n"
-        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
-        "while chunk := sys.stdin.buffer.read1(65536):\n"
-        "    sys.stdout.buffer.write(chunk)\n"
-        "    sys.stdout.buffer.flush()\n"
-    )
-    # A Windows venv launcher would outlive or orphan the actual writer.
-    executable = sys._base_executable if sys.platform == "win32" else sys.executable
-    return subprocess.Popen(
-        [executable, "-I", "-S", "-c", copy_bytes],
-        stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
-        encoding=output.encoding, errors=output.errors, bufsize=1,
-        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-    )
-
-
-def _drain(stream):
-    while stream.read(65536):
-        pass
-
-
 class KataGo:
 
     def __init__(self, katago_path: str, config_path: str, model_path: str, additional_args: List[str] = []):
         self.query_counter = 0
-        katago = subprocess.Popen(
+        self.katago = subprocess.Popen(
             [katago_path, "analysis", "-config", config_path, "-model", model_path, *additional_args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
         )
-        self.katago = katago
-        self._stderr_done = Event()
-        self._cancel_pipe_output = Event()
-        self._relay_start_error = None
-        self.stderrthread = Thread(target=self._forward_stderr)
-        self._relay = None
-        self._destination = None
-        self._output_lock = Lock()
-        self.stderrthread.start()
 
-    def _finish_output(self):
-        if self._relay is not None:
-            self._relay.communicate()
-            self._relay = None
-        self._destination = None
+    def __enter__(self):
+        return self
 
-    def _output_stream(self):
-        # Called under _output_lock. Finish the previous stream before following
-        # a redirection, so buffered lines are delivered in order.
-        destination = sys.stdout
-        if self._destination is not destination:
-            self._finish_output()
-            self._relay = _pipe_relay(destination)
-            self._destination = destination
-            if self._relay is not None and self._cancel_pipe_output.is_set():
-                self._relay.kill()
-        return self._relay.stdin if self._relay is not None else destination
+    def __exit__(self, exc_type, exc, traceback):
+        if isinstance(exc, KeyboardInterrupt):
+            self.katago.kill()
+        self.close()
 
-    def print_line(self, *values):
-        """Write a caller's line to stdout alongside this client's diagnostics."""
+    def _finish(self):
         try:
-            with self._output_lock:
-                if sys.stdout is not self._destination:
-                    self._finish_output()
-                stream = self._relay.stdin if self._relay is not None else sys.stdout
-                print(*values, file=stream, flush=True)
-        except KeyboardInterrupt:
-            self._cancel_pipe_write()
-            raise
-
-    def _forward_stderr(self):
-        try:
-            for data in self.katago.stderr:
-                with self._output_lock:
-                    try:
-                        output = self._output_stream()
-                    except OSError as error:
-                        self._relay_start_error = error
-                        break
-                    try:
-                        _print_diagnostic(data, output)
-                    except (OSError, ValueError):
-                        break
-            else:
-                return
-            # Output failed; keep reading so the engine can finish.
-            _drain(self.katago.stderr)
-        finally:
-            try:
-                with self._output_lock:
-                    self._finish_output()
-            finally:
-                self._stderr_done.set()
-
-    def _cancel_pipe_write(self):
-        self._cancel_pipe_output.set()
-        relay = self._relay
-        if relay is not None:
-            relay.kill()
-
-    def _join_stderr(self):
-        interrupt = None
-        # An interrupted join can mark a running thread stopped on CPython.
-        # Wait for the reader's own completion signal first. Windows needs a
-        # bounded lock wait to dispatch Ctrl+C on the main thread.
-        timeout = 0.1 if os.name == "nt" else None
-        while True:
-            try:
-                if self._stderr_done.wait(timeout):
-                    self.stderrthread.join()
-                    break
-            except KeyboardInterrupt as error:
-                interrupt = error
-                self._cancel_pipe_write()
-        if interrupt is not None:
-            raise interrupt
-        if self._relay_start_error is not None:
-            raise self._relay_start_error
+            self.katago.stdin.close()
+        except BrokenPipeError:
+            pass  # The engine may already have exited after a failed query.
+        except OSError as error:
+            # Windows also reports EINVAL when flushing a closed child pipe.
+            if sys.platform != "win32" or error.errno != errno.EINVAL:
+                raise
+        # stdin EOF lets the engine finish queued analyses. Drain stdout
+        # without retaining the remaining responses in memory.
+        if not self.katago.stdout.closed:
+            while self.katago.stdout.read(65536):
+                pass
+        self.katago.wait()
 
     def close(self):
-        """Finish pending analyses and release the process, reader, and pipes."""
+        """Finish pending analyses and release the process and its pipes."""
+        if self.katago.stdin.closed and self.katago.stdout.closed and self.katago.returncode is not None:
+            return
         try:
-            try:
-                self.katago.stdin.close()
-            except BrokenPipeError:
-                pass  # The engine may already have exited after a failed query.
-            except OSError as error:
-                # Windows also reports EINVAL when flushing a closed child pipe.
-                if sys.platform != "win32" or error.errno != errno.EINVAL:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    finished = pool.submit(self._finish)
+                    # A blocking pipe read or indefinite lock wait on Windows
+                    # can defer Ctrl+C while the engine is stalled on stderr.
+                    if os.name == "nt":
+                        while not wait([finished], timeout=0.1).done:
+                            pass
+                    finished.result()
+                except BaseException:
+                    self.katago.kill()
+                    self.katago.wait()
                     raise
-            # EOF lets the engine finish queued analyses. Drain their remaining
-            # output so a full pipe cannot prevent it from exiting.
-            if not self.katago.stdout.closed:
-                _drain(self.katago.stdout)
-            self.katago.wait()
-        except BaseException:
-            # A failed or interrupted drain must not leave the engine blocked
-            # on its output while we join the stderr reader.
-            self._cancel_pipe_write()
-            self.katago.kill()
-            self.katago.wait()
-            raise
         finally:
-            try:
-                self._join_stderr()
-            finally:
-                self.katago.stdout.close()
-                self.katago.stderr.close()
-
+            self.katago.stdout.close()
 
     def query(self, initial_board: sgfmill.boards.Board, moves: List[Tuple[Color,Move]], komi: float, max_visits=None):
         query = {}
@@ -279,7 +150,7 @@ if __name__ == "__main__":
     args = vars(parser.parse_args())
     print(args, flush=True)
 
-    with closing(KataGo(args["katago_path"], args["config_path"], args["model_path"])) as katago:
+    with KataGo(args["katago_path"], args["config_path"], args["model_path"]) as katago:
         board = sgfmill.boards.Board(19)
         komi = 6.5
         moves = [("b",(3,3))]
@@ -289,7 +160,7 @@ if __name__ == "__main__":
             if move != "pass":
                 row,col = move
                 displayboard.play(row,col,color)
-        katago.print_line(sgfmill.ascii_boards.render_board(displayboard))
+        print(sgfmill.ascii_boards.render_board(displayboard), flush=True)
         result = katago.query(board, moves, komi)
 
     print("Query result: ")

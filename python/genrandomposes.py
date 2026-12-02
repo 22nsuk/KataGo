@@ -1,7 +1,6 @@
 #!/usr/bin/python
 
 import argparse
-from contextlib import closing
 import os
 import re
 import json
@@ -46,7 +45,7 @@ def is_fair_enough_pos(board: Board, katago: KataGo, initial_player: int, score_
     if random.random() < keep_prob:
         # print(board.to_string())
         # print(query["initialPlayer"])
-        katago.print_line(winrate, score)
+        print(winrate, score, flush=True)
         return True
     return False
 
@@ -122,12 +121,12 @@ def maybe_generate_one_pos(katago, score_rejection_pickiness, out):
     return False
 
 def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to_generate, out_file):
-    with open(out_file,"w") as out, closing(KataGo(
+    with open(out_file,"w") as out, KataGo(
         katago_path,
         config_path,
         model_path,
         additional_args=["-override-config","numSearchThreadsPerAnalysisThread=8,reportAnalysisWinratesAs=BLACK"]
-    )) as katago:
+    ) as katago:
 
         num_kept = 0
         while True:
@@ -137,7 +136,7 @@ def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to
                 if num_kept >= num_to_generate:
                     break
                 if num_kept % 100 == 0:
-                    katago.print_line(f"Kept {num_kept} so far")
+                    print(f"Kept {num_kept} so far", flush=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
