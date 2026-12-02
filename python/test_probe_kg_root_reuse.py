@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import probe_kg_root_reuse as probe_module
+from test_gtp_move_delay import response
 
 
 class ProbeLifecycleTests(unittest.TestCase):
@@ -149,6 +150,25 @@ class StreamingTests(unittest.TestCase):
                         stream.close()
                     self.assertFalse(probe.reader.is_alive())
                     self.assertFalse(probe.err_reader.is_alive())
+
+    def test_move_receipt_predates_dequeue_and_response_terminator(self):
+        body = """
+print('=1 D4', flush=True)
+input()
+print(flush=True)
+"""
+        with self.producer(body) as (probe, _):
+            deadline = time.monotonic() + 5
+            while probe.lines.empty() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            self.assertFalse(probe.lines.empty())
+            release = time.monotonic()
+            probe.process.stdin.write('\n')
+            probe.process.stdin.flush()
+            move, received_at, finished = response(probe, 1)
+            self.assertEqual(move, 'D4')
+            self.assertLessEqual(received_at, release)
+            self.assertGreaterEqual(finished, release)
 
     def test_large_transcript_and_stderr_are_complete_with_bounded_memory(self):
         count, width = 4096, 4096

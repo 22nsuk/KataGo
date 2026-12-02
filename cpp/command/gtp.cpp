@@ -1251,6 +1251,7 @@ struct GTPEngine {
       return;
     }
 
+    double moveDelaySeconds = 0.0;
     SearchNode* rootNode = search->rootNode;
     if(rootNode != NULL && delayMoveScale > 0.0 && delayMoveMax > 0.0) {
       int pos = search->getPos(moveLoc);
@@ -1263,7 +1264,18 @@ struct GTPEngine {
         double waitTime = gtpRand.nextGamma(2.0) * meanWait / 2.0;
         waitTime = std::min(waitTime,delayMoveMax);
         waitTime = std::max(waitTime,0.0001);
-        std::this_thread::sleep_for(std::chrono::duration<double>(waitTime));
+        const auto delayStart = std::chrono::steady_clock::now();
+        const auto delayEnd = delayStart + std::chrono::duration<double>(waitTime);
+        // The cancellable callback holds AsyncBot's control mutex. Check the
+        // request id without calling a locking bot method while waiting.
+        while(searchId == genmoveExpectedId.load()) {
+          const auto now = std::chrono::steady_clock::now();
+          if(now >= delayEnd)
+            break;
+          std::this_thread::sleep_until(std::min(delayEnd,now + std::chrono::duration<double>(0.01)));
+        }
+        if(gargs.logSearchInfo)
+          moveDelaySeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - delayStart).count();
       }
     }
 
@@ -1312,6 +1324,8 @@ struct GTPEngine {
     if(gargs.logSearchInfo) {
       ostringstream sout;
       PlayUtils::printGenmoveLog(sout,search,nnEval,moveLoc,timeTaken,perspective,gargs.logSearchInfoForChosenMove,gargs.logSearchTreeOptions);
+      if(moveDelaySeconds > 0.0)
+        sout << "Move delay seconds: " << moveDelaySeconds << "\n";
       logger.write(sout.str());
     }
     if(gargs.debug) {
@@ -2314,6 +2328,8 @@ int MainCmds::gtp(const vector<string>& args) {
     perspective,analysisPVLen,
     std::move(patternBonusTable)
   );
+  if(forDeterministicTesting)
+    engine->gtpRand.init("forDeterministicTesting");
   engine->setOrResetBoardSize(cfg,logger,seedRand,defaultBoardXSize,defaultBoardYSize,logger.isLoggingToStderr());
 
   auto maybeSaveAvoidPatterns = [&](bool forceSave) {

@@ -56,6 +56,9 @@ class SearchLog:
             match = re.search(r'^Root visits: (\d+)', text)
             if match and self.records:
                 self.records[-1]['rootVisits'] = int(match[1])
+            match = re.match(r'^Move delay seconds: (\S+)', text)
+            if match and self.records:
+                self.records[-1]['moveDelaySeconds'] = float(match[1])
             match = re.search(r'Friendly pass replaced (\S+) \(request seconds ([\d.]+) to ([\d.]+)\)', text)
             if match and self.records:
                 self.records[-1]['replacedMove'] = match[1]
