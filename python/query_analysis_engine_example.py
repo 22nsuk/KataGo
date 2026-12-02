@@ -10,8 +10,10 @@ caller raises. Closing waits for queued analyses and the engine to finish.
 
 import argparse
 from contextlib import closing
+import errno
 import json
 import subprocess
+import sys
 from threading import Thread
 import sgfmill
 import sgfmill.boards
@@ -42,7 +44,12 @@ class KataGo:
         self.katago = katago
         def printforever():
             for data in katago.stderr:
-                print("KataGo: ", data.decode(errors="replace"), end="")
+                line = "KataGo:  " + data.decode(errors="replace")
+                try:
+                    print(line, end="")
+                except UnicodeEncodeError as error:
+                    # Redirected stdout may not support every diagnostic character.
+                    print(line.encode(error.encoding, "backslashreplace").decode(error.encoding), end="")
         self.stderrthread = Thread(target=printforever)
         self.stderrthread.start()
 
@@ -53,6 +60,10 @@ class KataGo:
                 self.katago.stdin.close()
             except BrokenPipeError:
                 pass  # The engine may already have exited after a failed query.
+            except OSError as error:
+                # Windows also reports EINVAL when flushing a closed child pipe.
+                if sys.platform != "win32" or error.errno != errno.EINVAL:
+                    raise
             # EOF lets the engine finish queued analyses. Drain their remaining
             # output so a full pipe cannot prevent it from exiting.
             if not self.katago.stdout.closed:

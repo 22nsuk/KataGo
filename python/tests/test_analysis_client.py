@@ -6,6 +6,7 @@ calls and owns child cleanup, so a pre-fix EOF loop cannot leak a test process.
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import random
 import runpy
@@ -64,7 +65,10 @@ def engine_program(program):
 
     def launch(command, **kwargs):
         assert command[1] == "analysis"
-        child = popen([sys.executable, "-u", "-c", program], **kwargs)
+        # The Windows venv launcher holds the pipes open after the child closes
+        # them. Start the stdlib-only engine fixture directly so it owns EOF.
+        executable = sys._base_executable if sys.platform == "win32" else sys.executable
+        child = popen([executable, "-u", "-c", program], **kwargs)
         children.append(child)
         return child
 
@@ -185,6 +189,9 @@ sys.stdin.read()
 # Exceed a pipe buffer after stdin EOF; close must drain this queued output.
 sys.stdout.write('x' * (2 * 1024 * 1024))
 sys.stdout.flush()
+sys.stderr.buffer.write(b'diagnostic \\xff\\n')
+# A diagnostic reader that stops on the line above leaves this pipe full.
+sys.stderr.buffer.write(b'x' * (256 * 1024) + b'\\n')
 sys.stderr.write('queued work completed\\n')
 pathlib.Path({str(marker)!r}).write_text('done')
 """):
@@ -260,14 +267,19 @@ pathlib.Path({str(marker)!r}).write_text('done')
 
 @pytest.mark.parametrize("case", CASES)
 def test_analysis_client_lifecycle(case, tmp_path):
+    encoding = "cp949" if case == "drain-and-close" else "utf-8"
     completed = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), case, str(tmp_path)],
-        capture_output=True, text=True, timeout=25,
+        env={**os.environ, "PYTHONIOENCODING": encoding + ":strict"},
+        capture_output=True, encoding=encoding, timeout=25,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     if case == "round-trip":
         assert "KataGo:  diagnostic \ufffd" in completed.stdout
         assert "KataGo:  final diagnostic without newline" in completed.stdout
+    if case == "drain-and-close":
+        assert r"KataGo:  diagnostic \ufffd" in completed.stdout
+        assert "KataGo:  queued work completed" in completed.stdout
 
 
 if __name__ == "__main__":
