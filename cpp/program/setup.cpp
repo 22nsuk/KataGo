@@ -48,6 +48,83 @@ std::vector<std::string> Setup::getBackendPrefixes() {
   return prefixes;
 }
 
+static string getBackendPrefix() {
+#if defined(USE_CUDA_BACKEND)
+  return "cuda";
+#elif defined(USE_TENSORRT_BACKEND)
+  return "trt";
+#elif defined(USE_METAL_BACKEND)
+  return "metal";
+#elif defined(USE_OPENCL_BACKEND)
+  return "opencl";
+#elif defined(USE_ROCM_BACKEND)
+  return "rocm";
+#elif defined(USE_EIGEN_BACKEND)
+  return "eigen";
+#elif defined(USE_ONNX_BACKEND)
+  return "onnx";
+#else
+  return "dummybackend";
+#endif
+}
+
+vector<int> Setup::getGpuIdxByServerThread(ConfigParser& cfg, size_t modelIdx, int expectedConcurrentEvals, Logger& logger) {
+  const string backendPrefix = getBackendPrefix();
+  const string idxStr = Global::uint64ToString(modelIdx);
+#ifndef USE_EIGEN_BACKEND
+  (void)expectedConcurrentEvals;
+  (void)logger;
+  cfg.markAllKeysUsedWithPrefix("numEigenThreadsPerModel");
+  int numNNServerThreadsPerModel =
+    cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
+#else
+  cfg.markAllKeysUsedWithPrefix("numNNServerThreadsPerModel");
+  int numNNServerThreadsPerModel =
+    cfg.contains("numEigenThreadsPerModel") ? cfg.getInt("numEigenThreadsPerModel",1,1024) :
+    computeDefaultEigenBackendThreads(expectedConcurrentEvals,logger);
+#endif
+
+  vector<int> gpuIdxByServerThread;
+  for(int j = 0; j<numNNServerThreadsPerModel; j++) {
+    string threadIdxStr = Global::intToString(j);
+    if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
+    else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
+    else if(cfg.contains("deviceToUseModel"+idxStr+"Thread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
+    else if(cfg.contains("gpuToUseModel"+idxStr+"Thread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
+    else if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr,0,1023));
+    else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr,0,1023));
+    else if(cfg.contains("deviceToUseModel"+idxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr,0,1023));
+    else if(cfg.contains("gpuToUseModel"+idxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr,0,1023));
+    else if(cfg.contains(backendPrefix+"DeviceToUseThread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseThread"+threadIdxStr,0,1023));
+    else if(cfg.contains(backendPrefix+"GpuToUseThread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseThread"+threadIdxStr,0,1023));
+    else if(cfg.contains("deviceToUseThread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseThread"+threadIdxStr,0,1023));
+    else if(cfg.contains("gpuToUseThread"+threadIdxStr))
+      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseThread"+threadIdxStr,0,1023));
+    else if(cfg.contains(backendPrefix+"DeviceToUse"))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUse",0,1023));
+    else if(cfg.contains(backendPrefix+"GpuToUse"))
+      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUse",0,1023));
+    else if(cfg.contains("deviceToUse"))
+      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUse",0,1023));
+    else if(cfg.contains("gpuToUse"))
+      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUse",0,1023));
+    else
+      gpuIdxByServerThread.push_back(-1);
+  }
+  return gpuIdxByServerThread;
+}
+
 NNEvaluator* Setup::initializeNNEvaluator(
   const string& nnModelName,
   const string& nnModelFile,
@@ -105,23 +182,7 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
   testAssert(nnModelNames.size() == nnModelFiles.size());
   testAssert(expectedSha256s.size() == 0 || expectedSha256s.size() == nnModelFiles.size());
 
-  #if defined(USE_CUDA_BACKEND)
-  string backendPrefix = "cuda";
-  #elif defined(USE_TENSORRT_BACKEND)
-  string backendPrefix = "trt";
-  #elif defined(USE_METAL_BACKEND)
-  string backendPrefix = "metal";
-  #elif defined(USE_OPENCL_BACKEND)
-  string backendPrefix = "opencl";
-  #elif defined(USE_ROCM_BACKEND)
-  string backendPrefix = "rocm";
-  #elif defined(USE_EIGEN_BACKEND)
-  string backendPrefix = "eigen";
-  #elif defined(USE_ONNX_BACKEND)
-  string backendPrefix = "onnx";
-  #else
-  string backendPrefix = "dummybackend";
-  #endif
+  const string backendPrefix = getBackendPrefix();
 
   #if defined(USE_ONNX_BACKEND)
   // Distributed selfplay (contribute) uploads training data, which must never contain
@@ -212,55 +273,7 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
       nnRandSeed = Global::uint64ToString(seedRand.nextUInt64());
     logger.write("nnRandSeed" + idxStr + " = " + nnRandSeed);
 
-#ifndef USE_EIGEN_BACKEND
-    cfg.markAllKeysUsedWithPrefix("numEigenThreadsPerModel");
-    int numNNServerThreadsPerModel =
-      cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
-#else
-    cfg.markAllKeysUsedWithPrefix("numNNServerThreadsPerModel");
-    int numNNServerThreadsPerModel =
-      cfg.contains("numEigenThreadsPerModel") ? cfg.getInt("numEigenThreadsPerModel",1,1024) :
-      computeDefaultEigenBackendThreads(expectedConcurrentEvals,logger);
-#endif
-
-    vector<int> gpuIdxByServerThread;
-    for(int j = 0; j<numNNServerThreadsPerModel; j++) {
-      string threadIdxStr = Global::intToString(j);
-      if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains("deviceToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains("gpuToUseModel"+idxStr+"Thread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr,0,1023));
-      else if(cfg.contains("deviceToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr,0,1023));
-      else if(cfg.contains("gpuToUseModel"+idxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"DeviceToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains("deviceToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains("gpuToUseThread"+threadIdxStr))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseThread"+threadIdxStr,0,1023));
-      else if(cfg.contains(backendPrefix+"DeviceToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUse",0,1023));
-      else if(cfg.contains(backendPrefix+"GpuToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUse",0,1023));
-      else if(cfg.contains("deviceToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt("deviceToUse",0,1023));
-      else if(cfg.contains("gpuToUse"))
-        gpuIdxByServerThread.push_back(cfg.getInt("gpuToUse",0,1023));
-      else
-        gpuIdxByServerThread.push_back(-1);
-    }
+    const vector<int> gpuIdxByServerThread = getGpuIdxByServerThread(cfg, i, expectedConcurrentEvals, logger);
 
     string homeDataDirOverride = loadHomeDataDirOverride(cfg);
 
@@ -311,7 +324,7 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
     // Turn what the caller knows (maxBatchSizeRequest) into a batch size the way this backend wants
     // it (NeuralNet::getBatchPolicy), rather than having every call site bake in a formula that is
     // only right for GPU backends.
-    const NeuralNet::BatchPolicy batchPolicy = NeuralNet::getBatchPolicy(cfg);
+    const NeuralNet::BatchPolicy batchPolicy = NeuralNet::getBatchPolicy(cfg, gpuIdxByServerThread);
 
     int nnMaxBatchSize;
     if(maxBatchSizeRequest.kind == MaxBatchSizeRequest::EXPLICIT_SIZE) {
@@ -378,7 +391,7 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
       debugSkipNeuralNet,
       homeDataDirOverride,
       useFP16Mode,
-      numNNServerThreadsPerModel,
+      (int)gpuIdxByServerThread.size(),
       gpuIdxByServerThread,
       nnRandSeed,
       (forcedSymmetry >= 0 ? false : nnRandomize),
@@ -401,10 +414,17 @@ vector<NNEvaluator*> Setup::initializeNNEvaluators(
 int Setup::computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDevices) {
   numDevices = std::max(1, numDevices);
   const int perDevice = (expectedConcurrentEvals + numDevices - 1) / numDevices;
-  // Floor of 2 rather than 1: batch size 1 makes OpenVINO's NPU inference produce nonfinite
-  // policy outputs (a provider bug, observed with OpenVINO 2026.2.1), and a 2-row batch costs
-  // low-thread-count configurations only a little on the other providers.
-  return std::max(2, (perDevice + 1) / 2);
+  // The ONNX backend uses a floor of 2 rather than 1: batch size 1 makes OpenVINO's NPU inference
+  // produce nonfinite policy outputs (a provider bug, observed with OpenVINO 2026.2.1), and a 2-row
+  // batch costs low-thread-count configurations only a little on the other providers. On Metal a
+  // floor of 2 would pad every single evaluation to 2 rows when one or two search threads run,
+  // which costs much more there.
+#ifdef USE_ONNX_BACKEND
+  const int minBatchSize = 2;
+#else
+  const int minBatchSize = 1;
+#endif
+  return std::max(minBatchSize, (perDevice + 1) / 2);
 }
 
 int Setup::computeDefaultEigenBackendThreads(int expectedConcurrentEvals, Logger& logger) {

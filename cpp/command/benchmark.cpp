@@ -11,6 +11,10 @@
 #include "../command/commandline.h"
 #include "../main.h"
 
+#ifdef USE_METAL_BACKEND
+#include "../neuralnet/metaldevices.h"
+#endif
+
 #include <chrono>
 #include <map>
 #include <set>
@@ -20,6 +24,11 @@
 using namespace std;
 
 static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest maxBatchSizeRequest, const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming);
+
+static void rebuildBenchmarkBatch(
+  NNEvaluator*& nnEval, int numThreads, int batchSize, Setup::MaxBatchSizeRequest request,
+  const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming
+);
 
 static void respawnEigenServerThreadsForNumThreads(NNEvaluator* nnEval, Logger& logger, const SearchParams& params, const CompactSgf& sgf, NeuralNet::BatchPolicy backendPolicy, int numThreads);
 
@@ -79,9 +88,9 @@ static ExtraGpuTuneResult doExtraGpuTuning(
 );
 static void printExtraGpuTuningAdvice(ConfigParser& cfg, const ExtraGpuTuneResult& extra);
 
-// -half-batch-size means half the search threads, rounding up. On fixed-shape backends this
-// shares computeFixedShapeMaxBatchSize's floor of 2, so the flag cannot request the batch size 1
-// that the floor exists to avoid.
+// -half-batch-size means half the search threads, rounding up. On fixed-shape backends this goes
+// through computeFixedShapeMaxBatchSize, so it gets the same floor, which on ONNX keeps the flag
+// from requesting batch size 1.
 static int computeHalfBatchSize(NeuralNet::BatchPolicy backendPolicy, int numThreads) {
   if(backendPolicy == NeuralNet::BatchPolicy::FixedShape)
     return Setup::computeFixedShapeMaxBatchSize(numThreads, 1);
@@ -110,6 +119,41 @@ static int computeDesiredBatchSize(
   return nnEval->getMaxBatchSize();
 }
 
+// Eigen's server threads are CPU workers. The warm start only needs two, and each timed
+// run then sets its own worker count in respawnEigenServerThreadsForNumThreads.
+static int benchmarkInitialConcurrency(int maxNumThreads) {
+#ifdef USE_EIGEN_BACKEND
+  return std::min(2, maxNumThreads);
+#else
+  return maxNumThreads;
+#endif
+}
+
+static NeuralNet::BatchPolicy benchmarkBatchPolicy(ConfigParser& cfg, Logger& logger, int maxNumThreads) {
+  const auto devices = Setup::getGpuIdxByServerThread(cfg, 0, benchmarkInitialConcurrency(maxNumThreads), logger);
+  return NeuralNet::getBatchPolicy(cfg, devices);
+}
+
+// On Metal, when metalPadBatch is automatic, whether the config sets nnMaxBatchSize also decides whether
+// GPU batches are padded, so following the nnMaxBatchSize advice could change that as well.
+static void printMetalPadBatchNote(ConfigParser& cfg, const NNEvaluator* nnEval, NeuralNet::BatchPolicy backendPolicy) {
+#ifdef USE_METAL_BACKEND
+  if(metalUsesOnlyCoreML(nnEval->getGpuIdxByServerThread()))
+    return;
+  if(cfg.contains("metalPadBatch") && cfg.getEnabled("metalPadBatch") != enabled_t::Auto)
+    return;
+  const bool padded = backendPolicy == NeuralNet::BatchPolicy::FixedShape;
+  cout << "NOTE: On Metal, adding or removing nnMaxBatchSize in your config also turns GPU batch padding on or off. "
+       << "This benchmark ran with padding " << (padded ? "on" : "off")
+       << ", so if you change nnMaxBatchSize, also set metalPadBatch = " << (padded ? "true" : "false")
+       << " to keep it that way." << endl;
+#else
+  (void)cfg;
+  (void)nnEval;
+  (void)backendPolicy;
+#endif
+}
+
 // Printed at the end of the benchmark: how to make normal runs use the batch sizing that was
 // actually measured.
 static void printBatchSizeAdvice(
@@ -133,7 +177,7 @@ static void printBatchSizeAdvice(
   }
 
   // -half-batch-size coincides with the fixed-shape default when there is one device (the floor
-  // of 2 is shared), so treat it as the default rather than as an override.
+  // is shared), so treat it as the default rather than as an override.
   const bool matchesBackendDefault =
     usesBackendDefaultSizing(scheme) ||
     (scheme == BatchSizeScheme::HALF_THREADS && backendPolicy == NeuralNet::BatchPolicy::FixedShape &&
@@ -150,6 +194,7 @@ static void printBatchSizeAdvice(
       cout << "(Your config currently sets nnMaxBatchSize = " << configBatchSizeStr << ".)" << endl;
     else
       cout << "(Your config does not currently set nnMaxBatchSize.)" << endl;
+    printMetalPadBatchNote(cfg, nnEval, backendPolicy);
   }
   else if(configHasBatchSize) {
     cout << "WARNING: Your config hardcodes nnMaxBatchSize = " << configBatchSizeStr
@@ -159,6 +204,7 @@ static void printBatchSizeAdvice(
            << Setup::computeFixedShapeMaxBatchSize(exampleNumThreads, nnEval->getNumGpus()) << " if you use " << exampleNumThreads << " threads)." << endl;
     else
       cout << "To make normal runs match what was measured, delete nnMaxBatchSize from your config (recommended), or set it to at least the numSearchThreads you choose." << endl;
+    printMetalPadBatchNote(cfg, nnEval, backendPolicy);
   }
 }
 
@@ -328,7 +374,9 @@ int MainCmds::benchmark(const vector<string>& args) {
 
   Setup::initializeSession(cfg);
 
-  const NeuralNet::BatchPolicy backendPolicy = NeuralNet::getBatchPolicy(cfg);
+  const int initialMaxThreads =
+    autoTuneThreads ? ternarySearchInitialMax : *std::max_element(numThreadsToTest.begin(), numThreadsToTest.end());
+  const NeuralNet::BatchPolicy backendPolicy = benchmarkBatchPolicy(cfg, logger, initialMaxThreads);
   const BatchSizeScheme batchSizeScheme =
     fixedBatchSize != -1 ? BatchSizeScheme::EXACT :
     useHalfBatchSize ? BatchSizeScheme::HALF_THREADS :
@@ -363,8 +411,8 @@ int MainCmds::benchmark(const vector<string>& args) {
   };
   // Put the evaluator in the state a fresh run at this thread count would have. How much must be
   // recreated depends on the backend:
-  //  - FixedShape: rebuild the whole evaluator. Its session is only ever fast at the first batch
-  //    shape it runs, so per-thread-count batch sizes cannot be applied to a live evaluator.
+  //  - FixedShape: initialize and warm the measured shape. Metal can keep its Core ML models
+  //    across these changes because their predictions always use one row.
   //  - Eigen: kill and respawn the server threads, since they are the CPU workers and their count
   //    normally derives from the concurrency at creation. This is a no-op on other backends.
   //  - Dynamic: nothing to recreate, and rebuilding can be very expensive, e.g. TensorRT. The row
@@ -373,27 +421,16 @@ int MainCmds::benchmark(const vector<string>& args) {
     testAssert(nnEval != NULL);
     const int desiredBatchSize = getDesiredBatchSize(numThreads);
     if(backendPolicy == NeuralNet::BatchPolicy::FixedShape && nnEval->getMaxBatchSize() != desiredBatchSize) {
-      cout << "(Rebuilding neural net evaluator for " << numThreads << " threads, batch size " << desiredBatchSize << ")" << endl;
       Setup::MaxBatchSizeRequest request =
         usesBackendDefaultSizing(batchSizeScheme) ? Setup::MaxBatchSizeRequest::fromConcurrency() :
         Setup::MaxBatchSizeRequest::explicitSize(desiredBatchSize);
-      delete nnEval;
-      nnEval = NULL;
-      nnEval = createNNEval(numThreads, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+      rebuildBenchmarkBatch(nnEval, numThreads, desiredBatchSize, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
     }
     respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);
     nnEval->setMaxRowsToSendPerBatch(desiredBatchSize);
   };
 
-  if(!autoTuneThreads) {
-    int maxThreads = 1;
-    for(int i = 0; i<numThreadsToTest.size(); i++) {
-      maxThreads = std::max(maxThreads,numThreadsToTest[i]);
-    }
-    reallocateNNEvalWithEnoughBatchSize(maxThreads);
-  }
-  else
-    reallocateNNEvalWithEnoughBatchSize(ternarySearchInitialMax);
+  reallocateNNEvalWithEnoughBatchSize(initialMaxThreads);
 
   logger.write("Loaded config " + cfg.getFileName());
   logger.write("Loaded model "+ modelFile);
@@ -511,15 +548,8 @@ static void warmStartNNEval(const CompactSgf& sgf, Logger& logger, const SearchP
 }
 
 static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest maxBatchSizeRequest, const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming) {
-  int expectedConcurrentEvals = maxNumThreads;
-
+  const int expectedConcurrentEvals = benchmarkInitialConcurrency(maxNumThreads);
   Rand seedRand;
-
-  //For warm-starting the eigen backend (BatchPolicy::CpuLocal), we really don't need all that many
-  //backend threads, which are determined via expectedConcurrentEvals. The real count for each tested
-  //thread count is set afterward by respawnEigenServerThreadsForNumThreads.
-  if(NeuralNet::getBatchPolicy(cfg) == NeuralNet::BatchPolicy::CpuLocal && expectedConcurrentEvals > 2)
-    expectedConcurrentEvals = 2;
 
   const bool defaultRequireExactNNLen = true;
   const bool disableFP16 = false;
@@ -543,6 +573,27 @@ static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest m
   cout << endl;
 
   return nnEval;
+}
+
+static void rebuildBenchmarkBatch(
+  NNEvaluator*& nnEval, int numThreads, int batchSize, Setup::MaxBatchSizeRequest request,
+  const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming
+) {
+#ifdef USE_METAL_BACKEND
+  // A fixed-shape evaluator with an ANE worker is mixed: only the GPU needs a new graph.
+  const auto& devices = nnEval->getGpuIdxByServerThread();
+  if(std::find(devices.begin(), devices.end(), METAL_MUX_ANE) != devices.end()) {
+    cout << "(Resizing Metal evaluator for " << numThreads << " threads, batch size " << batchSize << ")" << endl;
+    nnEval->resizeMetalBatchForBenchmark(batchSize);
+    Rand seedRand;
+    warmStartNNEval(sgf, logger, params, nnEval, seedRand);
+    return;
+  }
+#endif
+  cout << "(Rebuilding neural net evaluator for " << numThreads << " threads, batch size " << batchSize << ")" << endl;
+  delete nnEval;
+  nnEval = NULL;
+  nnEval = createNNEval(numThreads, request, sgf, modelFile, logger, cfg, params, warmupForTiming);
 }
 
 static void respawnEigenServerThreadsForNumThreads(NNEvaluator* nnEval, Logger& logger, const SearchParams& params, const CompactSgf& sgf, NeuralNet::BatchPolicy backendPolicy, int numThreads) {
@@ -1146,16 +1197,26 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
     NeuralNet::printDevices();
     cout << endl;
 
+#ifdef USE_METAL_BACKEND
+    string prompt =
+      "Specify Metal devices: 0 for the GPU, 100 for Core ML, or 0,100 for both. Leave blank for the default GPU:\n";
+#else
     string prompt =
       "Specify devices/GPUs to use (for example \"0,1,2\" to use devices 0, 1, and 2). Leave blank for a default SINGLE-GPU config:\n";
+#endif
     promptAndParseInput(prompt, [&](const string& line) {
         vector<string> pieces = Global::split(line,',');
         configDeviceIdxs.clear();
         for(size_t i = 0; i<pieces.size(); i++) {
           string piece = Global::trim(pieces[i]);
           int idx = Global::stringToInt(piece);
+#ifdef USE_METAL_BACKEND
+          if(!isSupportedMetalDevice(idx))
+            throw StringError("Invalid Metal device " + Global::intToString(idx) + ". Use 0 (GPU) or 100 (Core ML).");
+#else
           if(idx < 0 || idx > 10000)
             throw StringError("Invalid device idx: " + Global::intToString(idx));
+#endif
           configDeviceIdxs.push_back(idx);
         }
       });
@@ -1314,7 +1375,8 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
     // config deliberately omits nnMaxBatchSize: at runtime the engine rederives the same batch
     // size from the numSearchThreads this tuning writes into the config, so what was measured for
     // the chosen thread count is exactly what a run of the config gets.
-    const NeuralNet::BatchPolicy backendPolicy = NeuralNet::getBatchPolicy(cfg);
+    const int initialMaxThreads = maxVisitsFromUser > 0 ? ternarySearchInitialMax : std::max(16,ternarySearchInitialMax);
+    const NeuralNet::BatchPolicy backendPolicy = benchmarkBatchPolicy(cfg, logger, initialMaxThreads);
 
     int maxNumThreadsForCurrentNNEval = -1;
     NNEvaluator* nnEval = NULL;
@@ -1342,10 +1404,10 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
       testAssert(nnEval != NULL);
       const int desiredBatchSize = getDesiredBatchSize(numThreads);
       if(backendPolicy == NeuralNet::BatchPolicy::FixedShape && nnEval->getMaxBatchSize() != desiredBatchSize) {
-        cout << "(Rebuilding neural net evaluator for " << numThreads << " threads, batch size " << desiredBatchSize << ")" << endl;
-        delete nnEval;
-        nnEval = NULL;
-        nnEval = createNNEval(numThreads, Setup::MaxBatchSizeRequest::fromConcurrency(), *sgf, modelFile, logger, cfg, params, warmupForTiming);
+        rebuildBenchmarkBatch(
+          nnEval, numThreads, desiredBatchSize, Setup::MaxBatchSizeRequest::fromConcurrency(),
+          *sgf, modelFile, logger, cfg, params, warmupForTiming
+        );
         maxNumThreadsForCurrentNNEval = numThreads;
       }
       respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);
@@ -1355,15 +1417,13 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
     cout << endl;
 
     int64_t maxVisits;
+    reallocateNNEvalWithEnoughBatchSize(initialMaxThreads);
     if(maxVisitsFromUser > 0) {
       maxVisits = maxVisitsFromUser;
-      //Make sure we have an nneval that isn't null
-      reallocateNNEvalWithEnoughBatchSize(ternarySearchInitialMax);
     }
     else {
       cout << "Running quick initial benchmark at 16 threads!" << endl;
       vector<int> numThreads = {16};
-      reallocateNNEvalWithEnoughBatchSize(std::max(16,ternarySearchInitialMax));
       vector<PlayUtils::BenchmarkResults> results = doFixedTuneThreads(params,*sgf,3,nnEval,secondsPerGameMove,numThreads,false,prepareNNEvalForNumThreads);
       double visitsPerSecond = results[0].totalVisits / (results[0].totalSeconds + 0.00001);
       //Make tests use about 2 seconds each

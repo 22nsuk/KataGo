@@ -1,6 +1,9 @@
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/modelversion.h"
 #include "../core/test.h"
+#ifdef USE_METAL_BACKEND
+#include "../neuralnet/metaldevices.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -229,6 +232,9 @@ NNEvaluator::NNEvaluator(
 
 NNEvaluator::~NNEvaluator() {
   killServerThreads();
+#ifdef USE_METAL_BACKEND
+  coreMLHandlesForResize.clear();
+#endif
 
   if(computeContext != NULL)
     NeuralNet::freeComputeContext(computeContext);
@@ -474,6 +480,25 @@ static void serveEvals(
     throw;
   }
 }
+
+#ifdef USE_METAL_BACKEND
+void NNEvaluator::resizeMetalBatchForBenchmark(int newMaxBatchSize) {
+  testAssert(newMaxBatchSize > 0 && newMaxBatchSize <= 65536);
+  testAssert(!serverThreads.empty() && serverThreads.size() == gpuIdxByServerThread.size());
+
+  // Marking the queue read-only publishes these slots to the exiting workers. Each worker owns its own
+  // slot; join finishes the handoff before the new workers start in the same device order.
+  coreMLHandlesForResize.resize(serverThreads.size());
+  killServerThreads();
+  maxBatchSize = newMaxBatchSize;
+  setMaxRowsToSendPerBatch(newMaxBatchSize);
+  queryQueue.reserve((size_t)newMaxBatchSize * 4 * gpuIdxByServerThread.size());
+  clearCache();
+  spawnServerThreads();
+  // spawnServerThreads waits until every worker has taken its handle and finished warmup.
+  coreMLHandlesForResize.clear();
+}
+#endif
 
 void NNEvaluator::setNumThreads(const vector<int>& gpuIdxByServerThr) {
   if(serverThreads.size() != 0)
@@ -913,16 +938,22 @@ void NNEvaluator::serve(
   ComputeHandle* gpuHandle = NULL;
   if(loadedModel != NULL) {
     ComputeHandleStartupLatch::Turn startupTurn(*handleStartupLatch);
-    gpuHandle = NeuralNet::createComputeHandle(
-      computeContext,
-      loadedModel,
-      logger,
-      maxBatchSize,
-      requireExactNNLen,
-      inputsUseNHWC,
-      gpuIdxForThisThread,
-      serverThreadIdx
-    );
+#ifdef USE_METAL_BACKEND
+    if(!coreMLHandlesForResize.empty())
+      gpuHandle = coreMLHandlesForResize[serverThreadIdx].release();
+#endif
+    if(gpuHandle == NULL) {
+      gpuHandle = NeuralNet::createComputeHandle(
+        computeContext,
+        loadedModel,
+        logger,
+        maxBatchSize,
+        requireExactNNLen,
+        inputsUseNHWC,
+        gpuIdxForThisThread,
+        serverThreadIdx
+      );
+    }
 
     // Warm up lazily-compiled backend graphs before reporting this thread as started.
     if(firstBatchLatch == NULL)
@@ -1102,7 +1133,12 @@ void NNEvaluator::serve(
     continue;
   }
 
-  NeuralNet::freeComputeHandle(gpuHandle);
+#ifdef USE_METAL_BACKEND
+  if(gpuIdxForThisThread == METAL_MUX_ANE && !coreMLHandlesForResize.empty())
+    coreMLHandlesForResize[serverThreadIdx].reset(gpuHandle);
+  else
+#endif
+    NeuralNet::freeComputeHandle(gpuHandle);
   if(logger != NULL) {
     logger->write(
       "GPU " + Global::intToString(gpuIdxForThisThread) + " finishing, processed " +

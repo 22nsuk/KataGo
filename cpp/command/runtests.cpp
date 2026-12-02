@@ -15,6 +15,7 @@
 #include "../game/rules.h"
 #include "../game/boardhistory.h"
 #include "../neuralnet/nninputs.h"
+#include "../neuralnet/nninterface.h"
 #include "../program/gtpconfig.h"
 #include "../program/setup.h"
 #include "../tests/tests.h"
@@ -62,6 +63,52 @@ int MainCmds::runtests(const vector<string>& args) {
   ScoreValue::freeTables();
 
   Tests::runInlineConfigTests();
+
+#ifdef USE_METAL_BACKEND
+  {
+    using Policy = NeuralNet::BatchPolicy;
+    ConfigParser cfg;
+    Logger logger;
+    for(const vector<int>& devices : {vector<int>{100}, vector<int>{0, 100}}) {
+      istringstream generated(GTPConfig::makeConfig(Rules(), 32, 32, 1.0, 0.0, devices, 1, -1, 12, 10, 8));
+      ConfigParser reloaded(generated);
+      testAssert(Setup::getGpuIdxByServerThread(reloaded, 0, 8, logger) == devices);
+    }
+    auto policy = [&](size_t modelIdx = 0) {
+      return NeuralNet::getBatchPolicy(cfg, Setup::getGpuIdxByServerThread(cfg, modelIdx, 16, logger));
+    };
+    testAssert(policy() == Policy::FixedShape);
+    cfg.overrideKey("nnMaxBatchSize", "64");
+    testAssert(policy() == Policy::Dynamic);
+    cfg.overrideKey("metalPadBatch", "true");
+    testAssert(policy() == Policy::FixedShape);
+    cfg.overrideKey("metalPadBatch", "auto");
+    testAssert(policy() == Policy::Dynamic);
+    cfg.overrideKey("nnMaxBatchSize", "");
+    testAssert(policy() == Policy::FixedShape);
+    cfg.overrideKey("metalPadBatch", "false");
+    testAssert(policy() == Policy::Dynamic);
+    cfg.overrideKey("metalPadBatch", "auto");
+    cfg.overrideKey("metalDeviceToUse", "100");
+    cfg.overrideKey("metalDeviceToUseModel0Thread1", "0");
+    testAssert(policy() == Policy::Dynamic); // Thread 1 is not assigned yet.
+    cfg.overrideKey("numNNServerThreadsPerModel", "2");
+    testAssert(policy() == Policy::FixedShape); // Mixed 100/0.
+    testAssert(policy(1) == Policy::Dynamic); // Both threads inherit 100.
+    cfg.overrideKey("nnMaxBatchSize", "64");
+    testAssert(policy() == Policy::Dynamic);
+    cfg.overrideKey("nnMaxBatchSize", "");
+    cfg.overrideKey("metalPadBatch", "true");
+    testAssert(policy() == Policy::FixedShape);
+    testAssert(policy(1) == Policy::Dynamic);
+    cfg.overrideKey("metalPadBatch", "false");
+    testAssert(policy() == Policy::Dynamic);
+    testAssert(NeuralNet::getNumEffectiveDevices(cfg, {-1, 0}) == 1);
+    testAssert(NeuralNet::getNumEffectiveDevices(cfg, {-1, 0, 100}) == 2);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(2, 1) == 1);
+    testAssert(Setup::computeFixedShapeMaxBatchSize(9, 2) == 3);
+  }
+#endif
 
   // Pick an arbitrary file that the test uses
   if(FileUtils::exists("tests/data/configs/folded/test-parent.cfg"))

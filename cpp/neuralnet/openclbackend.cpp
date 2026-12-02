@@ -560,6 +560,7 @@ struct ComputeHandleInternal {
   ComputeContext* computeContext;
   cl_context clContext;
   cl_command_queue commandQueue;
+  bool ownsCommandQueue = true;
   cl_device_id deviceId;
   OpenCLTuneParams tuneParams;
 
@@ -628,7 +629,6 @@ struct ComputeHandleInternal {
 
     const InitializedDevice* device = computeContext->devicesContext->findGpuExn(gpuIdx);
     clContext = device->context;
-    commandQueue = device->commandQueue;
     deviceId = device->info.deviceId;
     CompiledPrograms* progs = computeContext->compiledProgramsByDeviceId[device->info.deviceId];
     testAssert(progs != NULL);
@@ -733,6 +733,20 @@ struct ComputeHandleInternal {
       hgemmWmmaNCHWKernel = clCreateKernel(progs->hgemmWmmaNCHWProgram, "hgemmWmmaNCHW", &err);
     }
     CHECK_ERR(err);
+
+#ifdef _WIN32
+    // Separate queues reduced throughput on NVIDIA's Windows driver with multiple NN threads.
+    ownsCommandQueue = !device->info.isNvidia;
+#endif
+    if(ownsCommandQueue) {
+      // Separate in-order queues allow independent handles to overlap their batches. Allocate
+      // after the kernels so a failed kernel setup cannot leak the queue.
+      const cl_command_queue_properties props = ComputeContext::liveProfilingKernels ? CL_QUEUE_PROFILING_ENABLE : 0;
+      commandQueue = clCreateCommandQueue(clContext, deviceId, props, &err);
+      CHECK_ERR(err);
+    }
+    else
+      commandQueue = device->commandQueue;
   }
 
   ~ComputeHandleInternal();
@@ -2432,6 +2446,10 @@ ComputeHandleInternal::~ComputeHandleInternal() {
     if(profileEvents[i] != NULL)
       clReleaseEvent(profileEvents[i]);
   }
+  if(ownsCommandQueue) {
+    clFinish(commandQueue);
+    clReleaseCommandQueue(commandQueue);
+  }
 }
 
 const TransformerAttentionKernelSet* ComputeHandleInternal::getOrCreateAttnKernels(int qHeadDim, int vHeadDim) {
@@ -3841,7 +3859,7 @@ std::string NeuralNet::getRuntimeBackendDetail(ConfigParser& cfg) {
   return std::string();
 }
 
-NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
+NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg, const std::vector<int>&) {
   (void)cfg;
   return NeuralNet::BatchPolicy::Dynamic;
 }

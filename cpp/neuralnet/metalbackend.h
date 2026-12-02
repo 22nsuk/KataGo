@@ -4,6 +4,7 @@
 #ifdef USE_METAL_BACKEND
 
 #include <string>
+#include "metaldevices.h"
 #include "desc.h"
 #include "../core/commontypes.h"
 #include "../neuralnet/modelversion.h"
@@ -14,12 +15,6 @@
 
 using namespace std;
 using namespace KataGoSwift;
-
-// Backend mode constants for multiplexer architecture.
-// When used as gpuIdx, these select a specific backend for that server thread.
-// Default gpuIdx=-1 maps to 0 (GPU-only) in createComputeHandle.
-static constexpr int METAL_MUX_GPU = 0;    // MPSGraph-only (GPU) - default
-static constexpr int METAL_MUX_ANE = 100;  // CoreML-only (CPU+ANE)
 
 namespace MetalProcess {
 
@@ -114,6 +109,11 @@ struct ComputeContext {
   MetalComputeContext metalContext;
 
   /**
+   * @brief metalPadBatch: whether GPU (MPSGraph) threads run every batch at the max batch size.
+   */
+  bool padBatch;
+
+  /**
    * @brief True only when every configured device is METAL_MUX_ANE, so no
    * MPSGraph (GPU) handle will ever read modelDesc weights. Gates the call to
    * ModelDesc::releaseWeights() so a mixed GPU+ANE config can never free live
@@ -126,8 +126,9 @@ struct ComputeContext {
    * @param nnX The width of the input tensor.
    * @param nnY The height of the input tensor.
    * @param useFP16Mode Whether to use half-precision floating-point (FP16) mode.
+   * @param padBatch Whether to pad short MPSGraph batches.
    */
-  ComputeContext(int nnX, int nnY, enabled_t useFP16Mode);
+  ComputeContext(int nnX, int nnY, enabled_t useFP16Mode, bool padBatch);
 
   ~ComputeContext();
   ComputeContext() = delete;
@@ -154,6 +155,11 @@ struct ComputeHandle {
    * @brief The index of the GPU to use for computation.
    */
   int gpuIndex;
+
+  /**
+   * @brief Whether this handle runs every MPSGraph batch at the max batch size (see metalPadBatch).
+   */
+  bool padBatch;
 
   /**
    * @brief The version of the loaded model.
@@ -217,7 +223,6 @@ struct ComputeHandle {
    * @param gpuIdx The index of the GPU to use.
    * @param serverThreadIdx The index of the server thread.
    * @param requireExactNNLen Whether exact NN length is required.
-   * @param maxBatchSize Maximum batch size for dynamic batch support.
    */
   ComputeHandle(
     ComputeContext* context,
@@ -225,8 +230,7 @@ struct ComputeHandle {
     bool inputsUseNHWC,
     int gpuIdx,
     int serverThreadIdx,
-    bool requireExactNNLen,
-    int maxBatchSize);
+    bool requireExactNNLen);
 
   ~ComputeHandle();
   ComputeHandle() = delete;
