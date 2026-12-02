@@ -62,7 +62,7 @@ class Probe:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding='utf-8', bufsize=1,
         )
-        self.lines: queue.Queue[str | None] = queue.Queue(maxsize=MAX_QUEUED_LINES)
+        self.lines: queue.Queue[tuple[str, float] | None] = queue.Queue(maxsize=MAX_QUEUED_LINES)
         self.stop_queuing = threading.Event()
         self.stderr: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
         self.stderr_lock = threading.Lock()
@@ -92,12 +92,12 @@ class Probe:
             if error is not None:
                 raise AssertionError(f'KataGo {name} capture failed: {error}') from error
 
-    def enqueue(self, line: str | None) -> None:
+    def enqueue(self, item: tuple[str, float] | None) -> None:
         # Backpressure never drops reports during verification. After quit/failure, keep
         # draining and logging stdout without waiting for a consumer that has stopped.
         while not self.stop_queuing.is_set():
             try:
-                self.lines.put(line, timeout=0.1)
+                self.lines.put(item, timeout=0.1)
                 return
             except queue.Full:
                 continue
@@ -116,8 +116,9 @@ class Probe:
         assert self.process.stdout is not None
         try:
             for line in self.pipe_lines(self.process.stdout):
+                received_at = time.monotonic()
                 self.log('< ' + line)
-                self.enqueue(line)
+                self.enqueue((line, received_at))
         except (OSError, UnicodeError, ValueError) as error:
             self.stdout_error = error
         finally:
@@ -134,19 +135,24 @@ class Probe:
             self.stderr_error = error
 
     def line(self, deadline: float, checks: ReportChecks | None = None) -> str:
+        line, _ = self.timed_line(deadline, checks)
+        return line
+
+    def timed_line(self, deadline: float, checks: ReportChecks | None = None) -> tuple[str, float]:
         while True:
             self.check_readers()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AssertionError('KataGo response timed out\n' + self.stderr_tail())
             try:
-                line = self.lines.get(timeout=min(0.1, remaining))
+                item = self.lines.get(timeout=min(0.1, remaining))
                 break
             except queue.Empty:
                 continue
         self.check_readers()
-        if line is None:
+        if item is None:
             raise AssertionError('KataGo exited\n' + self.stderr_tail())
+        line, received_at = item
         if line.startswith('info '):
             sections = re.split(r'\brootInfo\s+', line, maxsplit=1)
             root = re.search(r'\bvisits\s+(\d+)', sections[1]) if len(sections) == 2 else None
@@ -167,7 +173,7 @@ class Probe:
                              'moveDetails': details, 'root': self.fields(sections[1])}
                 if checks is not None:
                     checks.check(self.last)
-        return line
+        return line, received_at
 
     @staticmethod
     def fields(segment: str) -> dict:

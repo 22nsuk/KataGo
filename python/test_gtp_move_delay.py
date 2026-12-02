@@ -13,7 +13,8 @@ from test_gtp_friendly_pass import SearchLog
 
 
 DELAY_SECONDS = 3.0
-MIN_DELAY_SECONDS = DELAY_SECONDS - 0.0001  # Allow for rounding in the engine log.
+LOG_ROUNDING_SECONDS = 0.0001
+MIN_DELAY_SECONDS = DELAY_SECONDS - LOG_ROUNDING_SECONDS
 MAX_DELAY_SECONDS = DELAY_SECONDS + 1.0  # Allow a late wakeup on a busy runner.
 CANCEL_LIMIT = 1.0  # Generous scheduling allowance, well below the configured delay.
 CASES = tuple(f'cancel-{mode}-{trigger}' for mode in ('search', 'analyze')
@@ -33,18 +34,20 @@ def send(probe, command):
 def response(probe, serial, *, started=False):
     deadline = time.monotonic() + 15
     lines = []
+    first_payload_at = None
     while True:
-        line = probe.line(deadline)
+        line, received_at = probe.timed_line(deadline)
         if line.startswith('info '):
             continue
         if not started:
             assert line == f'={serial}' or line.startswith(f'={serial} '), (serial, line)
             started = True
-            if line[len(str(serial)) + 1:].strip():
-                lines.append(line[len(str(serial)) + 1:].strip())
+            line = line[len(str(serial)) + 1:].strip()
         elif not line:
-            return '\n'.join(lines)
-        else:
+            return '\n'.join(lines), first_payload_at, received_at
+        if line:
+            if not lines:
+                first_payload_at = received_at
             lines.append(line)
 
 
@@ -120,13 +123,14 @@ def run_attempt(engine, model, config, directory, name):
                     probe.process.stdin.close()
                 else:
                     next_serial = send(probe, 'quit' if trigger == 'quit' else 'name')
-            result['response'] = response(probe, serial, started=analyzing)
-            finished = time.monotonic()
+            result['response'], move_received_at, finished = response(probe, serial, started=analyzing)
             result['responseSeconds'] = finished - started
             if not cancel:
+                assert move_received_at is not None, result
+                result['moveReceivedSeconds'] = move_received_at - started
                 result['sleepToResponseSeconds'] = finished - result['sleep']['observedAt']
             if next_serial is not None:
-                next_response = response(probe, next_serial)
+                next_response, _, _ = response(probe, next_serial)
                 assert next_response == ('' if trigger == 'quit' else 'KataGo'), next_response
             elif trigger != 'eof':
                 assert probe.command('name').strip() == 'KataGo'
@@ -171,6 +175,11 @@ def run_attempt(engine, model, config, directory, name):
                 # probability 1.0. A queued command must not cancel normal genmove.
                 assert MIN_DELAY_SECONDS <= result['moveDelaySeconds'] <= MAX_DELAY_SECONDS, (
                     'Unexpected elapsed move delay', result)
+                # The engine's main timer starts after dispatch and includes the delay.
+                # The move line must arrive after both, even if read from the queue later.
+                earliest_move = max(MIN_DELAY_SECONDS, record['mainSeconds'] - LOG_ROUNDING_SECONDS)
+                assert result['moveReceivedSeconds'] >= earliest_move, (
+                    'GTP move was delivered before the delay elapsed', result)
                 # procfs may first see the sleep midway through. Only bound the
                 # remaining time to the GTP response from above.
                 assert result['sleepToResponseSeconds'] <= MAX_DELAY_SECONDS, ('Late GTP move response', result)
