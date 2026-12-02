@@ -47,6 +47,7 @@ def test_random_query_uses_board_height_for_ranks():
     engine = Mock()
     engine.query_raw.return_value = {"rootInfo": {"winrate": 0.5, "scoreLead": 0.0}}
     assert genrandomposes.is_fair_enough_pos(board, engine, Board.WHITE, 0)
+    engine.print_line.assert_called_once_with(0.5, 0.0)
 
     query, = engine.query_raw.call_args.args
     assert (query["boardXSize"], query["boardYSize"]) == (10, 5)

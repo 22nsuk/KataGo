@@ -7,7 +7,6 @@ import re
 import json
 import random
 import math
-import sys
 from pathlib import Path
 from typing import List
 
@@ -47,8 +46,7 @@ def is_fair_enough_pos(board: Board, katago: KataGo, initial_player: int, score_
     if random.random() < keep_prob:
         # print(board.to_string())
         # print(query["initialPlayer"])
-        print(winrate, score)
-        sys.stdout.flush()
+        katago.print_line(winrate, score)
         return True
     return False
 
@@ -139,8 +137,7 @@ def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to
                 if num_kept >= num_to_generate:
                     break
                 if num_kept % 100 == 0:
-                    print(f"Kept {num_kept} so far")
-                    sys.stdout.flush()
+                    katago.print_line(f"Kept {num_kept} so far")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

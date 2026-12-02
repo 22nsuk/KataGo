@@ -12,6 +12,7 @@ from pathlib import Path
 import random
 import runpy
 import signal
+import socket
 import subprocess
 import sys
 from _thread import interrupt_main
@@ -37,7 +38,9 @@ CASES = (
     "stderr-eof-alive", "buffered-response", "drain-and-close",
     "broken-stdin", "malformed-json", "cleanup-read-error",
     "cleanup-interrupt", "closed-log-pipe", "interrupt-reader-join",
-    "interrupt-full-pipe", "log-cp1250", "log-cp1251",
+    "interrupt-full-pipe",
+    pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stdout")),
+    "example-result", "live-result", "log-cp1250", "log-cp1251",
     "example-error", "generator-error",
 )
 
@@ -107,8 +110,7 @@ def assert_closed(client):
     assert not client.stderrthread.is_alive(), "Diagnostic reader is still alive"
     assert all(stream.closed for stream in
                (client.katago.stdin, client.katago.stdout, client.katago.stderr))
-    if client._relay is not None:
-        assert client._relay.returncode is not None and client._relay.stdin.closed
+    assert client._relay is None
 
 
 class StreamProxy:
@@ -119,7 +121,43 @@ class StreamProxy:
         return getattr(self.stream, name)
 
 
+@contextmanager
+def output_connection(name):
+    if name == "interrupt-full-socket":
+        receiver, sender = socket.socketpair()
+        with receiver, sender, receiver.makefile("rb") as reader, sender.makefile("w", buffering=1) as sink:
+            yield reader, sink
+    else:
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "w", buffering=1) as sink:
+            yield reader, sink
+
+
 def exercise(name, directory):
+    if name in ("example-result", "live-result"):
+        # logAllResponses emits the same large response to stderr before stdout.
+        with engine_program("""
+import json, sys
+sys.stdin.readline()
+response = json.dumps({"payload": "x" * 131072})
+print("Response: " + response, file=sys.stderr, flush=True)
+print(response, flush=True)
+sys.stdin.read()
+"""):
+            if name == "live-result":
+                client = new_client()
+                try:
+                    client.print_line(client.query_raw({}))
+                finally:
+                    bounded(client.close)
+                assert_closed(client)
+            else:
+                argv = [str(Path(analysis.__file__)), "-katago-path", "test-engine",
+                        "-config-path", "test-config", "-model-path", "test-model"]
+                with patch.object(sys, "argv", argv):
+                    runpy.run_path(analysis.__file__, run_name="__main__")
+        return
+
     if name.startswith("log-cp"):
         with engine_program("import sys; sys.stderr.buffer.write('model: mod\\u00e8le-\\u20ac.bin.gz\\n"
                             "fatal: failed to open model\\n'.encode('utf-8'))"):
@@ -128,14 +166,16 @@ def exercise(name, directory):
             assert_closed(client)
         return
 
-    if name == "interrupt-full-pipe":
-        read_fd, write_fd = os.pipe()
-        with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "w", buffering=1) as sink:
+    if name.startswith("interrupt-full-"):
+        with output_connection(name) as (reader, sink):
             with redirect_stdout(sink), engine_program("import sys; sys.stderr.write('x' * 2097152 + '\\n')"):
                 client = new_client()
                 try:
                     assert reader.read(1) == b"K"
                     assert client.katago.wait(timeout=5) == 0
+                    relay = client._relay
+                    if os.name == "posix":
+                        assert os.getpgid(relay.pid) == os.getpgrp(), "Relay escaped the job's process group"
                     # The receiver stays open and stops reading. Deliver the interrupt
                     # only when close reaches the wait for diagnostic delivery.
                     waiting = Event()
@@ -159,6 +199,7 @@ def exercise(name, directory):
                             client.close()
                     sender.join()
                     assert_closed(client)
+                    assert relay.returncode is not None and relay.stdin.closed
                 finally:
                     reader.close()
         return
@@ -370,6 +411,13 @@ def test_analysis_client_lifecycle(case, tmp_path):
         capture_output=True, encoding=encoding, timeout=25,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    if case in ("example-result", "live-result"):
+        response = {"payload": "x" * 131072}
+        lines = completed.stdout.splitlines()
+        assert "KataGo:  Response: " + json.dumps(response) in lines
+        assert str(response) in lines
+        if case == "example-result":
+            assert lines[-2:] == ["Query result: ", str(response)]
     if case.startswith("log-cp"):
         assert completed.stdout.splitlines() == [
             r"KataGo:  model: mod\xe8le-€.bin.gz", "KataGo:  fatal: failed to open model",
