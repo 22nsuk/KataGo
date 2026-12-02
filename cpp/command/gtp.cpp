@@ -1263,7 +1263,15 @@ struct GTPEngine {
         double waitTime = gtpRand.nextGamma(2.0) * meanWait / 2.0;
         waitTime = std::min(waitTime,delayMoveMax);
         waitTime = std::max(waitTime,0.0001);
-        std::this_thread::sleep_for(std::chrono::duration<double>(waitTime));
+        const auto delayEnd = std::chrono::steady_clock::now() + std::chrono::duration<double>(waitTime);
+        // The cancellable callback holds AsyncBot's control mutex. Check the
+        // request id without calling a locking bot method while waiting.
+        while(searchId == genmoveExpectedId.load()) {
+          const auto now = std::chrono::steady_clock::now();
+          if(now >= delayEnd)
+            break;
+          std::this_thread::sleep_until(std::min(delayEnd,now + std::chrono::duration<double>(0.01)));
+        }
       }
     }
 
@@ -2314,6 +2322,8 @@ int MainCmds::gtp(const vector<string>& args) {
     perspective,analysisPVLen,
     std::move(patternBonusTable)
   );
+  if(forDeterministicTesting)
+    engine->gtpRand.init("forDeterministicTesting");
   engine->setOrResetBoardSize(cfg,logger,seedRand,defaultBoardXSize,defaultBoardYSize,logger.isLoggingToStderr());
 
   auto maybeSaveAvoidPatterns = [&](bool forceSave) {

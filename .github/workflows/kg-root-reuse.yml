@@ -66,6 +66,8 @@ jobs:
         run: python3 python/test_gtp_resignation.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/resignation-proof"
       - name: Check friendly-pass time budgets, cancellation, and accounting
         run: python3 python/test_gtp_friendly_pass.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/friendly-pass-proof"
+      - name: Check move-delay cancellation and normal pacing
+        run: python3 python/test_gtp_move_delay.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/move-delay-proof"
       - name: Check both colors, threads, ownership, and root visit caps
         run: |
           for player in B W; do
@@ -89,6 +91,7 @@ jobs:
             ${{ runner.temp }}/parameter-commands-proof/
             ${{ runner.temp }}/resignation-proof/
             ${{ runner.temp }}/friendly-pass-proof/
+            ${{ runner.temp }}/move-delay-proof/
             ${{ runner.temp }}/nn-startup-proof/
             ${{ runner.temp }}/kg-runtests.log
             ${{ runner.temp }}/kg-runoutputtests.log
