@@ -3,12 +3,15 @@ This is a simple python program that demonstrates how to run KataGo's
 analysis engine as a subprocess and send it a query. It queries the
 result of playing the 4-4 point on an empty board and prints out
 the json response.
+
+Use contextlib.closing so the engine is also cleaned up if a query or its
+caller raises. Closing waits for queued analyses and the engine to finish.
 """
 
 import argparse
+from contextlib import closing
 import json
 import subprocess
-import time
 from threading import Thread
 import sgfmill
 import sgfmill.boards
@@ -38,19 +41,34 @@ class KataGo:
         )
         self.katago = katago
         def printforever():
-            while katago.poll() is None:
-                data = katago.stderr.readline()
-                time.sleep(0)
-                if data:
-                    print("KataGo: ", data.decode(), end="")
-            data = katago.stderr.read()
-            if data:
-                print("KataGo: ", data.decode(), end="")
+            for data in katago.stderr:
+                print("KataGo: ", data.decode(errors="replace"), end="")
         self.stderrthread = Thread(target=printforever)
         self.stderrthread.start()
 
     def close(self):
-        self.katago.stdin.close()
+        """Finish pending analyses and release the process, reader, and pipes."""
+        try:
+            try:
+                self.katago.stdin.close()
+            except BrokenPipeError:
+                pass  # The engine may already have exited after a failed query.
+            # EOF lets the engine finish queued analyses. Drain their remaining
+            # output so a full pipe cannot prevent it from exiting.
+            if not self.katago.stdout.closed:
+                while self.katago.stdout.read(65536):
+                    pass
+            self.katago.wait()
+        except BaseException:
+            # A failed or interrupted drain must not leave the engine blocked
+            # on its output while we join the stderr reader.
+            self.katago.kill()
+            self.katago.wait()
+            raise
+        finally:
+            self.stderrthread.join()
+            self.katago.stdout.close()
+            self.katago.stderr.close()
 
 
     def query(self, initial_board: sgfmill.boards.Board, moves: List[Tuple[Color,Move]], komi: float, max_visits=None):
@@ -83,10 +101,9 @@ class KataGo:
 
         line = ""
         while line == "":
-            if self.katago.poll():
-                time.sleep(1)
-                raise Exception("Unexpected katago exit")
             line = self.katago.stdout.readline()
+            if not line:
+                raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
             line = line.decode().strip()
             # print("Got: " + line)
         response = json.loads(line)
@@ -117,20 +134,17 @@ if __name__ == "__main__":
     args = vars(parser.parse_args())
     print(args)
 
-    katago = KataGo(args["katago_path"], args["config_path"], args["model_path"])
+    with closing(KataGo(args["katago_path"], args["config_path"], args["model_path"])) as katago:
+        board = sgfmill.boards.Board(19)
+        komi = 6.5
+        moves = [("b",(3,3))]
 
-    board = sgfmill.boards.Board(19)
-    komi = 6.5
-    moves = [("b",(3,3))]
+        displayboard = board.copy()
+        for color, move in moves:
+            if move != "pass":
+                row,col = move
+                displayboard.play(row,col,color)
+        print(sgfmill.ascii_boards.render_board(displayboard))
 
-    displayboard = board.copy()
-    for color, move in moves:
-        if move != "pass":
-            row,col = move
-            displayboard.play(row,col,color)
-    print(sgfmill.ascii_boards.render_board(displayboard))
-
-    print("Query result: ")
-    print(katago.query(board, moves, komi))
-
-    katago.close()
+        print("Query result: ")
+        print(katago.query(board, moves, komi))
