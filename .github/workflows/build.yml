@@ -330,6 +330,19 @@ jobs:
         run: |
           ./katago runtests
 
+      - name: Check Metal genconfig retries unsupported device selections
+        working-directory: cpp
+        shell: bash
+        run: |
+          cfg="$RUNNER_TEMP/metal-genconfig.cfg"
+          echo 'numSearchThreads = 4' > "$cfg"
+          # Overwrite, use default search settings, correct the device list, then skip tuning.
+          printf '%s\n' y chinese '' '' '' '0,1,2' '100,0' '' y |
+            ./katago genconfig -output "$cfg" -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+          grep -Fx 'numNNServerThreadsPerModel = 2' "$cfg"
+          grep -Fx 'metalDeviceToUseThread0 = 100' "$cfg"
+          grep -Fx 'metalDeviceToUseThread1 = 0' "$cfg"
+
       - name: Check Metal deployment target and Core ML staging
         working-directory: cpp
         run: |

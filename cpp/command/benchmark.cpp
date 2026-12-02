@@ -1197,16 +1197,26 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
     NeuralNet::printDevices();
     cout << endl;
 
+#ifdef USE_METAL_BACKEND
+    string prompt =
+      "Specify Metal devices: 0 for the GPU, 100 for Core ML, or 0,100 for both. Leave blank for the default GPU:\n";
+#else
     string prompt =
       "Specify devices/GPUs to use (for example \"0,1,2\" to use devices 0, 1, and 2). Leave blank for a default SINGLE-GPU config:\n";
+#endif
     promptAndParseInput(prompt, [&](const string& line) {
         vector<string> pieces = Global::split(line,',');
         configDeviceIdxs.clear();
         for(size_t i = 0; i<pieces.size(); i++) {
           string piece = Global::trim(pieces[i]);
           int idx = Global::stringToInt(piece);
+#ifdef USE_METAL_BACKEND
+          if(!isSupportedMetalDevice(idx))
+            throw StringError("Invalid Metal device " + Global::intToString(idx) + ". Use 0 (GPU) or 100 (Core ML).");
+#else
           if(idx < 0 || idx > 10000)
             throw StringError("Invalid device idx: " + Global::intToString(idx));
+#endif
           configDeviceIdxs.push_back(idx);
         }
       });

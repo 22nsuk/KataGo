@@ -708,8 +708,8 @@ ComputeHandle* NeuralNet::createComputeHandle(
   (void)logger;
   (void)maxBatchSize; // Batch capacity belongs to InputBuffers.
 
-  int gpuIdx = (gpuIdxForThisThread == -1) ? 0 : gpuIdxForThisThread;
-  if(gpuIdx != METAL_MUX_GPU && gpuIdx != METAL_MUX_ANE) {
+  int gpuIdx = (gpuIdxForThisThread == -1) ? METAL_MUX_GPU : gpuIdxForThisThread;
+  if(!isSupportedMetalDevice(gpuIdx)) {
     throw StringError(
       "Metal backend: Invalid metalDeviceToUseThread value " + std::to_string(gpuIdx) +
       " for server thread " + std::to_string(serverThreadIdx) +

@@ -10,6 +10,10 @@
 static constexpr int METAL_MUX_GPU = 0;    // MPSGraph-only (GPU) - default
 static constexpr int METAL_MUX_ANE = 100;  // CoreML-only (CPU+ANE)
 
+inline bool isSupportedMetalDevice(int idx) {
+  return idx == METAL_MUX_GPU || idx == METAL_MUX_ANE;
+}
+
 inline bool metalUsesOnlyCoreML(const std::vector<int>& gpuIdxs) {
   return !gpuIdxs.empty() && std::all_of(gpuIdxs.begin(), gpuIdxs.end(), [](int idx) { return idx == METAL_MUX_ANE; });
 }
