@@ -526,16 +526,12 @@ ComputeContext* NeuralNet::createComputeContext(
   // later used a GPU (MPSGraph) index not represented here, it would read freed
   // weights. KataGo derives both from the same gpuIdxByServerThread list, so the
   // invariant holds today; preserve it if that wiring ever changes.
-  bool aneOnly = !gpuIdxs.empty();
-  for(int idx : gpuIdxs) {
-    if(idx != METAL_MUX_ANE) { aneOnly = false; break; }
-  }
   (void)logger;
   (void)homeDataDirOverride;
   (void)loadedModel;
 
   ComputeContext* context = new ComputeContext(nnXLen, nnYLen, useFP16Mode, metalPadsBatch(cfg));
-  context->aneOnly = aneOnly;
+  context->aneOnly = metalUsesOnlyCoreML(gpuIdxs);
   return context;
 }
 
@@ -787,7 +783,7 @@ std::string NeuralNet::getRuntimeBackendDetail(ConfigParser& cfg) {
   return std::string();
 }
 
-NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
+NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread) {
   // MPSGraph compiles a new executable the first time it runs at each batch size, which takes
   // seconds and stalls every search thread waiting on the GPU. So by default (metalPadBatch) the
   // GPU path holds the batch size fixed and pads short batches, and the batch is sized the
@@ -795,7 +791,10 @@ NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
   // nnMaxBatchSize set in the config is normally sized for dynamic batching (analysis_example.cfg
   // asks for at least the total number of search threads), and padding every batch up to it would
   // multiply the GPU work, so by default such a config keeps dynamic batches.
-  return metalPadsBatch(cfg) ? NeuralNet::BatchPolicy::FixedShape : NeuralNet::BatchPolicy::Dynamic;
+  // Core ML evaluates one row at a time, even when GPU padding is enabled.
+  if(metalPadsBatch(cfg) && !metalUsesOnlyCoreML(gpuIdxByServerThread))
+    return BatchPolicy::FixedShape;
+  return BatchPolicy::Dynamic;
 }
 
 int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread) {

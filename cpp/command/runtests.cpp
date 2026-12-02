@@ -68,17 +68,36 @@ int MainCmds::runtests(const vector<string>& args) {
   {
     using Policy = NeuralNet::BatchPolicy;
     ConfigParser cfg;
-    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::FixedShape);
+    Logger logger;
+    auto policy = [&](size_t modelIdx = 0) {
+      return NeuralNet::getBatchPolicy(cfg, Setup::getGpuIdxByServerThread(cfg, modelIdx, 16, logger));
+    };
+    testAssert(policy() == Policy::FixedShape);
     cfg.overrideKey("nnMaxBatchSize", "64");
-    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::Dynamic);
+    testAssert(policy() == Policy::Dynamic);
     cfg.overrideKey("metalPadBatch", "true");
-    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::FixedShape);
+    testAssert(policy() == Policy::FixedShape);
     cfg.overrideKey("metalPadBatch", "auto");
-    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::Dynamic);
+    testAssert(policy() == Policy::Dynamic);
     cfg.overrideKey("nnMaxBatchSize", "");
-    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::FixedShape);
+    testAssert(policy() == Policy::FixedShape);
     cfg.overrideKey("metalPadBatch", "false");
-    testAssert(NeuralNet::getBatchPolicy(cfg) == Policy::Dynamic);
+    testAssert(policy() == Policy::Dynamic);
+    cfg.overrideKey("metalPadBatch", "auto");
+    cfg.overrideKey("metalDeviceToUse", "100");
+    cfg.overrideKey("metalDeviceToUseModel0Thread1", "0");
+    testAssert(policy() == Policy::Dynamic); // Thread 1 is not assigned yet.
+    cfg.overrideKey("numNNServerThreadsPerModel", "2");
+    testAssert(policy() == Policy::FixedShape); // Mixed 100/0.
+    testAssert(policy(1) == Policy::Dynamic); // Both threads inherit 100.
+    cfg.overrideKey("nnMaxBatchSize", "64");
+    testAssert(policy() == Policy::Dynamic);
+    cfg.overrideKey("nnMaxBatchSize", "");
+    cfg.overrideKey("metalPadBatch", "true");
+    testAssert(policy() == Policy::FixedShape);
+    testAssert(policy(1) == Policy::Dynamic);
+    cfg.overrideKey("metalPadBatch", "false");
+    testAssert(policy() == Policy::Dynamic);
     testAssert(NeuralNet::getNumEffectiveDevices(cfg, {-1, 0}) == 1);
     testAssert(NeuralNet::getNumEffectiveDevices(cfg, {-1, 0, 100}) == 2);
     testAssert(Setup::computeFixedShapeMaxBatchSize(2, 1) == 1);

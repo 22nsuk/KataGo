@@ -3859,7 +3859,7 @@ std::string NeuralNet::getRuntimeBackendDetail(ConfigParser& cfg) {
   return std::string();
 }
 
-NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
+NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg, const std::vector<int>&) {
   (void)cfg;
   return NeuralNet::BatchPolicy::Dynamic;
 }

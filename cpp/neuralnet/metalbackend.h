@@ -4,6 +4,7 @@
 #ifdef USE_METAL_BACKEND
 
 #include <string>
+#include "metaldevices.h"
 #include "desc.h"
 #include "../core/commontypes.h"
 #include "../neuralnet/modelversion.h"
@@ -14,12 +15,6 @@
 
 using namespace std;
 using namespace KataGoSwift;
-
-// Backend mode constants for multiplexer architecture.
-// When used as gpuIdx, these select a specific backend for that server thread.
-// Default gpuIdx=-1 maps to 0 (GPU-only) in createComputeHandle.
-static constexpr int METAL_MUX_GPU = 0;    // MPSGraph-only (GPU) - default
-static constexpr int METAL_MUX_ANE = 100;  // CoreML-only (CPU+ANE)
 
 namespace MetalProcess {
 
