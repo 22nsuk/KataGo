@@ -10,18 +10,18 @@ original encoding. Board displays and query results go to stdout.
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import ExitStack
-import errno
 import json
 import os
 import subprocess
-import sys
-from threading import current_thread, main_thread
+import time
 import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
 from typing import Tuple, List, Optional, Union, Literal, Any, Dict
+
+if os.name == "nt":
+    import _winapi
+    import msvcrt
 
 Color = Union[Literal["b"],Literal["w"]]
 Move = Union[None,Literal["pass"],Tuple[int,int]]
@@ -44,6 +44,11 @@ class KataGo:
             stdout=subprocess.PIPE,
         )
 
+        if os.name == "nt":
+            # A buffered flush on close can block the main thread during atexit.
+            # Submit each query before waiting for its response.
+            self.katago.stdin = self.katago.stdin.detach()
+
     def __enter__(self):
         return self
 
@@ -52,50 +57,52 @@ class KataGo:
             self.katago.kill()
         self.close()
 
-    def _finish(self):
-        try:
-            self.katago.stdin.close()
-        except BrokenPipeError:
-            pass  # The engine may already have exited after a failed query.
-        except OSError as error:
-            # Windows also reports EINVAL when flushing a closed child pipe.
-            if sys.platform != "win32" or error.errno != errno.EINVAL:
-                raise
-        # stdin EOF lets the engine finish queued analyses. Drain stdout
-        # without retaining the remaining responses in memory.
-        if not self.katago.stdout.closed:
-            while self.katago.stdout.read(65536):
+    def _drain_stdout(self):
+        stdout = self.katago.stdout
+        if stdout.closed:
+            return
+        if os.name == "nt":
+            # Windows synchronous pipe reads can defer Python interrupts until
+            # EOF. Peek at the OS pipe so each read can finish immediately,
+            # even when Python can no longer start threads during atexit.
+            handle = msvcrt.get_osfhandle(stdout.fileno())
+            while True:
+                try:
+                    available, _ = _winapi.PeekNamedPipe(handle, 0)
+                except BrokenPipeError:
+                    return  # Any bytes prefetched by stdout are already drained.
+                if available:
+                    stdout.read(min(available, 65536))
+                else:
+                    time.sleep(0.01)
+        else:
+            while stdout.read(65536):
                 pass
-        self.katago.wait()
 
     def close(self):
         """Finish pending analyses and release the process and its pipes."""
-        if self.katago.stdin.closed and self.katago.stdout.closed and self.katago.returncode is not None:
-            return
-        with ExitStack() as cleanup:
-            cleanup.callback(self.katago.stdout.close)
+        try:
             try:
-                # Only the Windows main thread needs a timed wait to deliver
-                # Ctrl+C while pipe I/O is blocked.
-                if os.name == "nt" and current_thread() is main_thread():
-                    pool = cleanup.enter_context(ThreadPoolExecutor(max_workers=1))
-                    try:
-                        finished = pool.submit(self._finish)
-                    except RuntimeError:
-                        # Shutdown can prevent starting a worker (e.g. atexit).
-                        # The caller can still send EOF and drain the engine.
-                        pass
-                    else:
-                        while not wait([finished], timeout=0.1).done:
-                            pass
-                        finished.result()
-                        return
-                self._finish()
-            except BaseException:
-                # Unblock any pending read before the executor joins its worker.
-                self.katago.kill()
-                self.katago.wait()
-                raise
+                self.katago.stdin.close()
+            except BrokenPipeError:
+                pass  # The engine may already have exited after a failed query.
+            # stdin EOF lets the engine finish queued analyses. Drain stdout
+            # without retaining the remaining responses in memory.
+            self._drain_stdout()
+            # stdout can reach EOF while the engine is still running.
+            # Windows also needs a bounded wait for the process itself.
+            timeout = 0.1 if os.name == "nt" else None
+            while self.katago.returncode is None:
+                try:
+                    self.katago.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    pass
+        except BaseException:
+            self.katago.kill()
+            self.katago.wait()
+            raise
+        finally:
+            self.katago.stdout.close()
 
     def query(self, initial_board: sgfmill.boards.Board, moves: List[Tuple[Color,Move]], komi: float, max_visits=None):
         query = {}
@@ -120,7 +127,12 @@ class KataGo:
         return self.query_raw(query)
 
     def query_raw(self, query: Dict[str,Any]):
-        self.katago.stdin.write((json.dumps(query) + "\n").encode())
+        request = memoryview((json.dumps(query) + "\n").encode())
+        while request:
+            written = self.katago.stdin.write(request)
+            if not written:
+                raise BrokenPipeError("KataGo stdin accepted no query bytes")
+            request = request[written:]
         self.katago.stdin.flush()
 
         # print(json.dumps(query))

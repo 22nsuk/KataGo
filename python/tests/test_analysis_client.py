@@ -4,7 +4,9 @@ Each case runs in its own bounded controller. The controller also bounds product
 calls and owns child cleanup, so a pre-fix EOF loop cannot leak a test process.
 """
 
-from contextlib import contextmanager, redirect_stdout
+import atexit
+import errno
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import io
 import json
 import os
@@ -40,7 +42,7 @@ CASES = (
     "stderr-eof-alive", "buffered-response", "drain-and-close", "worker-shutdown",
     "broken-stdin", "malformed-json", "cleanup-read-error",
     "cleanup-interrupt", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
-    "interrupt-full-pipe", "interrupt-during-use",
+    "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
     "example-result", "live-result",
     "example-error", "generator-error",
@@ -183,11 +185,19 @@ sys.stdin.read()
             assert client.katago.returncode != 0
         return
 
-    if name.startswith("interrupt-full-"):
-        # Once stdin closes, the engine blocks writing to the open, stalled sink.
-        program = "import sys; sys.stdin.read(); sys.stderr.buffer.write(b'x' * 2097152)"
-        with output_connection(name) as (reader, sink), engine_program(program, stderr=sink):
+    if name.startswith(("interrupt-full-", "atexit-interrupt")):
+        # The engine fills stderr only after close() sends stdin EOF. Keep the
+        # receiver open without draining it until the client has reaped the child.
+        program = "import os, sys; sys.stdin.read(); "
+        if name == "atexit-interrupt-after-stdout-eof":
+            program += "os.close(1); "
+        program += "sys.stderr.buffer.write(b'x' * 2097152)"
+        with ExitStack() as fixtures:
+            reader, sink = fixtures.enter_context(output_connection(name))
+            fixtures.enter_context(engine_program(program, stderr=sink))
             client = new_client()
+            closed = Event()
+            rescued = Event()
 
             def interrupt_close():
                 assert reader.read(1) == b"x"
@@ -195,17 +205,30 @@ sys.stdin.read()
                     os.kill(os.getpid(), signal.SIGINT)
                 else:
                     interrupt_main()
+                if not closed.wait(5):
+                    rescued.set()
+                    client.katago.kill()
 
-            sender = Thread(target=interrupt_close)
+            sender = Thread(target=interrupt_close, daemon=True)
             sender.start()
-            try:
-                with pytest.raises(KeyboardInterrupt):
-                    client.close()
-                assert_closed(client)
-                assert client.katago.returncode != 0
-            finally:
-                reader.close()
-                sender.join(timeout=5)
+
+            def verify_close():
+                try:
+                    with pytest.raises(KeyboardInterrupt):
+                        client.close()
+                    assert_closed(client)
+                    assert client.katago.returncode != 0
+                    assert not rescued.is_set(), "Only the watchdog ended the wait"
+                    print("interrupted and closed", flush=True)
+                finally:
+                    closed.set()
+                    sender.join(timeout=5)
+
+            if name.startswith("atexit-"):
+                atexit.register(fixtures.pop_all().close)
+                atexit.register(verify_close)
+            else:
+                verify_close()
         return
 
     if name == "round-trip":
@@ -218,6 +241,11 @@ sys.stderr.buffer.write(b'diagnostic \\xff\\n')
 sys.stderr.write('final diagnostic without newline')
 """):
             client = new_client()
+            class ShortWrite(StreamProxy):
+                def write(self, data):
+                    return self.stream.write(data[:17])
+
+            client.katago.stdin = ShortWrite(client.katago.stdin)
             board = sgfmill.boards.Board(9)
             board.play(0, 0, "b")
             result = bounded(lambda: client.query(board, [("w", None)], 6.5, max_visits=2))
@@ -343,9 +371,14 @@ pathlib.Path({str(marker)!r}).write_text('done')
             client.katago.stdin.write(b"first\n")
             client.katago.stdin.flush()
             client.katago.wait(timeout=5)
-            # Buffer data locally after the reader exits, so close performs the
-            # real failing flush rather than a mocked BrokenPipeError.
-            client.katago.stdin.write(b"unread")
+            # On a buffered pipe the broken write surfaces during close().
+            if os.name == "nt":
+                # The Windows client uses raw stdin, which reports failure at write.
+                with pytest.raises(OSError) as raised:
+                    client.katago.stdin.write(b"unread")
+                assert raised.value.errno in (errno.EPIPE, errno.EINVAL)
+            else:
+                client.katago.stdin.write(b"unread")
             bounded(client.close)
             assert_closed(client)
         return
@@ -408,6 +441,9 @@ def test_analysis_client_lifecycle(case, tmp_path):
     _, marker, diagnostics = completed.stderr.partition(FIXTURE_START)
     assert marker
     stdout = completed.stdout.decode(encoding)
+    if case.startswith(("interrupt-full-", "atexit-interrupt")):
+        # Python reports atexit callback failures without changing its exit code.
+        assert stdout.splitlines() == ["interrupted and closed"], diagnostics.decode(errors="replace")
     if case == "worker-shutdown":
         assert stdout.splitlines() == ["closed"], diagnostics.decode(errors="replace")
         assert (tmp_path / "queued-result").read_text() == "done"
