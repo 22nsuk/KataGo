@@ -16,7 +16,7 @@ import socket
 import subprocess
 import sys
 from _thread import interrupt_main
-from threading import Thread, enumerate as threads
+from threading import Event, Thread, enumerate as threads, main_thread
 from unittest.mock import patch
 
 import pytest
@@ -37,7 +37,7 @@ FIXTURE_START = b"--- start engine fixture ---\n"
 
 CASES = (
     "round-trip", "eof-zero", "eof-nonzero", "stdout-eof-alive",
-    "stderr-eof-alive", "buffered-response", "drain-and-close",
+    "stderr-eof-alive", "buffered-response", "drain-and-close", "worker-shutdown",
     "broken-stdin", "malformed-json", "cleanup-read-error",
     "cleanup-interrupt", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
     "interrupt-full-pipe", "interrupt-during-use",
@@ -274,6 +274,34 @@ for line in sys.stdin:
             assert_closed(client)
         return
 
+    if name == "worker-shutdown":
+        ready = Event()
+        marker = directory / "queued-result"
+        program = f"""
+import pathlib, sys
+sys.stdin.readline()
+print('{{"id": "ok"}}', flush=True)
+sys.stdin.read()
+sys.stdout.buffer.write(b'x' * (2 * 1024 * 1024))
+sys.stdout.buffer.flush()
+pathlib.Path({str(marker)!r}).write_text("done")
+"""
+
+        def finish_after_main():
+            with engine_program(program):
+                with new_client() as client:
+                    ready.set()
+                    main_thread().join(timeout=5)
+                    assert not main_thread().is_alive()
+                    assert client.query_raw({}) == {"id": "ok"}
+                assert_closed(client)
+                assert client.katago.returncode == 0
+                print("closed", flush=True)
+
+        Thread(target=finish_after_main).start()
+        assert ready.wait(5)
+        return  # Interpreter shutdown waits for the non-daemon worker.
+
     if name == "drain-and-close":
         marker = directory / "finished"
         with engine_program(f"""
@@ -380,6 +408,9 @@ def test_analysis_client_lifecycle(case, tmp_path):
     _, marker, diagnostics = completed.stderr.partition(FIXTURE_START)
     assert marker
     stdout = completed.stdout.decode(encoding)
+    if case == "worker-shutdown":
+        assert stdout.splitlines() == ["closed"], diagnostics.decode(errors="replace")
+        assert (tmp_path / "queued-result").read_text() == "done"
     if case == "interrupt-during-use":
         assert stdout.splitlines() == ["score"]
     if case.startswith("output-"):

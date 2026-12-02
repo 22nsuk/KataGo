@@ -11,11 +11,13 @@ original encoding. Board displays and query results go to stdout.
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack
 import errno
 import json
 import os
 import subprocess
 import sys
+from threading import current_thread, main_thread
 import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
@@ -70,22 +72,30 @@ class KataGo:
         """Finish pending analyses and release the process and its pipes."""
         if self.katago.stdin.closed and self.katago.stdout.closed and self.katago.returncode is not None:
             return
-        try:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                try:
-                    finished = pool.submit(self._finish)
-                    # A blocking pipe read or indefinite lock wait on Windows
-                    # can defer Ctrl+C while the engine is stalled on stderr.
-                    if os.name == "nt":
+        with ExitStack() as cleanup:
+            cleanup.callback(self.katago.stdout.close)
+            try:
+                # Only the Windows main thread needs a timed wait to deliver
+                # Ctrl+C while pipe I/O is blocked.
+                if os.name == "nt" and current_thread() is main_thread():
+                    pool = cleanup.enter_context(ThreadPoolExecutor(max_workers=1))
+                    try:
+                        finished = pool.submit(self._finish)
+                    except RuntimeError:
+                        # Shutdown can prevent starting a worker (e.g. atexit).
+                        # The caller can still send EOF and drain the engine.
+                        pass
+                    else:
                         while not wait([finished], timeout=0.1).done:
                             pass
-                    finished.result()
-                except BaseException:
-                    self.katago.kill()
-                    self.katago.wait()
-                    raise
-        finally:
-            self.katago.stdout.close()
+                        finished.result()
+                        return
+                self._finish()
+            except BaseException:
+                # Unblock any pending read before the executor joins its worker.
+                self.katago.kill()
+                self.katago.wait()
+                raise
 
     def query(self, initial_board: sgfmill.boards.Board, moves: List[Tuple[Color,Move]], komi: float, max_visits=None):
         query = {}
