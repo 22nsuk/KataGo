@@ -54,13 +54,8 @@ static string convertModelToTemp(
   int boardY,
   bool useFP16,
   bool optimizeMask,
-  int maxBatchSize,
   int serverThreadIdx
 ) {
-  // maxBatchSize is validated upstream: cfg.getInt("nnMaxBatchSize", 1, 65536) in setup.cpp
-  // and NNEvaluator constructor throws if maxBatchSize <= 0. Assert for defensive documentation.
-  assert(maxBatchSize >= 1);
-
   string tempPath = generateTempPath(serverThreadIdx);
   cerr << "Metal backend " << serverThreadIdx << ": Converting model to " << tempPath << endl;
 
@@ -70,7 +65,7 @@ static string convertModelToTemp(
   opts.compute_precision = useFP16 ? "FLOAT16" : "FLOAT32";
   opts.optimize_identity_mask = optimizeMask;
   opts.min_batch_size = 1;
-  opts.max_batch_size = maxBatchSize;
+  opts.max_batch_size = 1; // CoreMLComputeHandle predicts each row separately.
   opts.author = COREML_MODEL_AUTHOR;
   opts.license = COREML_MODEL_LICENSE;
 
@@ -550,7 +545,6 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLO
   ComputeContext* context,
   const LoadedModel* loadedModel,
   bool requireExactNNLen,
-  int maxBatchSize,
   int serverThreadIdx
 ) {
   auto metalContext = context->metalContext;
@@ -577,7 +571,6 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> convertAndCreateCoreMLO
     nnYLen,
     useFP16,
     optimizeMask,
-    maxBatchSize,
     serverThreadIdx
   );
 
@@ -602,7 +595,6 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleI
   ComputeContext* context,
   const LoadedModel* loadedModel,
   bool requireExactNNLen,
-  int maxBatchSize,
   int gpuIdx,
   int serverThreadIdx
 ) {
@@ -622,7 +614,7 @@ static swift::Optional<KataGoSwift::CoreMLComputeHandle> createCoreMLOnlyHandleI
   }
 
   cerr << "Metal backend " << serverThreadIdx << ": Using the Apple Neural Engine (Core ML)" << endl;
-  return convertAndCreateCoreMLOnlyHandle(context, loadedModel, requireExactNNLen, maxBatchSize, serverThreadIdx);
+  return convertAndCreateCoreMLOnlyHandle(context, loadedModel, requireExactNNLen, serverThreadIdx);
 }
 
 // True if any block (recursing into nested bottlenecks) is a transformer block. Used to
@@ -645,12 +637,9 @@ static swift::Optional<KataGoSwift::MPSGraphModelHandle> createMPSGraphHandleIfN
   ComputeContext* context,
   const LoadedModel* loadedModel,
   bool requireExactNNLen,
-  int maxBatchSize,
   int gpuIdx,
   int serverThreadIdx
 ) {
-  (void)maxBatchSize; // MPSGraph handles dynamic batches internally
-
   // Skip if this is an ANE thread - CoreML-only handle will be created instead
   if(gpuIdx == METAL_MUX_ANE) {
     return swift::Optional<KataGoSwift::MPSGraphModelHandle>::none();
@@ -673,10 +662,9 @@ ComputeHandle::ComputeHandle(
   bool inputsUseNHWC,
   int gpuIdx,
   int serverThreadIdx,
-  bool requireExactNNLen,
-  int maxBatchSize):
-mpsGraphOnlyHandle(createMPSGraphHandleIfNeeded(context, loadedModel, requireExactNNLen, maxBatchSize, gpuIdx, serverThreadIdx)),
-coremlOnlyHandle(createCoreMLOnlyHandleIfNeeded(context, loadedModel, requireExactNNLen, maxBatchSize, gpuIdx, serverThreadIdx)) {
+  bool requireExactNNLen):
+mpsGraphOnlyHandle(createMPSGraphHandleIfNeeded(context, loadedModel, requireExactNNLen, gpuIdx, serverThreadIdx)),
+coremlOnlyHandle(createCoreMLOnlyHandleIfNeeded(context, loadedModel, requireExactNNLen, gpuIdx, serverThreadIdx)) {
   bool hasMPSGraph = static_cast<bool>(mpsGraphOnlyHandle);
   bool hasCoreML = static_cast<bool>(coremlOnlyHandle);
   padBatch = hasMPSGraph && context->padBatch;
@@ -718,6 +706,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   int serverThreadIdx) {
 
   (void)logger;
+  (void)maxBatchSize; // Batch capacity belongs to InputBuffers.
 
   int gpuIdx = (gpuIdxForThisThread == -1) ? 0 : gpuIdxForThisThread;
   if(gpuIdx != METAL_MUX_GPU && gpuIdx != METAL_MUX_ANE) {
@@ -745,7 +734,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
 
   {
     lock_guard<mutex> lock(computeHandleMutex);
-    handle = new ComputeHandle(context, loadedModel, inputsUseNHWC, gpuIdx, serverThreadIdx, requireExactNNLen, maxBatchSize);
+    handle = new ComputeHandle(context, loadedModel, inputsUseNHWC, gpuIdx, serverThreadIdx, requireExactNNLen);
   }
 
   return handle;

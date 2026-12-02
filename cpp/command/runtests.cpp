@@ -69,6 +69,11 @@ int MainCmds::runtests(const vector<string>& args) {
     using Policy = NeuralNet::BatchPolicy;
     ConfigParser cfg;
     Logger logger;
+    for(const vector<int>& devices : {vector<int>{100}, vector<int>{0, 100}}) {
+      istringstream generated(GTPConfig::makeConfig(Rules(), 32, 32, 1.0, 0.0, devices, 1, -1, 12, 10, 8));
+      ConfigParser reloaded(generated);
+      testAssert(Setup::getGpuIdxByServerThread(reloaded, 0, 8, logger) == devices);
+    }
     auto policy = [&](size_t modelIdx = 0) {
       return NeuralNet::getBatchPolicy(cfg, Setup::getGpuIdxByServerThread(cfg, modelIdx, 16, logger));
     };

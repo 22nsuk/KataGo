@@ -25,6 +25,11 @@ using namespace std;
 
 static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest maxBatchSizeRequest, const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming);
 
+static void rebuildBenchmarkBatch(
+  NNEvaluator*& nnEval, int numThreads, int batchSize, Setup::MaxBatchSizeRequest request,
+  const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming
+);
+
 static void respawnEigenServerThreadsForNumThreads(NNEvaluator* nnEval, Logger& logger, const SearchParams& params, const CompactSgf& sgf, NeuralNet::BatchPolicy backendPolicy, int numThreads);
 
 static vector<PlayUtils::BenchmarkResults> doFixedTuneThreads(
@@ -406,8 +411,8 @@ int MainCmds::benchmark(const vector<string>& args) {
   };
   // Put the evaluator in the state a fresh run at this thread count would have. How much must be
   // recreated depends on the backend:
-  //  - FixedShape: rebuild the whole evaluator. Its session is only ever fast at the first batch
-  //    shape it runs, so per-thread-count batch sizes cannot be applied to a live evaluator.
+  //  - FixedShape: initialize and warm the measured shape. Metal can keep its Core ML models
+  //    across these changes because their predictions always use one row.
   //  - Eigen: kill and respawn the server threads, since they are the CPU workers and their count
   //    normally derives from the concurrency at creation. This is a no-op on other backends.
   //  - Dynamic: nothing to recreate, and rebuilding can be very expensive, e.g. TensorRT. The row
@@ -416,13 +421,10 @@ int MainCmds::benchmark(const vector<string>& args) {
     testAssert(nnEval != NULL);
     const int desiredBatchSize = getDesiredBatchSize(numThreads);
     if(backendPolicy == NeuralNet::BatchPolicy::FixedShape && nnEval->getMaxBatchSize() != desiredBatchSize) {
-      cout << "(Rebuilding neural net evaluator for " << numThreads << " threads, batch size " << desiredBatchSize << ")" << endl;
       Setup::MaxBatchSizeRequest request =
         usesBackendDefaultSizing(batchSizeScheme) ? Setup::MaxBatchSizeRequest::fromConcurrency() :
         Setup::MaxBatchSizeRequest::explicitSize(desiredBatchSize);
-      delete nnEval;
-      nnEval = NULL;
-      nnEval = createNNEval(numThreads, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+      rebuildBenchmarkBatch(nnEval, numThreads, desiredBatchSize, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
     }
     respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);
     nnEval->setMaxRowsToSendPerBatch(desiredBatchSize);
@@ -571,6 +573,27 @@ static NNEvaluator* createNNEval(int maxNumThreads, Setup::MaxBatchSizeRequest m
   cout << endl;
 
   return nnEval;
+}
+
+static void rebuildBenchmarkBatch(
+  NNEvaluator*& nnEval, int numThreads, int batchSize, Setup::MaxBatchSizeRequest request,
+  const CompactSgf& sgf, const string& modelFile, Logger& logger, ConfigParser& cfg, const SearchParams& params, bool warmupForTiming
+) {
+#ifdef USE_METAL_BACKEND
+  // A fixed-shape evaluator with an ANE worker is mixed: only the GPU needs a new graph.
+  const auto& devices = nnEval->getGpuIdxByServerThread();
+  if(std::find(devices.begin(), devices.end(), METAL_MUX_ANE) != devices.end()) {
+    cout << "(Resizing Metal evaluator for " << numThreads << " threads, batch size " << batchSize << ")" << endl;
+    nnEval->resizeMetalBatchForBenchmark(batchSize);
+    Rand seedRand;
+    warmStartNNEval(sgf, logger, params, nnEval, seedRand);
+    return;
+  }
+#endif
+  cout << "(Rebuilding neural net evaluator for " << numThreads << " threads, batch size " << batchSize << ")" << endl;
+  delete nnEval;
+  nnEval = NULL;
+  nnEval = createNNEval(numThreads, request, sgf, modelFile, logger, cfg, params, warmupForTiming);
 }
 
 static void respawnEigenServerThreadsForNumThreads(NNEvaluator* nnEval, Logger& logger, const SearchParams& params, const CompactSgf& sgf, NeuralNet::BatchPolicy backendPolicy, int numThreads) {
@@ -1371,10 +1394,10 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
       testAssert(nnEval != NULL);
       const int desiredBatchSize = getDesiredBatchSize(numThreads);
       if(backendPolicy == NeuralNet::BatchPolicy::FixedShape && nnEval->getMaxBatchSize() != desiredBatchSize) {
-        cout << "(Rebuilding neural net evaluator for " << numThreads << " threads, batch size " << desiredBatchSize << ")" << endl;
-        delete nnEval;
-        nnEval = NULL;
-        nnEval = createNNEval(numThreads, Setup::MaxBatchSizeRequest::fromConcurrency(), *sgf, modelFile, logger, cfg, params, warmupForTiming);
+        rebuildBenchmarkBatch(
+          nnEval, numThreads, desiredBatchSize, Setup::MaxBatchSizeRequest::fromConcurrency(),
+          *sgf, modelFile, logger, cfg, params, warmupForTiming
+        );
         maxNumThreadsForCurrentNNEval = numThreads;
       }
       respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);

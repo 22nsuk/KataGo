@@ -132,15 +132,14 @@ class NNEvaluator {
   std::string getAbbrevInternalModelName() const;
   Logger* getLogger();
   bool isNeuralNetLess() const;
-  // The build-time max batch size: backend buffers are allocated for this many rows, and
+  // The allocated max batch size: backend buffers hold this many rows, and
   // fixed-shape backends (NeuralNet::BatchPolicy::FixedShape) pad every inference up to exactly
   // this many rows, so it is also the one input shape their sessions get compiled for.
   int getMaxBatchSize() const;
   // An additional cap, at most maxBatchSize, on how many queued queries the server threads will
   // actually send in each batch. On fixed-shape backends lowering this below maxBatchSize only
   // wastes padding rows, since the batch still runs maxBatchSize rows of compute. To genuinely
-  // run smaller batches there, recreate the NNEvaluator with a smaller maxBatchSize, as the
-  // benchmark does.
+  // run smaller batches there, the benchmark must rebuild the buffers for the new shape.
   int getMaxRowsToSendPerBatch() const;
   void setMaxRowsToSendPerBatch(int maxRows);
   bool requiresSGFMetadata() const;
@@ -229,6 +228,12 @@ class NNEvaluator {
   // should have calls to it and spawnServerThreads singlethreaded.
   void killServerThreads();
 
+#ifdef USE_METAL_BACKEND
+  // Between benchmark measurements, with no searches in flight. Rebuild per-thread buffers
+  // and warm the new GPU shape while keeping each Core ML worker's single-row model.
+  void resizeMetalBatchForBenchmark(int newMaxBatchSize);
+#endif
+
   // Set the number of threads and what gpus they use. Only call this if threads are not spawned yet, or have been killed.
   void setNumThreads(const std::vector<int>& gpuIdxByServerThr);
 
@@ -302,7 +307,13 @@ class NNEvaluator {
   int numServerThreadsEverSpawned;
   std::vector<std::thread*> serverThreads;
 
-  const int maxBatchSize;
+#ifdef USE_METAL_BACKEND
+  struct ComputeHandleDeleter {
+    void operator()(ComputeHandle* handle) const { NeuralNet::freeComputeHandle(handle); }
+  };
+  std::vector<std::unique_ptr<ComputeHandle,ComputeHandleDeleter>> coreMLHandlesForResize;
+#endif
+  int maxBatchSize;
   // NeuralNet::getNumEffectiveDevices at construction, see getNumGpus()
   const int numEffectiveDevices;
 

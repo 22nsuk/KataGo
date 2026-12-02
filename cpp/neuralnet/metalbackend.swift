@@ -448,6 +448,7 @@ public class MPSGraphModelHandle {
     let policyHead: PolicyHead
     let valueHead: ValueHead
     let targetTensors: [MPSGraphTensor]
+    private var reportedFirstBatch = false
 
     public init?(
         modelDesc: SWModelDesc,
@@ -654,8 +655,9 @@ public class MPSGraphModelHandle {
         let maskArray = MPSNDArray(device: device, descriptor: maskDescriptor)
         maskArray.writeBytes(inputPointer, strideBytes: &maskStrideArray)
 
+        let spatialFeed = MPSGraphTensorData(inputArray)
         let feeds = [
-            input.tensor: MPSGraphTensorData(inputArray),
+            input.tensor: spatialFeed,
             inputGlobal.tensor: MPSGraphTensorData(inputGlobalArray),
             inputMeta.tensor: MPSGraphTensorData(inputMetaArray),
             mask.tensor: MPSGraphTensorData(maskArray),
@@ -673,6 +675,11 @@ public class MPSGraphModelHandle {
 
         if let error = commandBuffer.error {
             fatalError("Metal backend: GPU error: \(error)")
+        }
+
+        if !reportedFirstBatch {
+            printError("Metal backend: First MPSGraph batch ran with \(spatialFeed.shape[0].intValue) rows")
+            reportedFirstBatch = true
         }
 
         // Copy results into output buffers. Fail loud if any expected output
