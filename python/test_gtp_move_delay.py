@@ -13,10 +13,7 @@ from test_gtp_friendly_pass import SearchLog
 
 
 DELAY_SECONDS = 3.0
-# procfs can catch a sleep already in progress, and a busy runner can wake
-# the engine or deliver its GTP response late.
-MIN_OBSERVED_DELAY = DELAY_SECONDS - 0.5
-MAX_OBSERVED_DELAY = DELAY_SECONDS + 1.0
+MAX_DELAY_SECONDS = DELAY_SECONDS + 1.0  # Allow a late wakeup on a busy runner.
 CANCEL_LIMIT = 1.0  # Generous scheduling allowance, well below the configured delay.
 CASES = tuple(f'cancel-{mode}-{trigger}' for mode in ('search', 'analyze')
               for trigger in ('newline', 'command', 'quit', 'eof')) + (
@@ -140,7 +137,7 @@ def run_case(engine, model, config, output, name):
             if trigger is not None:
                 result['afterInputSeconds'] = time.monotonic() - interrupted
 
-            record = log.record(0, {'rootVisits'})
+            record = log.record(0, {'rootVisits'} if cancel else {'rootVisits', 'moveDelaySeconds'})
             result['mainSeconds'] = record['mainSeconds']
             if not exited_by_request:
                 after = float(probe.command('cputime'))
@@ -161,8 +158,12 @@ def run_case(engine, model, config, output, name):
                                     result['response']), result
                 # The seeded first Gamma sample reaches this cap even at policy
                 # probability 1.0. A queued command must not cancel normal genmove.
-                assert MIN_OBSERVED_DELAY <= result['sleepToResponseSeconds'] <= MAX_OBSERVED_DELAY, (
-                    'Unexpected time from observed move delay to GTP response', result)
+                result['moveDelaySeconds'] = record['moveDelaySeconds']
+                assert DELAY_SECONDS - 0.0001 <= result['moveDelaySeconds'] <= MAX_DELAY_SECONDS, (
+                    'Unexpected elapsed move delay', result)
+                # procfs may first see the sleep midway through. Only bound the
+                # remaining time to the GTP response from above.
+                assert result['sleepToResponseSeconds'] <= MAX_DELAY_SECONDS, ('Late GTP move response', result)
                 # The engine's reported search time must include the delay too.
                 assert record['mainSeconds'] >= DELAY_SECONDS - 0.0001, result
             checks_passed = True
