@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 import random
 import runpy
+import signal
 import subprocess
 import sys
+from _thread import interrupt_main
 from threading import Event, Thread, enumerate as threads
 from unittest.mock import patch
 
@@ -35,6 +37,7 @@ CASES = (
     "stderr-eof-alive", "buffered-response", "drain-and-close",
     "broken-stdin", "malformed-json", "cleanup-read-error",
     "cleanup-interrupt", "closed-log-pipe", "interrupt-reader-join",
+    "interrupt-full-pipe", "log-cp1250", "log-cp1251",
     "example-error", "generator-error",
 )
 
@@ -66,6 +69,8 @@ def engine_program(program):
     prior_threads = set(threads())
 
     def launch(command, **kwargs):
+        if command[0] != "test-engine":
+            return popen(command, **kwargs)
         assert command[1] == "analysis"
         # The Windows venv launcher holds the pipes open after the child closes
         # them. Start the stdlib-only engine fixture directly so it owns EOF.
@@ -102,6 +107,8 @@ def assert_closed(client):
     assert not client.stderrthread.is_alive(), "Diagnostic reader is still alive"
     assert all(stream.closed for stream in
                (client.katago.stdin, client.katago.stdout, client.katago.stderr))
+    if client._relay is not None:
+        assert client._relay.returncode is not None and client._relay.stdin.closed
 
 
 class StreamProxy:
@@ -113,6 +120,49 @@ class StreamProxy:
 
 
 def exercise(name, directory):
+    if name.startswith("log-cp"):
+        with engine_program("import sys; sys.stderr.buffer.write('model: mod\\u00e8le-\\u20ac.bin.gz\\n"
+                            "fatal: failed to open model\\n'.encode('utf-8'))"):
+            client = new_client()
+            bounded(client.close)
+            assert_closed(client)
+        return
+
+    if name == "interrupt-full-pipe":
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "w", buffering=1) as sink:
+            with redirect_stdout(sink), engine_program("import sys; sys.stderr.write('x' * 2097152 + '\\n')"):
+                client = new_client()
+                try:
+                    assert reader.read(1) == b"K"
+                    assert client.katago.wait(timeout=5) == 0
+                    # The receiver stays open and stops reading. Deliver the interrupt
+                    # only when close reaches the wait for diagnostic delivery.
+                    waiting = Event()
+                    wait = client._stderr_done.wait
+
+                    def wait_for_delivery(timeout):
+                        waiting.set()
+                        return wait(timeout)
+
+                    def interrupt_close():
+                        assert waiting.wait(5)
+                        if os.name == "posix":
+                            os.kill(os.getpid(), signal.SIGINT)
+                        else:
+                            interrupt_main()
+
+                    sender = Thread(target=interrupt_close)
+                    sender.start()
+                    with patch.object(client._stderr_done, "wait", side_effect=wait_for_delivery):
+                        with pytest.raises(KeyboardInterrupt):
+                            client.close()
+                    sender.join()
+                    assert_closed(client)
+                finally:
+                    reader.close()
+        return
+
     if name == "round-trip":
         with engine_program("""
 import json, sys
@@ -230,16 +280,16 @@ pathlib.Path({str(marker)!r}).write_text('done')
             try:
                 assert writing.wait(5)
                 assert client.katago.wait(timeout=5) == 0
-                join = client.stderrthread.join
+                wait = client._stderr_done.wait
                 interrupt = KeyboardInterrupt()
 
-                def interrupt_once():
+                def interrupt_once(timeout):
                     if not release.is_set():
                         release.set()
                         raise interrupt
-                    join()
+                    return wait(timeout)
 
-                with patch.object(client.stderrthread, "join", side_effect=interrupt_once):
+                with patch.object(client._stderr_done, "wait", side_effect=interrupt_once):
                     with pytest.raises(KeyboardInterrupt) as raised:
                         client.close()
                 assert raised.value is interrupt
@@ -312,17 +362,24 @@ pathlib.Path({str(marker)!r}).write_text('done')
 @pytest.mark.parametrize("case", CASES)
 def test_analysis_client_lifecycle(case, tmp_path):
     encoding = "cp949" if case == "drain-and-close" else "utf-8"
+    if case.startswith("log-cp"):
+        encoding = case.removeprefix("log-")
     completed = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), case, str(tmp_path)],
         env={**os.environ, "PYTHONIOENCODING": encoding + ":strict"},
         capture_output=True, encoding=encoding, timeout=25,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+    if case.startswith("log-cp"):
+        assert completed.stdout.splitlines() == [
+            r"KataGo:  model: mod\xe8le-€.bin.gz", "KataGo:  fatal: failed to open model",
+        ]
     if case == "round-trip":
         assert "KataGo:  diagnostic \ufffd" in completed.stdout
         assert "KataGo:  final diagnostic without newline" in completed.stdout
     if case == "drain-and-close":
         assert r"KataGo:  diagnostic \ufffd" in completed.stdout
+        assert "KataGo:  " + "x" * (256 * 1024) in completed.stdout.splitlines()
         assert "KataGo:  queued work completed" in completed.stdout
 
 

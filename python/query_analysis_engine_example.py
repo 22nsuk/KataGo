@@ -6,12 +6,16 @@ the json response.
 
 Use contextlib.closing so the engine is also cleaned up if a query or its
 caller raises. Closing waits for queued analyses and the engine to finish.
+Interrupting close can discard diagnostics still waiting for a stdout pipe.
 """
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing
 import errno
+import io
 import json
+import os
+import stat
 import subprocess
 import sys
 from threading import Event, Thread
@@ -31,13 +35,46 @@ def sgfmill_to_str(move: Move) -> str:
     (y,x) = move
     return "ABCDEFGHJKLMNOPQRSTUVWXYZ"[x] + str(y+1)
 
-def _print_diagnostic(data):
+def _print_diagnostic(data, output):
     line = "KataGo:  " + data.decode(errors="replace")
     try:
-        print(line, end="")
-    except UnicodeEncodeError as error:
+        print(line, end="", file=output)
+    except UnicodeEncodeError:
         # Redirected stdout may not support every diagnostic character.
-        print(line.encode(error.encoding, "backslashreplace").decode(error.encoding), end="")
+        encoding = getattr(output, "encoding", None) or "ascii"
+        print(line.encode(encoding, "backslashreplace").decode(encoding), end="", file=output)
+
+
+def _pipe_relay(output):
+    if type(output) is not io.TextIOWrapper or output.closed:
+        return None
+    # A custom wrapper may transform bytes before they reach its descriptor.
+    buffer = output.buffer
+    raw = buffer.raw if type(buffer) is io.BufferedWriter else buffer
+    if type(raw) is not io.FileIO:
+        return None
+    try:
+        if not stat.S_ISFIFO(os.fstat(output.fileno()).st_mode):
+            return None
+    except (OSError, ValueError):
+        return None
+    # A thread blocked in the receiver's pipe cannot be cancelled portably.
+    # Only the relay writes that pipe; killing it releases our writer.
+    copy_bytes = (
+        "import sys\n"
+        "while chunk := sys.stdin.buffer.read1(65536):\n"
+        "    sys.stdout.buffer.write(chunk)\n"
+        "    sys.stdout.buffer.flush()\n"
+    )
+    # A Windows venv launcher would outlive or orphan the actual writer.
+    executable = sys._base_executable if sys.platform == "win32" else sys.executable
+    return subprocess.Popen(
+        [executable, "-I", "-S", "-c", copy_bytes],
+        stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
+        encoding=output.encoding, errors=output.errors, bufsize=1,
+        start_new_session=os.name == "posix",
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+    )
 
 
 def _drain(stream):
@@ -57,36 +94,67 @@ class KataGo:
         )
         self.katago = katago
         self._stderr_done = Event()
+        self._cancel_pipe_output = Event()
+        self._relay_start_error = None
         self.stderrthread = Thread(target=self._forward_stderr)
+        self._relay = None
         self.stderrthread.start()
 
     def _forward_stderr(self):
+        destination = None
         try:
-            for data in self.katago.stderr:
-                try:
-                    _print_diagnostic(data)
-                except (OSError, ValueError):
-                    # Even if the output destination closes, the engine must
-                    # still be able to write its remaining diagnostics.
-                    _drain(self.katago.stderr)
-                    break
+            with ExitStack() as writers:
+                for data in self.katago.stderr:
+                    output = sys.stdout
+                    if output is not destination:
+                        writers.close()
+                        destination = output
+                        try:
+                            self._relay = _pipe_relay(output)
+                        except OSError as error:
+                            # Surface launch failures from close() after freeing
+                            # the engine to finish, even if it has more logs.
+                            self._relay_start_error = error
+                            _drain(self.katago.stderr)
+                            return
+                        if self._relay is not None:
+                            # Close stdin and reap the writer before switching outputs.
+                            writers.callback(self._relay.communicate)
+                            if self._cancel_pipe_output.is_set():
+                                self._relay.kill()
+                    try:
+                        _print_diagnostic(data, self._relay.stdin if self._relay is not None else output)
+                    except (OSError, ValueError):
+                        # The destination closed; let the engine finish writing.
+                        _drain(self.katago.stderr)
+                        break
         finally:
             self._stderr_done.set()
 
+    def _cancel_pipe_write(self):
+        self._cancel_pipe_output.set()
+        relay = self._relay
+        if relay is not None:
+            relay.kill()
+
     def _join_stderr(self):
         interrupt = None
+        # An interrupted join can mark a running thread stopped on CPython.
+        # Wait for the reader's own completion signal first. Windows needs a
+        # bounded lock wait to dispatch Ctrl+C on the main thread.
+        timeout = 0.1 if os.name == "nt" else None
         while True:
             try:
-                if interrupt is not None:
-                    # An interrupted join can mark a still-running thread as
-                    # stopped on CPython. Wait for the reader itself to finish.
-                    self._stderr_done.wait()
-                self.stderrthread.join()
-                break
+                if self._stderr_done.wait(timeout):
+                    self.stderrthread.join()
+                    break
             except KeyboardInterrupt as error:
                 interrupt = error
+                self._cancel_pipe_write()
         if interrupt is not None:
             raise interrupt
+        if self._relay_start_error is not None:
+            raise self._relay_start_error
 
     def close(self):
         """Finish pending analyses and release the process, reader, and pipes."""
@@ -107,6 +175,7 @@ class KataGo:
         except BaseException:
             # A failed or interrupted drain must not leave the engine blocked
             # on its output while we join the stderr reader.
+            self._cancel_pipe_write()
             self.katago.kill()
             self.katago.wait()
             raise
