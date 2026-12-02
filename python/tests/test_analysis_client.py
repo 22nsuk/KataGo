@@ -4,7 +4,8 @@ Each case runs in its own bounded controller. The controller also bounds product
 calls and owns child cleanup, so a pre-fix EOF loop cannot leak a test process.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import random
 import runpy
 import subprocess
 import sys
-from threading import Thread, enumerate as threads
+from threading import Event, Thread, enumerate as threads
 from unittest.mock import patch
 
 import pytest
@@ -33,7 +34,8 @@ CASES = (
     "round-trip", "eof-zero", "eof-nonzero", "stdout-eof-alive",
     "stderr-eof-alive", "buffered-response", "drain-and-close",
     "broken-stdin", "malformed-json", "cleanup-read-error",
-    "cleanup-interrupt", "example-error", "generator-error",
+    "cleanup-interrupt", "closed-log-pipe", "interrupt-reader-join",
+    "example-error", "generator-error",
 )
 
 
@@ -203,6 +205,48 @@ pathlib.Path({str(marker)!r}).write_text('done')
             assert marker.read_text() == "done"
             bounded(client.close)
             assert_closed(client)
+        return
+
+    if name == "closed-log-pipe":
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        with io.TextIOWrapper(os.fdopen(write_fd, "wb", buffering=0),
+                              encoding="cp949", write_through=True) as sink:
+            with redirect_stdout(sink):
+                exercise("drain-and-close", directory)
+        return
+
+    if name == "interrupt-reader-join":
+        writing, release = Event(), Event()
+
+        class SlowOutput(io.StringIO):
+            def write(self, text):
+                writing.set()
+                assert release.wait(5), "Diagnostic output was never released"
+                return super().write(text)
+
+        with engine_program("import sys; sys.stderr.write('first\\nlast\\n')"), redirect_stdout(SlowOutput()) as sink:
+            client = new_client()
+            try:
+                assert writing.wait(5)
+                assert client.katago.wait(timeout=5) == 0
+                join = client.stderrthread.join
+                interrupt = KeyboardInterrupt()
+
+                def interrupt_once():
+                    if not release.is_set():
+                        release.set()
+                        raise interrupt
+                    join()
+
+                with patch.object(client.stderrthread, "join", side_effect=interrupt_once):
+                    with pytest.raises(KeyboardInterrupt) as raised:
+                        client.close()
+                assert raised.value is interrupt
+                assert_closed(client)
+                assert sink.getvalue().splitlines() == ["KataGo:  first", "KataGo:  last"]
+            finally:
+                release.set()
         return
 
     if name == "broken-stdin":

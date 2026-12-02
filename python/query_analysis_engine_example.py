@@ -14,7 +14,7 @@ import errno
 import json
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
@@ -31,6 +31,20 @@ def sgfmill_to_str(move: Move) -> str:
     (y,x) = move
     return "ABCDEFGHJKLMNOPQRSTUVWXYZ"[x] + str(y+1)
 
+def _print_diagnostic(data):
+    line = "KataGo:  " + data.decode(errors="replace")
+    try:
+        print(line, end="")
+    except UnicodeEncodeError as error:
+        # Redirected stdout may not support every diagnostic character.
+        print(line.encode(error.encoding, "backslashreplace").decode(error.encoding), end="")
+
+
+def _drain(stream):
+    while stream.read(65536):
+        pass
+
+
 class KataGo:
 
     def __init__(self, katago_path: str, config_path: str, model_path: str, additional_args: List[str] = []):
@@ -42,16 +56,37 @@ class KataGo:
             stderr=subprocess.PIPE,
         )
         self.katago = katago
-        def printforever():
-            for data in katago.stderr:
-                line = "KataGo:  " + data.decode(errors="replace")
-                try:
-                    print(line, end="")
-                except UnicodeEncodeError as error:
-                    # Redirected stdout may not support every diagnostic character.
-                    print(line.encode(error.encoding, "backslashreplace").decode(error.encoding), end="")
-        self.stderrthread = Thread(target=printforever)
+        self._stderr_done = Event()
+        self.stderrthread = Thread(target=self._forward_stderr)
         self.stderrthread.start()
+
+    def _forward_stderr(self):
+        try:
+            for data in self.katago.stderr:
+                try:
+                    _print_diagnostic(data)
+                except (OSError, ValueError):
+                    # Even if the output destination closes, the engine must
+                    # still be able to write its remaining diagnostics.
+                    _drain(self.katago.stderr)
+                    break
+        finally:
+            self._stderr_done.set()
+
+    def _join_stderr(self):
+        interrupt = None
+        while True:
+            try:
+                if interrupt is not None:
+                    # An interrupted join can mark a still-running thread as
+                    # stopped on CPython. Wait for the reader itself to finish.
+                    self._stderr_done.wait()
+                self.stderrthread.join()
+                break
+            except KeyboardInterrupt as error:
+                interrupt = error
+        if interrupt is not None:
+            raise interrupt
 
     def close(self):
         """Finish pending analyses and release the process, reader, and pipes."""
@@ -67,8 +102,7 @@ class KataGo:
             # EOF lets the engine finish queued analyses. Drain their remaining
             # output so a full pipe cannot prevent it from exiting.
             if not self.katago.stdout.closed:
-                while self.katago.stdout.read(65536):
-                    pass
+                _drain(self.katago.stdout)
             self.katago.wait()
         except BaseException:
             # A failed or interrupted drain must not leave the engine blocked
@@ -77,9 +111,11 @@ class KataGo:
             self.katago.wait()
             raise
         finally:
-            self.stderrthread.join()
-            self.katago.stdout.close()
-            self.katago.stderr.close()
+            try:
+                self._join_stderr()
+            finally:
+                self.katago.stdout.close()
+                self.katago.stderr.close()
 
 
     def query(self, initial_board: sgfmill.boards.Board, moves: List[Tuple[Color,Move]], komi: float, max_visits=None):
