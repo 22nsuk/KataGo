@@ -13,6 +13,7 @@ from test_gtp_friendly_pass import SearchLog
 
 
 DELAY_SECONDS = 3.0
+MIN_DELAY_SECONDS = DELAY_SECONDS - 0.0001  # Allow for rounding in the engine log.
 MAX_DELAY_SECONDS = DELAY_SECONDS + 1.0  # Allow a late wakeup on a busy runner.
 CANCEL_LIMIT = 1.0  # Generous scheduling allowance, well below the configured delay.
 CASES = tuple(f'cancel-{mode}-{trigger}' for mode in ('search', 'analyze')
@@ -69,8 +70,7 @@ def wait_for_delay(probe, cancellable):
     raise AssertionError('Did not observe the real move-delay sleep\n' + probe.stderr_tail())
 
 
-def run_case(engine, model, config, output, name):
-    directory = output / name
+def run_attempt(engine, model, config, directory, name):
     directory.mkdir(exist_ok=False)
     cancel = name.startswith('cancel-')
     analyzing = 'analyze' in name
@@ -93,7 +93,7 @@ def run_case(engine, model, config, output, name):
         log = SearchLog(stderr)
         probe = Probe(engine, model, config, 'B', False, transcript=transcript, stderr_log=log)
         exited_by_request = False
-        checks_passed = False
+        status = 'FAIL'
         try:
             result['version'] = probe.command('version')
             probe.command('boardsize 9')
@@ -137,8 +137,9 @@ def run_case(engine, model, config, output, name):
             if trigger is not None:
                 result['afterInputSeconds'] = time.monotonic() - interrupted
 
-            record = log.record(0, {'rootVisits'} if cancel else {'rootVisits', 'moveDelaySeconds'})
+            record = log.record(0, {'rootVisits', 'moveDelaySeconds'})
             result['mainSeconds'] = record['mainSeconds']
+            result['moveDelaySeconds'] = record['moveDelaySeconds']
             if not exited_by_request:
                 after = float(probe.command('cputime'))
                 result['reportedSeconds'] = after - before
@@ -150,23 +151,32 @@ def run_case(engine, model, config, output, name):
                     probe.command('undo')
                 assert probe.command('showboard') == board, ('Board was not preserved', result)
 
+            move_pattern = ('play ' if analyzing else '') + r'(?:[A-HJ][1-9]|pass)'
             if cancel:
-                assert result['response'] == ('play cancelled' if analyzing else 'cancelled'), result
                 assert result['afterInputSeconds'] < CANCEL_LIMIT, ('Move delay blocked cancellation', result)
+                cancelled = 'play cancelled' if analyzing else 'cancelled'
+                assert result['moveDelaySeconds'] > 0, result
+                if result['moveDelaySeconds'] >= MIN_DELAY_SECONDS:
+                    # A prompt response at the natural deadline does not prove interruption.
+                    # The move itself can also win this race with the late input.
+                    assert interrupted - started >= MIN_DELAY_SECONDS - CANCEL_LIMIT, result
+                    assert result['response'] == cancelled or re.fullmatch(move_pattern, result['response']), result
+                    status = 'INCONCLUSIVE'
+                else:
+                    assert result['response'] == cancelled, result
+                    status = 'PASS'
             else:
-                assert re.fullmatch(('play ' if analyzing else '') + r'(?:[A-HJ][1-9]|pass)',
-                                    result['response']), result
+                assert re.fullmatch(move_pattern, result['response']), result
                 # The seeded first Gamma sample reaches this cap even at policy
                 # probability 1.0. A queued command must not cancel normal genmove.
-                result['moveDelaySeconds'] = record['moveDelaySeconds']
-                assert DELAY_SECONDS - 0.0001 <= result['moveDelaySeconds'] <= MAX_DELAY_SECONDS, (
+                assert MIN_DELAY_SECONDS <= result['moveDelaySeconds'] <= MAX_DELAY_SECONDS, (
                     'Unexpected elapsed move delay', result)
                 # procfs may first see the sleep midway through. Only bound the
                 # remaining time to the GTP response from above.
                 assert result['sleepToResponseSeconds'] <= MAX_DELAY_SECONDS, ('Late GTP move response', result)
                 # The engine's reported search time must include the delay too.
-                assert record['mainSeconds'] >= DELAY_SECONDS - 0.0001, result
-            checks_passed = True
+                assert record['mainSeconds'] >= MIN_DELAY_SECONDS, result
+                status = 'PASS'
         finally:
             clean_exit = probe.close()
             if exited_by_request:
@@ -177,9 +187,19 @@ def run_case(engine, model, config, output, name):
                               and all(stream.closed for stream in
                                       (probe.process.stdin, probe.process.stdout, probe.process.stderr)))
             result['cleanExit'] = clean_exit
-            result['status'] = 'PASS' if checks_passed and clean_exit else 'FAIL'
+            result['status'] = status if clean_exit else 'FAIL'
             (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
         assert clean_exit, result
+    return result
+
+
+def run_case(engine, model, config, output, name):
+    directory = output / name
+    result = run_attempt(engine, model, config, directory, name)
+    if result['status'] == 'INCONCLUSIVE':
+        directory.rename(output / (name + '-late-input'))
+        result = run_attempt(engine, model, config, directory, name)
+        assert result['status'] == 'PASS', ('Could not demonstrate cancellation before the delay expired', result)
     return result
 
 
