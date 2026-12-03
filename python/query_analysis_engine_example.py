@@ -9,7 +9,9 @@ engine. Diagnostics go to the process's stderr in the engine's
 original encoding. Board displays and query results go to stdout.
 An interrupted query terminates the engine's Windows job or POSIX process
 group. On POSIX a guard stops that group if the client process dies. Launch
-scripts should keep the engine in their process group. Terminal jobs can\nsuspend and resume the engine with the client. A forked Python worker\nthat needs an engine should open its own client.
+scripts should keep the engine in their process group. Terminal interrupts,
+suspends and resumes reach the engine with the client. A forked Python worker
+that needs an engine should open its own client.
 """
 
 import argparse
@@ -25,23 +27,11 @@ from contextlib import ExitStack
 
 
 def _relay_terminal_signals(diagnostic_fd):
-    # In the initial session group (e.g. a program running directly under a
-    # PTY), there is no separate shell job to suspend and resume.
-    if os.getpgrp() == os.getsid(0):
-        return
-    # A foreground job receives terminal signals even with all its streams
-    # redirected. Only create the relay when there is a controlling terminal.
-    try:
-        tty = os.open(os.ctermid(), os.O_RDONLY | os.O_NOCTTY)
-    except OSError:
-        return
-    os.close(tty)
-
-    # This helper has not started any threads. Its child runs the guard in the
-    # engine group, with SIGTSTP blocked so owner death still cancels a stopped
-    # engine. The relay stays in the shell job and can outlive a caught Ctrl+C.
-    watched = {signal.SIGTSTP, signal.SIGCONT, signal.SIGCHLD}
-    owner_signals = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM}
+    # Stay in the caller's group to relay job signals, even when the main
+    # Python thread is not the one waiting for the engine. The guard stays
+    # responsive to owner death while the private engine group is suspended.
+    watched = {signal.SIGINT, signal.SIGTSTP, signal.SIGCONT, signal.SIGCHLD}
+    owner_signals = {signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM}
     signal.pthread_sigmask(signal.SIG_BLOCK, watched | owner_signals)
     for signum in watched:
         signal.signal(signum, signal.SIG_DFL)
@@ -61,44 +51,82 @@ def _relay_terminal_signals(diagnostic_fd):
             os.killpg(guard, received)
 
 
+def _forward_posix_diagnostics(source, finish):
+    import array
+    import fcntl
+    import select
+    import termios
+
+    deliver = True
+
+    def forward(size):
+        nonlocal deliver
+        data = os.read(source, size)
+        pending = memoryview(data)
+        while deliver and pending:
+            try:
+                pending = pending[os.write(2, pending):]
+            except BlockingIOError:
+                select.select([], [2], [])
+            except OSError:
+                # Older engines can die of SIGPIPE if we stop reading here.
+                deliver = False
+        return len(data)
+
+    poller = select.poll()
+    poller.register(source, select.POLLIN)
+    poller.register(finish, select.POLLIN)
+    while finish not in dict(poller.poll()):
+        if not forward(65536):
+            break
+    else:
+        # The launcher exited and stdout reached EOF. A detached descendant
+        # may retain stderr. Only bytes already queued belong to this flush.
+        queued = array.array("i", [0])
+        fcntl.ioctl(source, termios.FIONREAD, queued)
+        remaining = queued[0]
+        while remaining:
+            remaining -= forward(min(remaining, 65536))
+
+    os.close(finish)
+    try:
+        os.write(1, b"D")
+    except BrokenPipeError:
+        return  # Owner died or cancelled; the guard will stop the group.
+    os.close(1)
+    # Writers that outlive a graceful close retain a functioning stderr.
+    # This process now owns only their log stream and the downstream sink.
+    while forward(65536):
+        pass
+
+
 def _guard_posix_group(diagnostic_fd):
     """Own the group until the client finishes or its control pipe disappears."""
-    def forward_diagnostics():
-        # Keep draining after the log consumer exits. Older engines use the
-        # default SIGPIPE disposition for both protocol output and diagnostics.
-        import select
-        deliver = True
-        with os.fdopen(1, "wb", buffering=0) as done, os.fdopen(diagnostic_fd, "rb", buffering=0) as source:
-            while chunk := source.read(65536):
-                data = memoryview(chunk)
-                while deliver and data:
-                    try:
-                        written = os.write(2, data)
-                        data = data[written:]
-                    except BlockingIOError:
-                        select.select([], [2], [])
-                    except OSError:
-                        deliver = False
-            try:
-                done.write(b"D")
-            except BrokenPipeError:
-                # Startup failed or the owner exited before waiting for logs.
-                # EOF on the separate control pipe will stop the group.
-                pass
-
     _relay_terminal_signals(diagnostic_fd)
     os.setpgid(0, 0)
+
+    if diagnostic_fd >= 0:
+        # Reap a forwarder that finishes early, even while the engine is live.
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        wake_read, wake_write = os.pipe()
+        if os.fork() == 0:
+            os.close(0)
+            os.close(wake_write)
+            _forward_posix_diagnostics(diagnostic_fd, wake_read)
+            return
+        os.close(wake_read)
+        os.close(diagnostic_fd)
     finished = False
     try:
-        os.write(1, f"{os.getpgrp()}\n".encode())  # The engine can now join this group.
+        # Until this handshake, the owner still holds the diagnostic writer
+        # and cannot launch the engine or request the flush.
+        os.write(1, f"{os.getpgrp()}\n".encode())
         if diagnostic_fd >= 0:
-            from threading import Thread
-            Thread(target=forward_diagnostics, daemon=True).start()
-        else:
-            os.write(1, b"D")
-
-        # The owner sends F only after receiving D (all diagnostics drained).
-        # Otherwise even an uncatchable owner exit closes this control pipe.
+            os.close(1)  # Only the forwarder can acknowledge delivery.
+            if os.read(0, 1) != b"D":
+                return
+            os.close(wake_write)
+        # Keep watching for owner death even if diagnostic delivery is blocked.
         finished = os.read(0, 1) == b"F"
     finally:
         if not finished:
@@ -305,6 +333,7 @@ class _PosixGroup:
                 diagnostics, options["stderr"] = _private_pipe(setup, setup)
                 read_fd = diagnostics.fileno()
 
+            self.forwarding_diagnostics = read_fd >= 0
             self.guard = _popen_posix(
                 [*_posix_helper("--guard-posix-group"), str(read_fd)],
                 pass_fds=(read_fd,) if read_fd >= 0 else (),
@@ -323,8 +352,10 @@ class _PosixGroup:
         self.guard.stdin.close()
 
     def finish(self):
-        if self.guard.stdout.read(1) != b"D":
-            raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
+        if self.forwarding_diagnostics:
+            self.guard.stdin.write(b"D")
+            if self.guard.stdout.read(1) != b"D":
+                raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
         self.guard.stdin.write(b"F")
 
     def close(self):
@@ -460,14 +491,17 @@ class KataGo:
             while True:
                 line = self.katago.stdout.readline()
                 if not line:
-                    raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+                    break
                 text = line.decode().strip()
                 if text:
-                    return json.loads(text)
-        except KeyboardInterrupt:
+                    break
+        except BaseException:
             # A partial request or unread response cannot be reused safely.
             self._abort()
             raise
+        if not line:
+            raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+        return json.loads(text)
 
 if os.name == "nt":
     _kernel = ctypes.WinDLL("kernel32", use_last_error=True)

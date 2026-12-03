@@ -48,7 +48,10 @@ CASES = (
     "interrupt-wrapper-exited",
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX descriptors and fork"))
       for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
-    pytest.param("terminal-job-control", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs")),
+    *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs"))
+      for case in ("terminal-job-control", "terminal-worker-interrupt")),
+    *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
+      for case in ("query-timeout", "inherited-stderr")),
     pytest.param("group-termination", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")),
     pytest.param("legacy-closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
@@ -227,7 +230,7 @@ def exercise(name, directory):
                 assert_closed(client)
         return
 
-    if name == "terminal-job-control":
+    if name in ("terminal-job-control", "terminal-worker-interrupt"):
         import shlex
         import time
 
@@ -253,8 +256,17 @@ def exercise(name, directory):
                 "import sys; sys.path.insert(0, sys.argv[1]); "
                 "from query_analysis_engine_example import KataGo; "
                 "client = KataGo(sys.argv[2], sys.executable, sys.argv[3]); "
-                "client.query_raw({}); client.close()"
             )
+            if name == "terminal-worker-interrupt":
+                # Only the main thread gets KeyboardInterrupt. Interpreter shutdown
+                # waits for the query worker, which needs the engine's stdout to close.
+                program += (
+                    "import signal, threading; "
+                    "threading.Thread(target=client.query_raw, args=({},), daemon=False).start(); "
+                    "signal.pause()"
+                )
+            else:
+                program += "client.query_raw({}); client.close()"
             command = [sys.executable, "-c", program, str(Path(analysis.__file__).parent), str(launcher), str(engine)]
             shell, terminal = os.forkpty()
             if shell == 0:
@@ -265,21 +277,35 @@ def exercise(name, directory):
                 with listener.accept()[0] as gate, gate.makefile("rb") as events:
                     gate.settimeout(5)
                     owner, engine_pid = map(int, events.readline().split())
-                    os.write(terminal, b"\x1a")  # Ctrl+Z
-                    deadline = time.monotonic() + 3
-                    while True:
-                        states = subprocess.check_output(["ps", "-o", "stat=", "-p", f"{owner},{engine_pid}"]).split()
-                        if len(states) == 2 and all(state.startswith(b"T") for state in states):
-                            break
-                        assert time.monotonic() < deadline, f"Client and engine did not both stop: {states}"
-                        time.sleep(0.01)
-                    os.write(terminal, b"fg\n")
-                    gate.sendall(b"R")
-                    assert events.read(1) == b"R", "Engine did not resume"
+                    if name == "terminal-worker-interrupt":
+                        os.write(terminal, b"\x03")  # Ctrl+C
+                        assert events.read(1) == b"", "Engine survived Ctrl+C"
+                    else:
+                        os.write(terminal, b"\x1a")  # Ctrl+Z
+                        deadline = time.monotonic() + 3
+                        while True:
+                            states = subprocess.check_output(["ps", "-o", "stat=", "-p", f"{owner},{engine_pid}"]).split()
+                            if len(states) == 2 and all(state.startswith(b"T") for state in states):
+                                break
+                            assert time.monotonic() < deadline, f"Client and engine did not both stop: {states}"
+                            time.sleep(0.01)
+                        os.write(terminal, b"fg\n")
+                        gate.sendall(b"R")
+                        assert events.read(1) == b"R", "Engine did not resume"
                 os.write(terminal, b"exit\n")
-                _, status = os.waitpid(shell, 0)
-                shell = None
-                assert status == 0
+                deadline = time.monotonic() + 5
+                while True:
+                    done, status = os.waitpid(shell, os.WNOHANG)
+                    if done:
+                        shell = None
+                        break
+                    assert time.monotonic() < deadline, "Shell still waiting for foreground client"
+                    time.sleep(0.01)
+                assert os.WIFEXITED(status)
+                if name == "terminal-worker-interrupt":
+                    assert os.WEXITSTATUS(status) > 0
+                else:
+                    assert status == 0
             finally:
                 os.close(terminal)
                 if shell is not None:
@@ -290,6 +316,64 @@ def exercise(name, directory):
                             pass
                     os.kill(shell, signal.SIGKILL)
                     os.waitpid(shell, 0)
+        return
+
+    if name == "query-timeout":
+        def deadline(signum, frame):
+            raise TimeoutError("request deadline")
+
+        previous = signal.signal(signal.SIGALRM, deadline)
+        try:
+            with engine_program("""
+import json, os, signal, sys
+first = json.loads(sys.stdin.readline())
+os.kill(os.getppid(), signal.SIGALRM)
+# Delay the original response until the caller retries or closes the session.
+if sys.stdin.readline():
+    print(json.dumps(first), flush=True)
+"""):
+                client = new_client()
+                try:
+                    with pytest.raises(TypeError):
+                        client.query_raw({"invalid": object()})
+                    with pytest.raises(TimeoutError, match="request deadline"):
+                        client.query_raw({"id": "first"})
+                    with pytest.raises(ValueError, match="closed"):
+                        client.query_raw({"id": "second"})
+                    assert_closed(client)
+                finally:
+                    client.close()
+        finally:
+            signal.signal(signal.SIGALRM, previous)
+        return
+
+    if name == "inherited-stderr":
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(5)
+            tail = (
+                "import os, socket; "
+                f"gate = socket.create_connection({listener.getsockname()!r}); "
+                "gate.settimeout(10); data = gate.recv(1); "
+                "os.write(2, b'tail diagnostic'); gate.sendall(data)"
+            )
+            with engine_program(f"""
+import subprocess, sys
+subprocess.Popen([sys.executable, "-c", {tail!r}], stdin=subprocess.DEVNULL,
+                 stdout=subprocess.DEVNULL, start_new_session=True)
+sys.stdin.read()
+sys.stderr.buffer.write(b'final engine diagnostic')
+"""):
+                client = new_client()
+                with listener.accept()[0] as gate:
+                    gate.settimeout(5)
+                    bounded(client.close)
+                    assert_closed(client)
+                    assert client.katago.returncode == 0
+                    os.write(2, b"|close returned|")
+                    gate.sendall(b"R")
+                    assert gate.recv(1) == b"R", "Detached tail must survive graceful close"
         return
 
     if name == "legacy-closed-stderr":
@@ -736,6 +820,8 @@ def test_analysis_client_lifecycle(case, tmp_path):
     stdout = completed.stdout.decode(encoding)
     if case.startswith("no-fd-"):
         assert diagnostics.splitlines() == [b"engine diagnostic"]
+    if case == "inherited-stderr":
+        assert diagnostics == b"final engine diagnostic|close returned|tail diagnostic"
     if case.startswith(("interrupt-full-", "atexit-interrupt", "interrupt-query-")):
         # Python reports atexit callback failures without changing its exit code.
         assert stdout.splitlines() == ["interrupted and closed"], diagnostics.decode(errors="replace")
