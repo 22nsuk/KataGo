@@ -49,9 +49,11 @@ CASES = (
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX descriptors and fork"))
       for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs"))
-      for case in ("terminal-job-control", "terminal-worker-interrupt")),
+      for case in ("terminal-job-control", "terminal-worker-interrupt", "terminal-orphan-suspend",
+                   "terminal-shared-input", "terminal-isolated-input", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
-      for case in ("query-timeout", "inherited-stderr")),
+      for case in ("query-timeout", "inherited-stderr", "interrupt-wrapper-shared-exited")),
+    pytest.param("reap-diagnostics", marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper")),
     pytest.param("group-termination", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")),
     pytest.param("legacy-closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
@@ -230,7 +232,7 @@ def exercise(name, directory):
                 assert_closed(client)
         return
 
-    if name in ("terminal-job-control", "terminal-worker-interrupt"):
+    if name.startswith("terminal-"):
         import shlex
         import time
 
@@ -241,23 +243,55 @@ def exercise(name, directory):
             listener.listen()
             listener.settimeout(5)
             engine = directory / "engine.py"
+            if name.endswith("-input"):
+                exchange = """
+    with open('/dev/tty', 'rb', buffering=0) as tty:
+        try:
+            gate.sendall(tty.readline())
+        except OSError as err:
+            gate.sendall(f'errno={err.errno}\\n'.encode())
+    print('{}', flush=True)
+    if sys.stdin.readline():
+        gate.sendall(b'C')
+        gate.recv(1)  # Keep the second query pending for parent-only cancellation.
+"""
+            else:
+                exchange = """
+    while gate.recv(1) == b'?':
+        gate.sendall(b'!')
+    print('{}', flush=True)
+    gate.sendall(b'R')
+"""
             engine.write_text(
                 "import os, socket, sys\nsys.stdin.readline()\n"
                 f"with socket.create_connection({listener.getsockname()!r}) as gate:\n"
                 "    gate.sendall(f'{os.getppid()} {os.getpid()}\\n'.encode())\n"
-                "    gate.recv(1)\n"
-                "    print('{}', flush=True)\n"
-                "    gate.sendall(b'R')\n"
+                + exchange
             )
             launcher = directory / "katago"
             launcher.write_text('#!/bin/sh\nexec "$3" "$5"\n')
             launcher.chmod(0o755)
+            options = ", share_terminal=True" if name.startswith("terminal-shared-") else ""
             program = (
                 "import sys; sys.path.insert(0, sys.argv[1]); "
                 "from query_analysis_engine_example import KataGo; "
-                "client = KataGo(sys.argv[2], sys.executable, sys.argv[3]); "
+                f"client = KataGo(sys.argv[2], sys.executable, sys.argv[3]{options}); "
             )
-            if name == "terminal-worker-interrupt":
+            if name == "terminal-shared-input":
+                # Both clients and their owner can use the same shell job's
+                # controlling terminal while their protocol pipes stay open.
+                program += (
+                    "import signal, socket; second = KataGo(sys.argv[2], sys.executable, sys.argv[3], share_terminal=True); "
+                    "client.query_raw({}); "
+                    f"gate = socket.create_connection({listener.getsockname()!r}); "
+                    "gate.sendall(b'owner\\n'); "
+                    "gate.sendall(open('/dev/tty', 'rb', buffering=0).readline()); gate.close()\n"
+                    "try:\n    client.query_raw({})\n"
+                    "except KeyboardInterrupt:\n    assert client.katago.returncode == -signal.SIGKILL\n"
+                    "else:\n    raise AssertionError('query was not cancelled')\n"
+                    "second.query_raw({}); second.close(); client.close()"
+                )
+            elif name.endswith("worker-interrupt"):
                 # Only the main thread gets KeyboardInterrupt. Interpreter shutdown
                 # waits for the query worker, which needs the engine's stdout to close.
                 program += (
@@ -267,19 +301,53 @@ def exercise(name, directory):
                 )
             else:
                 program += "client.query_raw({}); client.close()"
-            command = [sys.executable, "-c", program, str(Path(analysis.__file__).parent), str(launcher), str(engine)]
+            owner_script = directory / "owner.py"
+            owner_script.write_text(program)
+            command = [sys.executable, str(owner_script), str(Path(analysis.__file__).parent), str(launcher), str(engine)]
             shell, terminal = os.forkpty()
             if shell == 0:
+                if name == "terminal-orphan-suspend":
+                    # No shell ancestor in this session can resume the job.
+                    os.execv(command[0], command)
                 os.execl("/bin/sh", "sh", "-i")
             owner = None
             try:
-                os.write(terminal, (shlex.join(command) + "\n").encode())
+                if name != "terminal-orphan-suspend":
+                    os.write(terminal, (shlex.join(command) + "\n").encode())
                 with listener.accept()[0] as gate, gate.makefile("rb") as events:
                     gate.settimeout(5)
                     owner, engine_pid = map(int, events.readline().split())
-                    if name == "terminal-worker-interrupt":
+                    if name == "terminal-shared-input":
+                        os.write(terminal, b"first\n")
+                        assert events.readline() == b"first\n"
+                        with listener.accept()[0] as host, host.makefile("rb") as inputs:
+                            host.settimeout(5)
+                            assert inputs.readline() == b"owner\n"
+                            os.write(terminal, b"owner\n")
+                            assert inputs.readline() == b"owner\n"
+                        assert events.read(1) == b"C"
+                        os.kill(owner, signal.SIGINT)
+                        assert events.read(1) == b"", "The directly launched engine survived cancellation"
+                        with listener.accept()[0] as second, second.makefile("rb") as inputs:
+                            second.settimeout(5)
+                            inputs.readline()  # The second launcher is ready to read.
+                            os.write(terminal, b"second\n")
+                            assert inputs.readline() == b"second\n"
+                    elif name == "terminal-isolated-input":
+                        assert events.readline() == f"errno={errno.EIO}\n".encode()
+                    elif name.endswith("worker-interrupt"):
                         os.write(terminal, b"\x03")  # Ctrl+C
                         assert events.read(1) == b"", "Engine survived Ctrl+C"
+                    elif name == "terminal-orphan-suspend":
+                        # Ctrl+Z is discarded by the default disposition in
+                        # this foreground job. Keep querying after delivery so
+                        # a delayed suspension cannot race the engine's exit.
+                        for _ in range(20):
+                            os.write(terminal, b"\x1a")
+                            gate.sendall(b"?")
+                            assert events.read(1) == b"!", "Engine stopped in an orphaned foreground job"
+                        gate.sendall(b"R")
+                        assert events.read(1) == b"R"
                     else:
                         os.write(terminal, b"\x1a")  # Ctrl+Z
                         deadline = time.monotonic() + 3
@@ -292,7 +360,8 @@ def exercise(name, directory):
                         os.write(terminal, b"fg\n")
                         gate.sendall(b"R")
                         assert events.read(1) == b"R", "Engine did not resume"
-                os.write(terminal, b"exit\n")
+                if name != "terminal-orphan-suspend":
+                    os.write(terminal, b"exit\n")
                 deadline = time.monotonic() + 5
                 while True:
                     done, status = os.waitpid(shell, os.WNOHANG)
@@ -302,7 +371,7 @@ def exercise(name, directory):
                     assert time.monotonic() < deadline, "Shell still waiting for foreground client"
                     time.sleep(0.01)
                 assert os.WIFEXITED(status)
-                if name == "terminal-worker-interrupt":
+                if name.endswith("worker-interrupt"):
                     assert os.WEXITSTATUS(status) > 0
                 else:
                     assert status == 0
@@ -345,6 +414,23 @@ if sys.stdin.readline():
                     client.close()
         finally:
             signal.signal(signal.SIGALRM, previous)
+        return
+
+    if name == "reap-diagnostics":
+        import ctypes
+
+        # Run in the isolated controller. Orphaned helpers would be adopted
+        # here instead of being reaped by init and concealing the leak.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+            raise OSError(ctypes.get_errno(), "could not become a child subreaper")
+        with engine_program("import sys; sys.stdin.readline(); print('{}')"):
+            for _ in range(12):
+                with new_client() as client:
+                    assert client.query_raw({}) == {}
+                assert_closed(client)
+                with pytest.raises(ChildProcessError):
+                    os.waitpid(-1, os.WNOHANG)
         return
 
     if name == "inherited-stderr":
@@ -430,6 +516,7 @@ sys.stderr.buffer.write(b'final engine diagnostic')
         return
 
     if name.startswith("interrupt-wrapper-"):
+        shared = name == "interrupt-wrapper-shared-exited"
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -440,7 +527,7 @@ sys.stderr.buffer.write(b'final engine diagnostic')
                 "sys.stdin.buffer.read(1)\n"
                 f"with socket.create_connection({listener.getsockname()!r}, timeout=10) as gate:\n"
                 "    gate.settimeout(None)\n"
-                "    gate.recv(1)\n"  # Keep stdout open until the test releases it.
+                "    if gate.recv(1): gate.sendall(b'R')\n"  # Hold stdout until released or killed.
             )
             if os.name == "nt":
                 wrapper = directory / "katago.cmd"
@@ -454,6 +541,7 @@ sys.stderr.buffer.write(b'final engine diagnostic')
             cancelled = Event()
             rescued = Event()
             engine_gone = Event()
+            engine_released = Event()
 
             def interrupt_when_engine_has_request():
                 with listener.accept()[0] as gate:
@@ -465,6 +553,13 @@ sys.stderr.buffer.write(b'final engine diagnostic')
                         os.kill(os.getpid(), signal.SIGINT)
                     if not cancelled.wait(5):
                         rescued.set()
+                    elif shared:
+                        # A launcher in the shared job may already have exited.
+                        # Its descendant can still hold stdout during cancellation.
+                        gate.settimeout(3)
+                        gate.sendall(b'R')
+                        if gate.recv(1) == b'R':
+                            engine_released.set()
                     else:
                         # The engine is blocked in recv(). Keep our end open until
                         # its death closes the connection independently of test cleanup.
@@ -478,7 +573,7 @@ sys.stderr.buffer.write(b'final engine diagnostic')
                             pass
 
             # Pass the fixture interpreter and script in the -config/-model slots.
-            with analysis.KataGo(str(wrapper), sys._base_executable, str(engine)) as client:
+            with analysis.KataGo(str(wrapper), sys._base_executable, str(engine), share_terminal=shared) as client:
                 sender = Thread(target=interrupt_when_engine_has_request)
                 sender.start()
                 try:
@@ -492,7 +587,10 @@ sys.stderr.buffer.write(b'final engine diagnostic')
                     cancelled.set()
                     sender.join()
             assert not rescued.is_set(), "Cancellation waited for the wrapper's child to close stdout"
-            assert engine_gone.is_set(), "The engine survived cancellation of its wrapper"
+            if shared:
+                assert engine_released.is_set(), "Cancellation reached a descendant in the shared shell job"
+            else:
+                assert engine_gone.is_set(), "The engine survived cancellation of its wrapper"
         return
 
     if name in ("example-result", "live-result"):
@@ -847,23 +945,29 @@ def test_analysis_client_lifecycle(case, tmp_path):
         ]
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows process creation")
-def test_interrupt_during_windows_process_creation():
+def test_interrupt_during_process_creation():
     with engine_program("import time; time.sleep(60)") as children:
         popen = subprocess.Popen
 
         def interrupt_before_return(*args, **kwargs):
             child = popen(*args, **kwargs)
-            # CreateProcess has succeeded, but the client has no Popen result yet.
-            interrupt_main()
+            # Process creation has succeeded, but the client has no Popen result yet.
+            if "--launch-in-job" in args[0] or "test-engine" in args[0]:
+                interrupt_main()
             return child
 
         with patch.object(subprocess, "Popen", side_effect=interrupt_before_return):
             with pytest.raises(KeyboardInterrupt):
-                new_client()
+                analysis.KataGo("test-engine", "", "", share_terminal=os.name == "posix")
         child, = children
         assert child.wait(timeout=2) != 0
         assert child.stdin.closed and child.stdout.closed
+
+
+@pytest.mark.skipif(os.name == "posix", reason="POSIX supports shared terminal jobs")
+def test_reject_shared_terminal():
+    with pytest.raises(ValueError, match="share_terminal requires POSIX"):
+        analysis.KataGo("test-engine", "", "", share_terminal=True)
 
 
 def windows_owner_at_launch(stage):

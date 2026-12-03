@@ -7,11 +7,18 @@ the json response.
 Use the client as a context manager to finish pending queries and reap the
 engine. Diagnostics go to the process's stderr in the engine's
 original encoding. Board displays and query results go to stdout.
-An interrupted query terminates the engine's Windows job or POSIX process
-group. On POSIX a guard stops that group if the client process dies. Launch
-scripts should keep the engine in their process group. Terminal interrupts,
+By default, an interrupted query terminates the engine's Windows job or POSIX
+process group. On POSIX a guard stops that group if the client process dies.
+Launch scripts should keep the engine in their process group. Terminal interrupts,
 suspends and resumes reach the engine with the client. A forked Python worker
 that needs an engine should open its own client.
+
+A terminal read from the default isolated POSIX group fails with EIO. For a
+launcher that prompts on /dev/tty, pass share_terminal=True (or -share-terminal
+on the command line) to join the caller's terminal job.
+Cancellation stops the directly launched process. Have the launcher exec the
+engine after prompting. In shared mode, abrupt owner death closes the protocol
+pipes and cleanup of any surviving process is up to the terminal job.
 """
 
 import argparse
@@ -23,7 +30,7 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 
 def _relay_terminal_signals(diagnostic_fd):
@@ -31,7 +38,7 @@ def _relay_terminal_signals(diagnostic_fd):
     # Python thread is not the one waiting for the engine. The guard stays
     # responsive to owner death while the private engine group is suspended.
     watched = {signal.SIGINT, signal.SIGTSTP, signal.SIGCONT, signal.SIGCHLD}
-    owner_signals = {signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM}
+    owner_signals = {signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM, signal.SIGTTIN}
     signal.pthread_sigmask(signal.SIG_BLOCK, watched | owner_signals)
     for signum in watched:
         signal.signal(signum, signal.SIG_DFL)
@@ -48,6 +55,21 @@ def _relay_terminal_signals(diagnostic_fd):
             if os.waitpid(guard, os.WNOHANG)[0] == guard:
                 os._exit(0)
         else:
+            if received == signal.SIGTSTP:
+                # The terminal still sends SIGTSTP to an orphaned foreground
+                # group, but the kernel discards its default stop action. Let
+                # a child in this same group test that action before relaying
+                # it to the engine, whose private group is not orphaned.
+                probe = os.fork()
+                if probe == 0:
+                    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTSTP})
+                    os.kill(os.getpid(), signal.SIGTSTP)
+                    os._exit(0)
+                _, status = os.waitpid(probe, os.WUNTRACED)
+                if not os.WIFSTOPPED(status):
+                    continue
+                os.kill(probe, signal.SIGKILL)
+                os.waitpid(probe, 0)
             os.killpg(guard, received)
 
 
@@ -88,16 +110,23 @@ def _forward_posix_diagnostics(source, finish):
         while remaining:
             remaining -= forward(min(remaining, 65536))
 
+    # POLLHUP on this pipe means all writers are gone. Drain any last bytes
+    # before acknowledging EOF; only a live writer needs a tail forwarder.
+    eof = bool(dict(poller.poll(0)).get(source, 0) & select.POLLHUP)
+    if eof:
+        while forward(65536):
+            pass
     os.close(finish)
     try:
-        os.write(1, b"D")
+        os.write(1, b"F" if eof else b"T")
     except BrokenPipeError:
         return  # Owner died or cancelled; the guard will stop the group.
     os.close(1)
     # Writers that outlive a graceful close retain a functioning stderr.
     # This process now owns only their log stream and the downstream sink.
-    while forward(65536):
-        pass
+    if not eof:
+        while forward(65536):
+            pass
 
 
 def _guard_posix_group(diagnostic_fd):
@@ -109,7 +138,8 @@ def _guard_posix_group(diagnostic_fd):
         # Reap a forwarder that finishes early, even while the engine is live.
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)
         wake_read, wake_write = os.pipe()
-        if os.fork() == 0:
+        forwarder = os.fork()
+        if forwarder == 0:
             os.close(0)
             os.close(wake_write)
             _forward_posix_diagnostics(diagnostic_fd, wake_read)
@@ -125,9 +155,18 @@ def _guard_posix_group(diagnostic_fd):
             os.close(1)  # Only the forwarder can acknowledge delivery.
             if os.read(0, 1) != b"D":
                 return
+            # Reap the ordinary EOF case ourselves from here on. A forwarder
+            # that reached EOF earlier may already have been reaped by SIG_IGN.
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
             os.close(wake_write)
         # Keep watching for owner death even if diagnostic delivery is blocked.
-        finished = os.read(0, 1) == b"F"
+        release = os.read(0, 1)
+        finished = release in (b"F", b"T")
+        if release == b"F" and diagnostic_fd >= 0:
+            try:
+                os.waitpid(forwarder, 0)
+            except ChildProcessError:
+                pass  # Already reaped before the flush request.
     finally:
         if not finished:
             os.killpg(0, signal.SIGKILL)
@@ -190,15 +229,14 @@ if __name__ == "__main__" and os.name == "nt" and sys.argv[1:2] == ["--launch-in
 import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
+from threading import current_thread, main_thread
 from typing import Tuple, List, Optional, Union, Literal, Any, Dict
 
 if os.name == "nt":
     import _winapi
     import ctypes
     from ctypes import wintypes
-    from contextlib import contextmanager
     import msvcrt
-    from threading import current_thread, main_thread
 
     _PIPE_NOWAIT = 1
 
@@ -315,9 +353,28 @@ def _popen_posix(command, pgid=None, **options):
         return process
 
 
+@contextmanager
+def _defer_launch_sigint():
+    # Acquire the child and its pipes before handling a pending Ctrl+C.
+    handler = signal.getsignal(signal.SIGINT)
+    if current_thread() is not main_thread() or not callable(handler):
+        yield
+        return
+    pending = []
+    try:
+        signal.signal(signal.SIGINT, lambda signum, frame: pending.append((signum, frame)))
+        yield
+    finally:
+        signal.signal(signal.SIGINT, handler)
+        for signum, frame in pending:
+            handler(signum, frame)
+
+
 class _PosixGroup:
-    def __init__(self):
+    def __init__(self, share_terminal):
         self.guard = None
+        self.share_terminal = share_terminal
+        self.direct_process = None
 
     def launch(self, command):
         # The guard runs separately from the engine launcher. Its
@@ -334,31 +391,51 @@ class _PosixGroup:
                 read_fd = diagnostics.fileno()
 
             self.forwarding_diagnostics = read_fd >= 0
-            self.guard = _popen_posix(
-                [*_posix_helper("--guard-posix-group"), str(read_fd)],
-                pass_fds=(read_fd,) if read_fd >= 0 else (),
-            )
-            group = self.guard.stdout.readline()
-            if not group:
-                raise RuntimeError("Could not start the analysis process group")
+            if not self.share_terminal or self.forwarding_diagnostics:
+                self.guard = _popen_posix(
+                    [*_posix_helper("--guard-posix-group"), str(read_fd)],
+                    pass_fds=(read_fd,) if read_fd >= 0 else (),
+                )
+                group = self.guard.stdout.readline()
+                if not group:
+                    raise RuntimeError("Could not start the analysis process group")
+            if self.share_terminal:
+                with _defer_launch_sigint():
+                    self.direct_process = _popen_posix(command, **options)
+                return self.direct_process
+
+            # A private background group can't read the controlling terminal.
+            # Let such a read fail with EIO rather than suspending the engine.
+            blocked = {signal.SIGTTIN}
             if os.isatty(2):
-                # The engine has a private group even when the client is in
-                # the foreground. TOSTOP must not suspend it on a log write.
-                mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
-                setup.callback(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
+                blocked.add(signal.SIGTTOU)  # Allow diagnostics even with TOSTOP.
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+            setup.callback(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
             return _popen_posix(command, int(group), **options)
 
     def terminate(self):
-        self.guard.stdin.close()
+        if self.direct_process is not None:
+            self.direct_process.kill()
+        if self.guard is not None:
+            self.guard.stdin.close()
 
     def finish(self):
+        if self.guard is None:
+            return
+        release = b"F"
         if self.forwarding_diagnostics:
             self.guard.stdin.write(b"D")
-            if self.guard.stdout.read(1) != b"D":
+            # The reader reports whether it finished or must follow a tail writer.
+            release = self.guard.stdout.read(1)
+            if release not in (b"F", b"T"):
                 raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
-        self.guard.stdin.write(b"F")
+        self.guard.stdin.write(release)
 
     def close(self):
+        if self.direct_process is not None and self.direct_process.returncode is None:
+            # Construction may have unwound before the owner acquired Popen.
+            with self.direct_process:
+                self.direct_process.kill()
         if self.guard is not None:
             with self.guard:
                 self.guard.stdin.close()
@@ -387,12 +464,15 @@ def _popen_in_group(command, pgid, **options):
 
 class KataGo:
 
-    def __init__(self, katago_path: str, config_path: str, model_path: str, additional_args: List[str] = []):
+    def __init__(self, katago_path: str, config_path: str, model_path: str, additional_args: List[str] = [],
+                 *, share_terminal: bool = False):
+        if share_terminal and os.name != "posix":
+            raise ValueError("share_terminal requires POSIX terminal job control")
         self.query_counter = 0
         self._owner_pid = os.getpid()
         self._closed = False
         command = [katago_path, "analysis", "-config", config_path, "-model", model_path, *additional_args]
-        self._group = _WindowsJob() if os.name == "nt" else _PosixGroup()
+        self._group = _WindowsJob() if os.name == "nt" else _PosixGroup(share_terminal)
         try:
             self.katago = self._group.launch(command)
             if os.name == "nt":
@@ -422,6 +502,9 @@ class KataGo:
             # The launcher may already have exited while its engine is still running.
             with self.katago:
                 self._group.terminate()
+                # On POSIX the guard receives the cancellation asynchronously.
+                # Keep stdin open until termination so EOF cannot race the kill.
+                self.katago.wait()
         finally:
             self._release_group()
 
@@ -505,23 +588,6 @@ class KataGo:
 
 if os.name == "nt":
     _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-
-
-    @contextmanager
-    def _defer_launch_sigint():
-        # Finish acquiring the process and pipe handles before handling Ctrl+C.
-        handler = signal.getsignal(signal.SIGINT)
-        if current_thread() is not main_thread() or not callable(handler):
-            yield
-            return
-        pending = []
-        try:
-            signal.signal(signal.SIGINT, lambda signum, frame: pending.append((signum, frame)))
-            yield
-        finally:
-            signal.signal(signal.SIGINT, handler)
-            for signum, frame in pending:
-                handler(signum, frame)
 
 
     def _function(name, result, *arguments):
@@ -657,10 +723,17 @@ if __name__ == "__main__":
         help="Path to neural network .bin.gz file",
         required=True,
     )
+    if os.name == "posix":
+        parser.add_argument(
+            "-share-terminal", action="store_true",
+            help="Let the launcher read /dev/tty. Cancellation stops the directly launched process. "
+                 "A launcher script should exec the engine after prompting.",
+        )
     args = vars(parser.parse_args())
     print(args, flush=True)
 
-    with KataGo(args["katago_path"], args["config_path"], args["model_path"]) as katago:
+    with KataGo(args["katago_path"], args["config_path"], args["model_path"],
+                share_terminal=args.get("share_terminal", False)) as katago:
         board = sgfmill.boards.Board(19)
         komi = 6.5
         moves = [("b",(3,3))]
