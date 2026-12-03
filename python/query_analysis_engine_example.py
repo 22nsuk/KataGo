@@ -10,8 +10,9 @@ original encoding. Board displays and query results go to stdout.
 By default, an interrupted query terminates the engine's Windows job or POSIX
 process group. On POSIX a guard stops that group if the client process dies.
 Launch scripts should keep the engine in their process group. Job termination,
-interrupt, suspend and resume signals reach the engine with the client. A forked
-Python worker that needs an engine should open its own client.
+interrupt, suspend and resume signals reach the engine with the client, as do
+SIGUSR1 and SIGUSR2 on POSIX. A forked Python worker that needs an engine
+should open its own client.
 
 A terminal read from the default isolated POSIX group fails with EIO. For a
 launcher that prompts on /dev/tty, pass share_terminal=True (or -share-terminal
@@ -32,6 +33,9 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 
+if os.name == "posix":
+    _TERMINAL_STOPS = {signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU}
+
 
 def _signal_child(pid, signum):
     # Only used for children we still own and have not yet reaped.
@@ -41,29 +45,24 @@ def _signal_child(pid, signum):
         pass
 
 
-def _relay_job(lifetime, ready, notify, relay_signals):
-    # Stay in the caller's job. Its signals and actual stop transitions are
-    # observed by the guard. Our child reserves the engine PGID in this session
-    # even when a launcher exits before its descendants.
-    group = os.fork()
-    if group == 0:
-        os.close(ready)
-        notify.close()
-        os.setpgid(0, 0)
-        os.read(lifetime, 1)  # Held open by the guard, independently of the relay.
-        os._exit(0)
+def _start_job_member(events, notify, diagnostic_fd, *, relay_signals=()):
+    import select
+
+    pid = os.fork()
+    if pid:
+        return pid
     try:
-        os.setpgid(group, group)
-        os.write(ready, str(group).encode())
-        os.close(ready)
-        signal.set_wakeup_fd(notify.fileno())
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, relay_signals)
-        os.read(lifetime, 1)
+        events.close()
+        os.closerange(0, 3)
+        if diagnostic_fd >= 3:
+            os.close(diagnostic_fd)
+        if relay_signals:
+            signal.set_wakeup_fd(notify.fileno())
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, relay_signals)
+        # EOF if the guard exits. Only the relay handles job signals.
+        select.select([notify], [], [])
     finally:
-        # Hold the PID until the guard is done with it. A directly suspended
-        # group holder must also exit on a successful release.
-        _signal_child(group, signal.SIGKILL)
-        os.waitpid(group, 0)
+        os._exit(0)
 
 
 def _forward_job_signals(relay, group, signals, job_signals, stopped):
@@ -141,64 +140,45 @@ def _forward_posix_diagnostics(source, finish):
             pass
 
 
-def _guard_posix_group(diagnostic_fd):
+def _guard_posix_group(diagnostic_fd, handled_stops):
     """Own the group until the client finishes or its control pipe disappears."""
     import select
     import socket
 
-    job_signals = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGCONT}
-    terminal_stops = {signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU}
-    relay_signals = job_signals | terminal_stops
-    signal.pthread_sigmask(signal.SIG_BLOCK, relay_signals | {signal.SIGCHLD})
-    for signum in terminal_stops:
-        signal.signal(signum, signal.SIG_DFL)
+    job_signals = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM,
+                   signal.SIGUSR1, signal.SIGUSR2, signal.SIGCONT}
+    relay_signals = job_signals | _TERMINAL_STOPS
+    inherited_mask = signal.pthread_sigmask(signal.SIG_BLOCK, relay_signals | {signal.SIGCHLD})
+    # Mirror a kernel stop only for default, unblocked terminal signals.
+    # Otherwise pass the original signal for the engine to handle itself.
+    job_signals.update(handled_stops, _TERMINAL_STOPS & inherited_mask)
     for signum in job_signals | {signal.SIGCHLD}:
         signal.signal(signum, lambda *_: None)
 
     # The relay drops events before closing stdio, including when this first
     # socket reused an already closed stderr.
     events, notify = socket.socketpair()
-    lifetime, release_group = os.pipe()
-    group_read, group_write = os.pipe()
     notify.setblocking(False)
-    relay = os.fork()
-    if relay == 0:
-        os.close(release_group)
-        os.close(group_read)
-        events.close()
-        os.closerange(0, 3)
-        if diagnostic_fd >= 3:
-            os.close(diagnostic_fd)
-        _relay_job(lifetime, group_write, notify, relay_signals)
-        os._exit(0)
-
-    os.close(lifetime)
-    os.close(group_write)
-    # Outside both jobs, the guard can kill even a directly stopped engine
-    # group. A parent in a different session preserves the shell job's native
-    # orphaned-group semantics for terminal-generated SIGTSTP.
-    os.setsid()
     group = None
+    relay = None
     forwarder = None
     wake_write = None
     release = b""
     try:
+        # Owning the group leader pins its PID until cleanup even if the
+        # relay dies. Only the owner's control pipe decides release or cancel.
+        group = _start_job_member(events, notify, diagnostic_fd)
+        os.setpgid(group, group)
+        relay = _start_job_member(events, notify, diagnostic_fd, relay_signals=relay_signals)
+        # Supervise stopped groups without changing shell-job orphan semantics.
+        os.setsid()
         poller = select.poll()
         poller.register(0, select.POLLIN)
-        with os.fdopen(group_read, "rb", buffering=0) as group_id:
-            poller.register(group_id, select.POLLIN)
-            if 0 in dict(poller.poll()):
-                return  # Owner cancelled before the group was ready.
-            # The relay publishes its PGID in one atomic write. It may be
-            # suspended immediately afterwards, before it closes the pipe.
-            group = int(group_id.read(32))
-            poller.unregister(group_id)
         if diagnostic_fd >= 0:
             wake_read, wake_write = os.pipe()
             forwarder = os.fork()
             if forwarder == 0:
                 try:
-                    os.close(release_group)
                     events.close()
                     notify.close()
                     os.close(0)
@@ -226,10 +206,10 @@ def _guard_posix_group(diagnostic_fd):
                 wake_write = None
             if events.fileno() in ready:
                 signals = events.recv(4096)
-                stopped = _forward_job_signals(relay, group, signals, job_signals, stopped)
-                if stopped is None:
-                    relay = None
-                    break
+                if relay is not None:
+                    stopped = _forward_job_signals(relay, group, signals, job_signals, stopped)
+                    if stopped is None:
+                        relay = None
                 if forwarder is not None and os.waitpid(forwarder, os.WNOHANG)[0]:
                     forwarder = None
     finally:
@@ -241,11 +221,10 @@ def _guard_posix_group(diagnostic_fd):
                 os.killpg(group, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        os.close(release_group)
-        if relay is not None:
-            # A stopped relay must run once to reap the group holder.
-            _signal_child(relay, signal.SIGCONT)
-            os.waitpid(relay, 0)
+        for member in (relay, group):
+            if member is not None:
+                _signal_child(member, signal.SIGKILL)
+                os.waitpid(member, 0)
         if forwarder is not None and release != b"T":
             if cancelled:
                 _signal_child(forwarder, signal.SIGKILL)
@@ -273,7 +252,7 @@ def _posix_helper(mode):
 # Internal subprocesses need only the standard library.
 if __name__ == "__main__" and os.name == "posix":
     if sys.argv[1:2] == ["--guard-posix-group"]:
-        _guard_posix_group(int(sys.argv[2]))
+        _guard_posix_group(int(sys.argv[2]), map(int, sys.argv[3:]))
         sys.exit(0)
     if sys.argv[1:2] == ["--exec-in-group"]:
         _exec_in_group(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:])
@@ -469,9 +448,13 @@ class _PosixGroup:
 
             self.forwarding_diagnostics = read_fd >= 0
             if not self.share_terminal or self.forwarding_diagnostics:
+                # exec discards caught signal handlers. Give the relay the
+                # launcher's stop dispositions before starting its interpreter.
+                handled_stops = [str(int(sig)) for sig in _TERMINAL_STOPS
+                                 if signal.getsignal(sig) != signal.SIG_DFL]
                 with _defer_launch_sigint():
                     self.guard = _popen_posix(
-                        [*_posix_helper("--guard-posix-group"), str(read_fd)],
+                        [*_posix_helper("--guard-posix-group"), str(read_fd), *handled_stops],
                         pass_fds=(read_fd,) if read_fd >= 0 else (),
                     )
                 group = self.guard.stdout.readline()
@@ -706,6 +689,7 @@ if os.name == "nt":
 
     class _WindowsJob:
         def __init__(self):
+            self.process = None
             handle = _create_job(None, None)
             if not handle:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -741,10 +725,10 @@ if os.name == "nt":
                 handle = child.fileno()
                 os.set_handle_inheritable(handle, True)
                 startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
-                process = None
+                engine = None
                 try:
                     with _defer_launch_sigint():
-                        process = subprocess.Popen(
+                        self.process = process = subprocess.Popen(
                             [sys._base_executable, "-I", "-S", os.path.abspath(__file__),
                              "--launch-in-job", str(handle)], startupinfo=startup,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
@@ -758,24 +742,26 @@ if os.name == "nt":
                         raise ctypes.WinError(-pid)
                     # The helper retains the launcher handle until owner.close().
                     access = 0x100000 | 0x1000 | 0x0001  # SYNCHRONIZE, QUERY_LIMITED_INFORMATION, TERMINATE
-                    engine = subprocess.Handle(_winapi.OpenProcess(access, False, pid))
+                    with _defer_launch_sigint():
+                        engine = subprocess.Handle(_winapi.OpenProcess(access, False, pid))
                     owner.close()
                     process.wait()
+                    # Transfer the real engine to the Popen that owns its pipes.
+                    with _defer_launch_sigint():
+                        process._handle.Close()
+                        process._handle = engine
+                        engine = None
+                        process.pid = pid
+                        process.args = command
+                        process.returncode = None
+                    return process
                 except BaseException:
+                    if engine is not None:
+                        engine.Close()
                     self.terminate()
-                    if process is not None:
-                        with process:
-                            process.kill()  # Assignment itself may have failed.
+                    if self.process is not None:
+                        self.process.kill()  # Assignment itself may have failed.
                     raise
-
-            # Popen owns the protocol streams. Hand its wait/poll/kill operations
-            # the real launcher's handle before exposing it to any caller.
-            process._handle.Close()
-            process._handle = engine
-            process.pid = pid
-            process.args = command
-            process.returncode = None
-            return process
 
         def terminate(self):
             if not _terminate_job(self._handle, 1):
@@ -783,6 +769,12 @@ if os.name == "nt":
 
         def close(self):
             self._handle.Close()
+            if self.process is not None:
+                # Also finish a launch that unwound before the client acquired
+                # its Popen. Cache the exit status before releasing the handle.
+                with self.process:
+                    pass
+                self.process._handle.Close()
 
 
 if __name__ == "__main__":

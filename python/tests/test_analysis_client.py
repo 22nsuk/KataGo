@@ -26,6 +26,9 @@ import sgfmill.boards
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    if sys.argv[1:2] == ["blocked-suspend"]:
+        # Set the mask before numerical libraries start their worker threads.
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTSTP})
 
 import genrandomposes
 import query_analysis_engine_example as analysis
@@ -55,9 +58,12 @@ CASES = (
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
       for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "inherited-stderr", "interrupt-wrapper-shared-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
-      for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation", "interrupt-engine-creation")),
+      for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation",
+                   "interrupt-engine-creation", "lost-relay")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups"))
-      for case in ("group-termination", "stopped-engine-cancel", "stopped-engine-owner-death", "handled-SIGTERM", "handled-SIGHUP", "handled-SIGQUIT")),
+      for case in ("group-termination", "stopped-engine-cancel", "stopped-engine-owner-death",
+                   "handled-SIGTERM", "handled-SIGHUP", "handled-SIGQUIT", "handled-SIGUSR1", "handled-SIGUSR2", "handled-SIGTSTP",
+                   "ignored-suspend", "blocked-suspend")),
     pytest.param("legacy-closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("file-size-limit", marks=pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires SIGXFSZ")),
@@ -161,6 +167,9 @@ def assert_closed(client):
     assert client.katago.returncode is not None, "Child was not reaped"
     assert client.katago.stdin.closed and client.katago.stdout.closed
     assert client.katago.stderr is None, "Client unexpectedly owns a diagnostic pipe"
+    if os.name == "nt":
+        assert client.katago._handle.closed, "Closed client retained the engine process handle"
+        assert client.katago.wait(timeout=0) == client.katago.returncode
 
 
 class StreamProxy:
@@ -493,6 +502,35 @@ if sys.stdin.readline():
                 os.waitpid(-1, os.WNOHANG)
         return
 
+    if name == "lost-relay":
+        import time
+
+        become_child_subreaper()
+        with engine_program("import sys\nfor line in sys.stdin: print(line, end='', flush=True)"):
+            for cancel in (False, True):
+                client = new_client()
+                try:
+                    assert client.query_raw({}) == {}
+                    guard = client._group.guard.pid
+                    children = Path(f"/proc/{guard}/task/{guard}/children").read_text().split()
+                    relay, = (int(pid) for pid in children if os.getpgid(int(pid)) == os.getpgrp())
+                    os.kill(relay, signal.SIGKILL)
+                    deadline = time.monotonic() + 3
+                    while Path(f"/proc/{relay}").exists():
+                        assert time.monotonic() < deadline, "Guard did not reap the relay"
+                        time.sleep(0.01)
+                    assert client.query_raw({"id": 2}) == {"id": 2}
+                    if cancel:
+                        with pytest.raises(KeyboardInterrupt), client:
+                            raise KeyboardInterrupt
+                finally:
+                    client.close()
+                assert_closed(client)
+                assert client.katago.returncode == (-signal.SIGKILL if cancel else 0)
+                with pytest.raises(ChildProcessError):
+                    os.waitpid(-1, os.WNOHANG)
+        return
+
     if name in ("reap-diagnostics", "reap-cancelled-diagnostics"):
         become_child_subreaper()
         with engine_program("import sys; sys.stdin.readline(); print('{}', flush=True); sys.stdin.read()"):
@@ -555,6 +593,27 @@ sys.stderr.buffer.write(b'final engine diagnostic')
             os.dup2(saved, 2)
             os.close(saved)
             os.close(write_fd)
+        return
+
+    if name in ("ignored-suspend", "blocked-suspend"):
+        os.setpgid(0, 0)
+        if name == "ignored-suspend":
+            signal.signal(signal.SIGTSTP, signal.SIG_IGN)
+
+        def timed_out(sig, frame):
+            raise TimeoutError("Engine stopped while the owner kept running")
+
+        signal.signal(signal.SIGALRM, timed_out)
+        with engine_program("import sys\nfor line in sys.stdin: print(line, end='', flush=True)"):
+            with new_client() as client:
+                assert client.query_raw({}) == {}
+                signal.alarm(3)
+                try:
+                    for i in range(50):
+                        os.killpg(os.getpgrp(), signal.SIGTSTP)
+                        assert client.query_raw({"id": i}) == {"id": i}
+                finally:
+                    signal.alarm(0)
         return
 
     if name.startswith("handled-"):
@@ -1165,6 +1224,33 @@ def test_interrupt_during_process_creation():
 def test_reject_shared_terminal():
     with pytest.raises(ValueError, match="share_terminal requires POSIX"):
         analysis.KataGo("test-engine", "", "", share_terminal=True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows engine handle handoff")
+def test_interrupt_after_opening_engine_handle():
+    import _winapi
+
+    open_process = _winapi.OpenProcess
+    opened = []
+
+    def interrupt_after_open(*args):
+        handle = open_process(*args)
+        opened.append(handle)
+        interrupt_main()
+        return handle
+
+    with engine_program("import sys; sys.stdin.read()") as children:
+        with patch.object(_winapi, "OpenProcess", side_effect=interrupt_after_open):
+            with pytest.raises(KeyboardInterrupt) as interrupted:
+                new_client()
+        # Keep the exception (including the launch frame) and Popen alive.
+        assert interrupted.value is not None
+        child, = children
+        assert child._handle.closed and child.returncode is not None
+        engine, = opened
+        with pytest.raises(OSError) as invalid:
+            os.get_handle_inheritable(engine)
+        assert invalid.value.winerror == 6  # ERROR_INVALID_HANDLE
 
 
 def windows_owner_at_launch(stage):
