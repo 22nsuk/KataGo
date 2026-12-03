@@ -50,7 +50,8 @@ CASES = (
       for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs"))
       for case in ("terminal-job-control", "terminal-forced-stop", "terminal-stopped-owner-death", "terminal-worker-interrupt", "terminal-orphan-suspend",
-                   "terminal-shared-input", "terminal-isolated-input", "terminal-shared-worker-interrupt")),
+                   "terminal-background-read", "terminal-background-write", "terminal-shared-input",
+                   "terminal-isolated-input", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
       for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "inherited-stderr", "interrupt-wrapper-shared-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
@@ -248,7 +249,8 @@ def exercise(name, directory):
         import shlex
         import time
 
-        # An interactive shell assigns the client a foreground process group.
+        background = name.startswith("terminal-background-")
+        # An interactive shell assigns the client its own job.
         # The engine reports its identity only after the query is in progress.
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -274,6 +276,10 @@ def exercise(name, directory):
     print('{}', flush=True)
     gate.sendall(b'R')
 """
+                if background:
+                    # Complete a warmup query so terminal access occurs only
+                    # once the engine is running. Wait for a query after fg.
+                    exchange = "    print('{}', flush=True)\n    assert sys.stdin.readline()\n" + exchange
             engine.write_text(
                 "import os, socket, sys\nsys.stdin.readline()\n"
                 f"with socket.create_connection({listener.getsockname()!r}) as gate:\n"
@@ -303,6 +309,13 @@ def exercise(name, directory):
                     "else:\n    raise AssertionError('query was not cancelled')\n"
                     "second.query_raw({}); second.close(); client.close()"
                 )
+            elif background:
+                program += "client.query_raw({}); "
+                if name == "terminal-background-read":
+                    program += "assert open('/dev/tty', 'rb', buffering=0).readline() == b'resume\\n'; "
+                else:
+                    program += "import os; os.write(2, b'background output\\n'); "
+                program += "client.query_raw({}); client.close()"
             elif name.endswith("worker-interrupt"):
                 # Only the main thread gets KeyboardInterrupt. Interpreter shutdown
                 # waits for the query worker, which needs the engine's stdout to close.
@@ -325,7 +338,12 @@ def exercise(name, directory):
             owner = None
             try:
                 if name != "terminal-orphan-suspend":
-                    os.write(terminal, (shlex.join(command) + "\n").encode())
+                    line = shlex.join(command)
+                    if background:
+                        line += " &"
+                        if name == "terminal-background-write":
+                            line = "stty tostop; " + line
+                    os.write(terminal, (line + "\n").encode())
                 with listener.accept()[0] as gate, gate.makefile("rb") as events:
                     gate.settimeout(5)
                     owner, engine_pid = map(int, events.readline().split())
@@ -363,7 +381,7 @@ def exercise(name, directory):
                     else:
                         if name == "terminal-job-control":
                             os.write(terminal, b"\x1a")  # Ctrl+Z
-                        else:
+                        elif not background:
                             os.killpg(owner, signal.SIGSTOP)
                         deadline = time.monotonic() + 3
                         while True:
@@ -377,6 +395,8 @@ def exercise(name, directory):
                             assert events.read(1) == b"", "Stopped engine survived owner death"
                         else:
                             os.write(terminal, b"fg\n")
+                            if name == "terminal-background-read":
+                                os.write(terminal, b"resume\n")
                             gate.sendall(b"R")
                             assert events.read(1) == b"R", "Engine did not resume"
                 if name == "terminal-stopped-owner-death":

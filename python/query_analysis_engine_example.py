@@ -41,7 +41,7 @@ def _signal_child(pid, signum):
         pass
 
 
-def _relay_job(lifetime, ready, notify, job_signals):
+def _relay_job(lifetime, ready, notify, relay_signals):
     # Stay in the caller's job. Its signals and actual stop transitions are
     # observed by the guard. Our child reserves the engine PGID in this session
     # even when a launcher exits before its descendants.
@@ -57,7 +57,7 @@ def _relay_job(lifetime, ready, notify, job_signals):
         os.write(ready, str(group).encode())
         os.close(ready)
         signal.set_wakeup_fd(notify.fileno())
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, job_signals | {signal.SIGTSTP})
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, relay_signals)
         os.read(lifetime, 1)
     finally:
         # Hold the PID until the guard is done with it. A directly suspended
@@ -77,7 +77,9 @@ def _forward_job_signals(relay, group, signals, job_signals, stopped):
             return None  # Relay exited and was reaped.
         stopped = os.WIFSTOPPED(status)
         if stopped:
-            os.killpg(group, os.WSTOPSIG(status))
+            # Mirror the stopped state even when the isolated engine masks
+            # the terminal I/O signal that stopped the caller's job.
+            os.killpg(group, signal.SIGSTOP)
     for signum in signals:
         if signum in job_signals and (signum != signal.SIGCONT or not stopped):
             os.killpg(group, signum)
@@ -145,9 +147,10 @@ def _guard_posix_group(diagnostic_fd):
     import socket
 
     job_signals = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGCONT}
-    blocked = job_signals | {signal.SIGCHLD, signal.SIGTSTP, signal.SIGTTIN}
-    signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
-    for signum in (signal.SIGTSTP, signal.SIGTTIN):
+    terminal_stops = {signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU}
+    relay_signals = job_signals | terminal_stops
+    signal.pthread_sigmask(signal.SIG_BLOCK, relay_signals | {signal.SIGCHLD})
+    for signum in terminal_stops:
         signal.signal(signum, signal.SIG_DFL)
     for signum in job_signals | {signal.SIGCHLD}:
         signal.signal(signum, lambda *_: None)
@@ -166,7 +169,7 @@ def _guard_posix_group(diagnostic_fd):
         os.closerange(0, 3)
         if diagnostic_fd >= 3:
             os.close(diagnostic_fd)
-        _relay_job(lifetime, group_write, notify, job_signals)
+        _relay_job(lifetime, group_write, notify, relay_signals)
         os._exit(0)
 
     os.close(lifetime)
