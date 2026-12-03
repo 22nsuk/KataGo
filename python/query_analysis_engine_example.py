@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, contextmanager
+from threading import RLock, Thread, current_thread, main_thread
 
 if os.name == "posix":
     _TERMINAL_STOPS = {signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU}
@@ -85,7 +86,7 @@ def _forward_job_signals(relay, group, signals, job_signals, stopped):
     return stopped
 
 
-def _forward_posix_diagnostics(source, finish):
+def _forward_posix_diagnostics(source, finish, status):
     import array
     import fcntl
     import select
@@ -114,8 +115,8 @@ def _forward_posix_diagnostics(source, finish):
         if not forward(65536):
             break
     else:
-        # The launcher exited and stdout reached EOF. A detached descendant
-        # may retain stderr. Only bytes already queued belong to this flush.
+        # A protocol failure or a detached descendant can leave stderr open.
+        # Only bytes already queued belong to this flush.
         queued = array.array("i", [0])
         fcntl.ioctl(source, termios.FIONREAD, queued)
         remaining = queued[0]
@@ -129,15 +130,23 @@ def _forward_posix_diagnostics(source, finish):
         while forward(65536):
             pass
     try:
-        os.write(1, b"F" if eof else b"T")
+        status.write(b"F" if eof else b"T")
     except BrokenPipeError:
         return  # Owner died or cancelled; the guard will stop the group.
-    os.close(1)
     if not eof:
-        # A surviving tail reader only needs its log stream and sink.
-        os.close(finish)
         while forward(65536):
             pass
+
+
+def _run_diagnostic_forwarder(source, finish, status):
+    try:
+        _forward_posix_diagnostics(source, finish, status)
+    except BaseException:
+        status.close()  # Unblock a client waiting for the flush acknowledgement.
+        raise
+    finally:
+        os.close(source)
+        os.close(finish)
 
 
 def _guard_posix_group(diagnostic_fd, handled_stops):
@@ -164,6 +173,7 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
     forwarder = None
     wake_write = None
     release = b""
+    status = io.FileIO(1, "wb")
     try:
         # Owning the group leader pins its PID until cleanup even if the
         # relay dies. Only the owner's control pipe decides release or cancel.
@@ -176,23 +186,13 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
         poller.register(0, select.POLLIN)
         if diagnostic_fd >= 0:
             wake_read, wake_write = os.pipe()
-            forwarder = os.fork()
-            if forwarder == 0:
-                try:
-                    events.close()
-                    notify.close()
-                    os.close(0)
-                    os.close(wake_write)
-                    _forward_posix_diagnostics(diagnostic_fd, wake_read)
-                except BaseException:
-                    os._exit(1)
-                os._exit(0)
-            os.close(wake_read)
-            os.close(diagnostic_fd)
+            forwarder = Thread(target=_run_diagnostic_forwarder, args=(diagnostic_fd, wake_read, status), daemon=True)
+            forwarder.start()
         signal.set_wakeup_fd(notify.fileno())
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
-        os.write(1, f"{group}\n".encode())
-        os.close(1)  # Only the forwarder can acknowledge delivery.
+        # The owner still holds the diagnostic writer and starts the engine
+        # only after reading this line, so no flush ack can precede it.
+        status.write(f"{group}\n".encode())
         poller.register(events, select.POLLIN)
         stopped = False
         while True:
@@ -210,8 +210,6 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
                     stopped = _forward_job_signals(relay, group, signals, job_signals, stopped)
                     if stopped is None:
                         relay = None
-                if forwarder is not None and os.waitpid(forwarder, os.WNOHANG)[0]:
-                    forwarder = None
     finally:
         cancelled = release not in (b"F", b"T")
         if cancelled and group is not None:
@@ -225,10 +223,14 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
             if member is not None:
                 _signal_child(member, signal.SIGKILL)
                 os.waitpid(member, 0)
-        if forwarder is not None and release != b"T":
-            if cancelled:
-                _signal_child(forwarder, signal.SIGKILL)
-            os.waitpid(forwarder, 0)
+        # Status EOF confirms group retirement even when a tail writer remains.
+        signal.set_wakeup_fd(-1)
+        notify.close()
+        events.close()
+        status.close()
+        os.close(0)
+        if not cancelled and forwarder is not None:
+            forwarder.join()
 
 
 def _exec_in_group(pgid, error_fd, command):
@@ -253,7 +255,8 @@ def _posix_helper(mode):
 if __name__ == "__main__" and os.name == "posix":
     if sys.argv[1:2] == ["--guard-posix-group"]:
         _guard_posix_group(int(sys.argv[2]), map(int, sys.argv[3:]))
-        sys.exit(0)
+        # Cancellation also stops a forwarder blocked in a stderr write.
+        os._exit(0)
     if sys.argv[1:2] == ["--exec-in-group"]:
         _exec_in_group(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:])
 
@@ -289,7 +292,6 @@ import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
 from concurrent.futures import Future, wait
-from threading import RLock, current_thread, main_thread
 from typing import Tuple, List, Optional, Union, Literal, Any, Dict
 
 if os.name == "nt":
@@ -429,6 +431,9 @@ def _defer_sigint():
 class _PosixGroup:
     def __init__(self, share_terminal):
         self.guard = None
+        self.control = None
+        self.guard_waiter = None
+        self.tail = False
         self.share_terminal = share_terminal
         self.process = None
 
@@ -457,9 +462,19 @@ class _PosixGroup:
                         [*_posix_helper("--guard-posix-group"), str(read_fd), *handled_stops],
                         pass_fds=(read_fd,) if read_fd >= 0 else (),
                     )
+                    self.control = self.guard.stdin
                 group = self.guard.stdout.readline()
                 if not group:
                     raise RuntimeError("Could not start the analysis process group")
+                if self.forwarding_diagnostics:
+                    with _defer_sigint():
+                        # A waiter retaining the Popen must not keep the owner's
+                        # control pipe alive. Start it while threads are allowed,
+                        # since atexit can release a detached diagnostic writer.
+                        self.guard.stdin = None
+                        waiter = Thread(target=self.guard.wait, daemon=True)
+                        waiter.start()
+                        self.guard_waiter = waiter
             errors = None
             executable = command[0]
             if not self.share_terminal:
@@ -491,25 +506,37 @@ class _PosixGroup:
     def terminate(self):
         if self.share_terminal and self.process is not None:
             self.process.kill()
-        if self.guard is not None:
-            self.guard.stdin.close()
+        if self.control is not None:
+            self.control.close()
 
     def request_diagnostic_flush(self):
         if self.forwarding_diagnostics:
-            self.guard.stdin.write(b"D")
+            self.control.write(b"D")
             return self.guard.stdout
 
     def finish(self, release):
         if self.guard is not None:
             if self.forwarding_diagnostics and release not in (b"F", b"T"):
                 raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
-            self.guard.stdin.write(release or b"F")
+            self.control.write(release or b"F")
+            self.tail = release == b"T"
 
     def close(self):
         try:
             if self.guard is not None:
-                with self.guard:
-                    self.guard.stdin.close()
+                try:
+                    if self.tail:
+                        # Wait for group retirement, leaving the guard and its
+                        # waiter to finish when the last stderr writer exits.
+                        self.guard.stdout.read(1)
+                finally:
+                    self.control.close()
+                    self.guard.stdout.close()
+                if not self.tail:
+                    if self.guard_waiter is None:
+                        self.guard.wait()
+                    else:
+                        self.guard_waiter.join()
         finally:
             if self.process is not None:
                 with self.process:
@@ -668,6 +695,7 @@ class KataGo:
 
     def query_raw(self, query: Dict[str,Any]):
         request = memoryview((json.dumps(query) + "\n").encode())
+        eof_error = None
         try:
             while request:
                 written = self.katago.stdin.write(request)
@@ -677,13 +705,15 @@ class KataGo:
             while True:
                 line = self.katago.stdout.readline()
                 if not line:
-                    raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+                    eof_error = RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+                    raise eof_error
                 text = line.decode().strip()
                 if text:
                     break
         except BaseException as error:
-            # EPIPE may follow a startup error with diagnostics still queued.
-            self._shutdown(cancel=True, flush_error=isinstance(error, BrokenPipeError))
+            # Either end of the protocol can close after a diagnostic was
+            # written. Flush queued bytes without waiting for the engine to exit.
+            self._shutdown(cancel=True, flush_error=error is eof_error or isinstance(error, BrokenPipeError))
             raise
         return json.loads(text)
 

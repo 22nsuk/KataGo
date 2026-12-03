@@ -56,7 +56,7 @@ CASES = (
                    "terminal-background-read", "terminal-background-write", "terminal-shared-input",
                    "terminal-isolated-input", "terminal-redirected-output", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
-      for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "inherited-stderr", "interrupt-wrapper-shared-exited")),
+      for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "startup-error-after-request", "inherited-stderr", "interrupt-wrapper-shared-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
       for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation",
                    "interrupt-engine-creation", "lost-relay")),
@@ -566,6 +566,10 @@ if sys.stdin.readline():
         return
 
     if name == "inherited-stderr":
+        import time
+
+        if sys.platform == "linux":
+            become_child_subreaper()
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -573,7 +577,7 @@ if sys.stdin.readline():
             tail = (
                 "import os, socket; "
                 f"gate = socket.create_connection({listener.getsockname()!r}); "
-                "gate.settimeout(10); data = gate.recv(1); "
+                "gate.sendall(os.getpid().to_bytes(8, 'big')); gate.settimeout(10); data = gate.recv(1); "
                 "os.write(2, b'tail diagnostic'); gate.sendall(data)"
             )
             with engine_program(f"""
@@ -586,12 +590,25 @@ sys.stderr.buffer.write(b'final engine diagnostic')
                 client = new_client()
                 with listener.accept()[0] as gate:
                     gate.settimeout(5)
+                    tail_pid = int.from_bytes(gate.recv(8, socket.MSG_WAITALL), "big")
                     bounded(client.close)
                     assert_closed(client)
                     assert client.katago.returncode == 0
                     os.write(2, b"|close returned|")
                     gate.sendall(b"R")
                     assert gate.recv(1) == b"R", "Detached tail must survive graceful close"
+                    if sys.platform == "linux":
+                        assert os.waitpid(tail_pid, 0) == (tail_pid, 0)
+                        # Allow asynchronous reaping, but never reap an internal
+                        # helper in the test and thereby hide a library leak.
+                        deadline = time.monotonic() + 3
+                        while True:
+                            try:
+                                os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                            except ChildProcessError:
+                                break
+                            assert time.monotonic() < deadline, "Unreaped diagnostic helper"
+                            time.sleep(0.01)
         return
 
     if name == "legacy-closed-stderr":
@@ -1148,9 +1165,13 @@ pathlib.Path({str(marker)!r}).write_text('done')
             finally:
                 os.set_blocking(fd, True)
             error = b"cannot load model\n"
-            with engine_program(f"import os; os.write(2, {error!r}); os._exit(7)", stderr=sink):
+            after_request = name == "startup-error-after-request"
+            program = ("import sys; sys.stdin.buffer.readline(); " if after_request else "")
+            program += f"import os; os.write(2, {error!r}); os._exit(7)"
+            with engine_program(program, stderr=sink):
                 client = new_client()
-                assert client.katago.wait(timeout=5) == 7
+                if not after_request:
+                    assert client.katago.wait(timeout=5) == 7
                 if name == "startup-error-interrupt":
                     # An unavailable log consumer must not prevent Ctrl+C.
                     sender = Timer(0.1, os.kill, args=(os.getpid(), signal.SIGINT))
@@ -1161,18 +1182,26 @@ pathlib.Path({str(marker)!r}).write_text('done')
                     finally:
                         sender.join()
                 else:
-                    drained = []
-                    consumer = Timer(0.1, lambda: drained.append(reader.read(padding)))
-                    consumer.start()
-                    try:
-                        with pytest.raises(BrokenPipeError):
+                    # Release the full sink only once the flush is in flight.
+                    # The independent guard must deliver the queued diagnostic.
+                    request_flush = client._group.request_diagnostic_flush
+
+                    def start_flush():
+                        ack = request_flush()
+                        assert reader.read(padding) == b"x" * padding
+                        return ack
+
+                    with patch.object(client._group, "request_diagnostic_flush", side_effect=start_flush) as flush:
+                        with pytest.raises(RuntimeError if after_request else BrokenPipeError) as failure:
                             client.query_raw({})
-                    finally:
-                        consumer.join()
-                    assert drained == [b"x" * padding]
+                        if after_request:
+                            assert "closed stdout before returning a response" in str(failure.value)
+                    if not flush.called:
+                        assert reader.read(padding) == b"x" * padding
                 assert_closed(client)
+                assert client.katago.returncode == 7
             sink.close()
-            if name == "startup-error-backpressure":
+            if name != "startup-error-interrupt":
                 assert reader.read() == error
         return
 
