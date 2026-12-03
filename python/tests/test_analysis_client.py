@@ -45,6 +45,7 @@ CASES = (
     "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
     "interrupt-query-read", "interrupt-query-write", "interrupt-wrapper-read", "interrupt-wrapper-write",
+    "interrupt-wrapper-exited",
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("file-size-limit", marks=pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires SIGXFSZ")),
     "example-result", "live-result",
@@ -154,27 +155,43 @@ def exercise(name, directory):
                 "import socket, sys\n"
                 "sys.stdin.buffer.read(1)\n"
                 f"with socket.create_connection({listener.getsockname()!r}, timeout=10) as gate:\n"
+                "    gate.settimeout(None)\n"
                 "    gate.recv(1)\n"  # Keep stdout open until the test releases it.
             )
             if os.name == "nt":
                 wrapper = directory / "katago.cmd"
-                wrapper.write_text("@%3 %5\n")
+                wrapper.write_text('@start "" /b %3 %5\n' if name.endswith("-exited") else "@%3 %5\n")
             else:
                 wrapper = directory / "katago"
-                wrapper.write_text('#!/bin/sh\n"$3" "$5"\nexit $?\n')
+                command = 'exec 3<&0\n"$3" "$5" <&3 &' if name.endswith("-exited") else '"$3" "$5"'
+                wrapper.write_text(f'#!/bin/sh\n{command}\nexit $?\n')
                 wrapper.chmod(0o755)
 
             cancelled = Event()
             rescued = Event()
+            engine_gone = Event()
 
             def interrupt_when_engine_has_request():
-                with listener.accept()[0]:
+                with listener.accept()[0] as gate:
+                    if name.endswith("-exited"):
+                        client.katago.wait(timeout=5)
                     if os.name == "nt":
                         interrupt_main()
                     else:
                         os.kill(os.getpid(), signal.SIGINT)
                     if not cancelled.wait(5):
                         rescued.set()
+                    else:
+                        # The engine is blocked in recv(). Keep our end open until
+                        # its death closes the connection independently of test cleanup.
+                        gate.settimeout(3)
+                        try:
+                            if not gate.recv(1):
+                                engine_gone.set()
+                        except ConnectionResetError:
+                            engine_gone.set()
+                        except socket.timeout:
+                            pass
 
             # Pass the fixture interpreter and script in the -config/-model slots.
             with analysis.KataGo(str(wrapper), sys._base_executable, str(engine)) as client:
@@ -185,11 +202,13 @@ def exercise(name, directory):
                         payload = "x" * (2 * 1024 * 1024) if name.endswith("-write") else "small"
                         client.query_raw({"payload": payload})
                     assert_closed(client)
-                    assert client.katago.returncode != 0
+                    if not name.endswith("-exited"):
+                        assert client.katago.returncode != 0
                 finally:
                     cancelled.set()
                     sender.join()
             assert not rescued.is_set(), "Cancellation waited for the wrapper's child to close stdout"
+            assert engine_gone.is_set(), "The engine survived cancellation of its wrapper"
         return
 
     if name in ("example-result", "live-result"):
