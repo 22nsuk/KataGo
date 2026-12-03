@@ -29,6 +29,9 @@ may specify *multiple* positions to be analyzed and therefore may generate *mult
 If stdin is closed, then the engine will finish the analysis of all queued queries before exiting, unless `-quit-without-waiting` was
 provided on the initial command line, in which case it will attempt to stop all threads and still exit cleanly but without
 necessarily finishing the analysis of whatever queries are open at the time.
+If writing a response to stdout fails, the engine exits immediately and abandons pending analyses.
+To collect all results, keep reading stdout after closing stdin until the engine closes stdout.
+Older engine binaries can continue processing after the stdout reader disconnects if their launcher ignores `SIGPIPE`.
 
 ### Queries
 

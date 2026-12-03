@@ -268,7 +268,11 @@ int MainCmds::analysis(const vector<string>& args) {
       bool suc = toWriteQueue.waitPop(message);
       if(!suc)
         break;
-      cout << *message << endl;
+      // A client may ignore SIGPIPE to keep a broken stderr from interrupting analysis.
+      // If the response itself cannot be delivered, stdin may still be open or workers
+      // may be draining a long queue. Stop the process at the first failed write/flush.
+      if(!(cout << *message << endl))
+        std::_Exit(EXIT_FAILURE);
       delete message;
     }
   };
