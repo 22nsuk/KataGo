@@ -44,6 +44,8 @@ CASES = (
     "cleanup-interrupt", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
     "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
+    "interrupt-query-read", "interrupt-query-write",
+    pytest.param("closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     "example-result", "live-result",
     "example-error", "generator-error",
 )
@@ -185,12 +187,16 @@ sys.stdin.read()
             assert client.katago.returncode != 0
         return
 
-    if name.startswith(("interrupt-full-", "atexit-interrupt")):
-        # The engine fills stderr only after close() sends stdin EOF. Keep the
-        # receiver open without draining it until the client has reaped the child.
-        program = "import os, sys; sys.stdin.read(); "
-        if name == "atexit-interrupt-after-stdout-eof":
-            program += "os.close(1); "
+    if name.startswith(("interrupt-full-", "atexit-interrupt", "interrupt-query-")):
+        # Stall diagnostics after the operation under test has started.
+        if name == "interrupt-query-read":
+            program = "import sys; sys.stdin.readline(); sys.stdout.write('{'); sys.stdout.flush(); "
+        elif name == "interrupt-query-write":
+            program = "import sys; sys.stdin.buffer.read(1); "
+        else:
+            program = "import os, sys; sys.stdin.read(); "
+            if name == "atexit-interrupt-after-stdout-eof":
+                program += "os.close(1); "
         program += "sys.stderr.buffer.write(b'x' * 2097152)"
         with ExitStack() as fixtures:
             reader, sink = fixtures.enter_context(output_connection(name))
@@ -212,10 +218,13 @@ sys.stdin.read()
             sender = Thread(target=interrupt_close, daemon=True)
             sender.start()
 
-            def verify_close():
+            def verify_interrupt():
                 try:
                     with pytest.raises(KeyboardInterrupt):
-                        client.close()
+                        if name.startswith("interrupt-query-"):
+                            client.query_raw({"payload": "x" * (2 * 1024 * 1024)})
+                        else:
+                            client.close()
                     assert_closed(client)
                     assert client.katago.returncode != 0
                     assert not rescued.is_set(), "Only the watchdog ended the wait"
@@ -226,9 +235,9 @@ sys.stdin.read()
 
             if name.startswith("atexit-"):
                 atexit.register(fixtures.pop_all().close)
-                atexit.register(verify_close)
+                atexit.register(verify_interrupt)
             else:
-                verify_close()
+                verify_interrupt()
         return
 
     if name == "round-trip":
@@ -356,6 +365,31 @@ pathlib.Path({str(marker)!r}).write_text('done')
             assert_closed(client)
         return
 
+    if name == "closed-stderr":
+        # Python itself ignores SIGPIPE on startup. Use a native shell to
+        # exercise the signal disposition inherited across exec.
+        engine = directory / "engine"
+        engine.write_text(
+            "#!/bin/sh\nIFS= read -r request || exit 1\n"
+            "printf 'diagnostic\\n' >&2\nprintf '{\"id\":\"ok\"}\\n'\n"
+        )
+        engine.chmod(0o755)
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as sink, os.fdopen(writer, "wb") as diagnostics:
+            saved = os.dup(2)
+            try:
+                os.dup2(diagnostics.fileno(), 2)
+                client = analysis.KataGo(str(engine), "", "")
+            finally:
+                os.dup2(saved, 2)
+                os.close(saved)
+            with client:
+                sink.close()
+                assert client.query_raw({}) == {"id": "ok"}
+            assert_closed(client)
+            assert client.katago.returncode == 0
+        return
+
     if name == "closed-stdout":
         read_fd, write_fd = os.pipe()
         os.close(read_fd)
@@ -441,7 +475,7 @@ def test_analysis_client_lifecycle(case, tmp_path):
     _, marker, diagnostics = completed.stderr.partition(FIXTURE_START)
     assert marker
     stdout = completed.stdout.decode(encoding)
-    if case.startswith(("interrupt-full-", "atexit-interrupt")):
+    if case.startswith(("interrupt-full-", "atexit-interrupt", "interrupt-query-")):
         # Python reports atexit callback failures without changing its exit code.
         assert stdout.splitlines() == ["interrupted and closed"], diagnostics.decode(errors="replace")
     if case == "worker-shutdown":

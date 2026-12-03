@@ -10,6 +10,7 @@ original encoding. Board displays and query results go to stdout.
 """
 
 import argparse
+import io
 import json
 import os
 import subprocess
@@ -23,6 +24,8 @@ if os.name == "nt":
     import _winapi
     import msvcrt
 
+    _PIPE_NOWAIT = 1
+
 Color = Union[Literal["b"],Literal["w"]]
 Move = Union[None,Literal["pass"],Tuple[int,int]]
 
@@ -34,6 +37,44 @@ def sgfmill_to_str(move: Move) -> str:
     (y,x) = move
     return "ABCDEFGHJKLMNOPQRSTUVWXYZ"[x] + str(y+1)
 
+class _WindowsPipe(io.FileIO):
+    """Let Python handle pending interrupts while waiting for pipe capacity."""
+
+    def __init__(self, pipe):
+        # FileIO owns the duplicate. Popen gave us a fresh, unused stream.
+        super().__init__(os.dup(pipe.fileno()), pipe.mode)
+        if self.writable():
+            # PIPE_NOWAIT on the parent's write handle only.
+            _winapi.SetNamedPipeHandleState(msvcrt.get_osfhandle(self.fileno()), _PIPE_NOWAIT, None, None)
+        pipe.close()
+
+    def readinto(self, buffer):
+        handle = msvcrt.get_osfhandle(self.fileno())
+        while buffer:
+            try:
+                available, _ = _winapi.PeekNamedPipe(handle, 0)
+            except BrokenPipeError:
+                break
+            if available:
+                return super().readinto(memoryview(buffer)[:available])
+            time.sleep(0.001)
+        return 0
+
+    def write(self, data):
+        handle = msvcrt.get_osfhandle(self.fileno())
+        # A full byte pipe accepts zero bytes in NOWAIT mode. A closed pipe
+        # raises. Small chunks let writes progress as the reader makes room.
+        remaining = memoryview(data).cast("B")
+        size = len(remaining)
+        while remaining:
+            written, _ = _winapi.WriteFile(handle, remaining[:4096], False)
+            if written:
+                remaining = remaining[written:]
+            else:
+                time.sleep(0.001)
+        return size
+
+
 class KataGo:
 
     def __init__(self, katago_path: str, config_path: str, model_path: str, additional_args: List[str] = []):
@@ -42,42 +83,32 @@ class KataGo:
             [katago_path, "analysis", "-config", config_path, "-model", model_path, *additional_args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            # Inherit Python's SIGPIPE disposition so a disconnected diagnostic
+            # reader does not kill an engine that can still return its response.
+            restore_signals=False,
         )
 
         if os.name == "nt":
-            # A buffered flush on close can block the main thread during atexit.
-            # Submit each query before waiting for its response.
-            self.katago.stdin = self.katago.stdin.detach()
+            try:
+                self.katago.stdin = _WindowsPipe(self.katago.stdin)
+                self.katago.stdout = io.BufferedReader(_WindowsPipe(self.katago.stdout))
+            except BaseException:
+                with self.katago:
+                    self.katago.kill()
+                raise
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, traceback):
         if isinstance(exc, KeyboardInterrupt):
-            self.katago.kill()
-        self.close()
-
-    def _drain_stdout(self):
-        stdout = self.katago.stdout
-        if stdout.closed:
-            return
-        if os.name == "nt":
-            # Windows synchronous pipe reads can defer Python interrupts until
-            # EOF. Peek at the OS pipe so each read can finish immediately,
-            # even when Python can no longer start threads during atexit.
-            handle = msvcrt.get_osfhandle(stdout.fileno())
-            while True:
-                try:
-                    available, _ = _winapi.PeekNamedPipe(handle, 0)
-                except BrokenPipeError:
-                    return  # Any bytes prefetched by stdout are already drained.
-                if available:
-                    stdout.read(min(available, 65536))
-                else:
-                    time.sleep(0.01)
+            self._abort()
         else:
-            while stdout.read(65536):
-                pass
+            self.close()
+
+    def _abort(self):
+        self.katago.kill()
+        self.close()
 
     def close(self):
         """Finish pending analyses and release the process and its pipes."""
@@ -88,7 +119,9 @@ class KataGo:
                 pass  # The engine may already have exited after a failed query.
             # stdin EOF lets the engine finish queued analyses. Drain stdout
             # without retaining the remaining responses in memory.
-            self._drain_stdout()
+            if not self.katago.stdout.closed:
+                while self.katago.stdout.read(65536):
+                    pass
             # stdout can reach EOF while the engine is still running.
             # Windows also needs a bounded wait for the process itself.
             timeout = 0.1 if os.name == "nt" else None
@@ -128,26 +161,25 @@ class KataGo:
 
     def query_raw(self, query: Dict[str,Any]):
         request = memoryview((json.dumps(query) + "\n").encode())
-        while request:
-            written = self.katago.stdin.write(request)
-            if not written:
-                raise BrokenPipeError("KataGo stdin accepted no query bytes")
-            request = request[written:]
-        self.katago.stdin.flush()
+        try:
+            while request:
+                written = self.katago.stdin.write(request)
+                if not written:
+                    raise BrokenPipeError("KataGo stdin accepted no query bytes")
+                request = request[written:]
+            self.katago.stdin.flush()
 
-        # print(json.dumps(query))
-
-        line = ""
-        while line == "":
-            line = self.katago.stdout.readline()
-            if not line:
-                raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
-            line = line.decode().strip()
-            # print("Got: " + line)
-        response = json.loads(line)
-
-        # print(response)
-        return response
+            while True:
+                line = self.katago.stdout.readline()
+                if not line:
+                    raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+                text = line.decode().strip()
+                if text:
+                    return json.loads(text)
+        except KeyboardInterrupt:
+            # A partial request or unread response cannot be reused safely.
+            self._abort()
+            raise
 
 if __name__ == "__main__":
     description = """
