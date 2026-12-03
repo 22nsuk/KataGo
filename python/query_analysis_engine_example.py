@@ -83,16 +83,17 @@ class KataGo:
             [katago_path, "analysis", "-config", config_path, "-model", model_path, *additional_args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            bufsize=0,  # Keep stdin unbuffered so cancellation never flushes a partial query.
         )
 
-        if os.name == "nt":
-            try:
+        try:
+            if os.name == "nt":
                 self.katago.stdin = _WindowsPipe(self.katago.stdin)
-                self.katago.stdout = io.BufferedReader(_WindowsPipe(self.katago.stdout))
-            except BaseException:
-                with self.katago:
-                    self.katago.kill()
-                raise
+                self.katago.stdout = _WindowsPipe(self.katago.stdout)
+            self.katago.stdout = io.BufferedReader(self.katago.stdout)
+        except BaseException:
+            self._abort()
+            raise
 
     def __enter__(self):
         return self
@@ -104,16 +105,15 @@ class KataGo:
             self.close()
 
     def _abort(self):
-        self.katago.kill()
-        self.close()
+        # A wrapper's descendants can still own stdout. Discard unread output
+        # and reap the launched process without waiting for pipe EOF.
+        with self.katago:
+            self.katago.kill()
 
     def close(self):
         """Finish pending analyses and release the process and its pipes."""
         try:
-            try:
-                self.katago.stdin.close()
-            except BrokenPipeError:
-                pass  # The engine may already have exited after a failed query.
+            self.katago.stdin.close()
             # stdin EOF lets the engine finish queued analyses. Drain stdout
             # without retaining the remaining responses in memory.
             if not self.katago.stdout.closed:
@@ -128,8 +128,7 @@ class KataGo:
                 except subprocess.TimeoutExpired:
                     pass
         except BaseException:
-            self.katago.kill()
-            self.katago.wait()
+            self._abort()
             raise
         finally:
             self.katago.stdout.close()
@@ -164,8 +163,6 @@ class KataGo:
                 if not written:
                     raise BrokenPipeError("KataGo stdin accepted no query bytes")
                 request = request[written:]
-            self.katago.stdin.flush()
-
             while True:
                 line = self.katago.stdout.readline()
                 if not line:

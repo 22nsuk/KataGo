@@ -44,7 +44,7 @@ CASES = (
     "cleanup-interrupt", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
     "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
-    "interrupt-query-read", "interrupt-query-write",
+    "interrupt-query-read", "interrupt-query-write", "interrupt-wrapper-read", "interrupt-wrapper-write",
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("file-size-limit", marks=pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires SIGXFSZ")),
     "example-result", "live-result",
@@ -144,6 +144,54 @@ def output_connection(name):
 
 
 def exercise(name, directory):
+    if name.startswith("interrupt-wrapper-"):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(10)
+            engine = directory / "engine.py"
+            engine.write_text(
+                "import socket, sys\n"
+                "sys.stdin.buffer.read(1)\n"
+                f"with socket.create_connection({listener.getsockname()!r}, timeout=10) as gate:\n"
+                "    gate.recv(1)\n"  # Keep stdout open until the test releases it.
+            )
+            if os.name == "nt":
+                wrapper = directory / "katago.cmd"
+                wrapper.write_text("@%3 %5\n")
+            else:
+                wrapper = directory / "katago"
+                wrapper.write_text('#!/bin/sh\n"$3" "$5"\nexit $?\n')
+                wrapper.chmod(0o755)
+
+            cancelled = Event()
+            rescued = Event()
+
+            def interrupt_when_engine_has_request():
+                with listener.accept()[0]:
+                    if os.name == "nt":
+                        interrupt_main()
+                    else:
+                        os.kill(os.getpid(), signal.SIGINT)
+                    if not cancelled.wait(5):
+                        rescued.set()
+
+            # Pass the fixture interpreter and script in the -config/-model slots.
+            with analysis.KataGo(str(wrapper), sys._base_executable, str(engine)) as client:
+                sender = Thread(target=interrupt_when_engine_has_request)
+                sender.start()
+                try:
+                    with pytest.raises(KeyboardInterrupt):
+                        payload = "x" * (2 * 1024 * 1024) if name.endswith("-write") else "small"
+                        client.query_raw({"payload": payload})
+                    assert_closed(client)
+                    assert client.katago.returncode != 0
+                finally:
+                    cancelled.set()
+                    sender.join()
+            assert not rescued.is_set(), "Cancellation waited for the wrapper's child to close stdout"
+        return
+
     if name in ("example-result", "live-result"):
         # logAllResponses emits the same large response to stderr before stdout.
         with engine_program("""
@@ -300,13 +348,14 @@ for line in sys.stdin:
         with engine_program("import sys\nsys.stdin.readline()\nprint('{\"id\": \"buffered\"}', flush=True)\nsys.exit(7)"):
             client = new_client()
 
-            class WaitAfterFlush(StreamProxy):
-                def flush(self):
-                    self.stream.flush()
+            class WaitAfterWrite(StreamProxy):
+                def write(self, data):
+                    written = self.stream.write(data)
                     assert client.katago.wait(timeout=5) == 7
+                    return written
 
             # A real response is buffered before the client inspects process state.
-            client.katago.stdin = WaitAfterFlush(client.katago.stdin)
+            client.katago.stdin = WaitAfterWrite(client.katago.stdin)
             assert bounded(lambda: client.query_raw({})) == {"id": "buffered"}
             bounded(client.close)
             assert_closed(client)
@@ -401,14 +450,9 @@ pathlib.Path({str(marker)!r}).write_text('done')
             client.katago.stdin.write(b"first\n")
             client.katago.stdin.flush()
             client.katago.wait(timeout=5)
-            # On a buffered pipe the broken write surfaces during close().
-            if os.name == "nt":
-                # The Windows client uses raw stdin, which reports failure at write.
-                with pytest.raises(OSError) as raised:
-                    client.katago.stdin.write(b"unread")
-                assert raised.value.errno in (errno.EPIPE, errno.EINVAL)
-            else:
+            with pytest.raises(OSError) as raised:
                 client.katago.stdin.write(b"unread")
+            assert raised.value.errno in (errno.EPIPE, errno.EINVAL)
             bounded(client.close)
             assert_closed(client)
         return
