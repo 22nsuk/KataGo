@@ -42,7 +42,7 @@ FIXTURE_START = b"--- start engine fixture ---\n"
 
 CASES = (
     "round-trip", "eof-zero", "eof-nonzero", "stdout-eof-alive",
-    "stderr-eof-alive", "buffered-response", "drain-and-close", "worker-shutdown",
+    "stderr-eof-alive", "buffered-response", "drain-and-close", "concurrent-close", "cancel-during-close", "worker-shutdown",
     "broken-stdin", "malformed-json", "cleanup-read-error",
     "cleanup-interrupt", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
     "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
@@ -54,7 +54,7 @@ CASES = (
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs"))
       for case in ("terminal-job-control", "terminal-forced-stop", "terminal-stopped-owner-death", "terminal-worker-interrupt", "terminal-orphan-suspend",
                    "terminal-background-read", "terminal-background-write", "terminal-shared-input",
-                   "terminal-isolated-input", "terminal-shared-worker-interrupt")),
+                   "terminal-isolated-input", "terminal-redirected-output", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
       for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "inherited-stderr", "interrupt-wrapper-shared-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
@@ -255,6 +255,7 @@ def exercise(name, directory):
         return
 
     if name.startswith("terminal-"):
+        import select
         import shlex
         import time
 
@@ -277,6 +278,12 @@ def exercise(name, directory):
     if sys.stdin.readline():
         gate.sendall(b'C')
         gate.recv(1)  # Keep the second query pending for parent-only cancellation.
+"""
+            elif name == "terminal-redirected-output":
+                exchange = """
+    with open('/dev/tty', 'wb', buffering=0) as tty:
+        tty.write(b'engine progress\\n')
+    print('{"done":true}', flush=True)
 """
             else:
                 exchange = """
@@ -318,6 +325,8 @@ def exercise(name, directory):
                     "else:\n    raise AssertionError('query was not cancelled')\n"
                     "second.query_raw({}); second.close(); client.close()"
                 )
+            elif name == "terminal-redirected-output":
+                program += "assert client.query_raw({}) == {'done': True}; client.close()"
             elif background:
                 program += "client.query_raw({}); "
                 if name == "terminal-background-read":
@@ -348,6 +357,8 @@ def exercise(name, directory):
             try:
                 if name != "terminal-orphan-suspend":
                     line = shlex.join(command)
+                    if name == "terminal-redirected-output":
+                        line = "stty tostop; " + line + " 2>" + shlex.quote(str(directory / "stderr"))
                     if background:
                         line += " &"
                         if name == "terminal-background-write":
@@ -374,6 +385,12 @@ def exercise(name, directory):
                             assert inputs.readline() == b"second\n"
                     elif name == "terminal-isolated-input":
                         assert events.readline() == f"errno={errno.EIO}\n".encode()
+                    elif name == "terminal-redirected-output":
+                        assert events.read(1) == b"", "Launcher did not finish its terminal write"
+                        output = b""
+                        while b"engine progress" not in output:
+                            assert select.select([terminal], [], [], 5)[0], "Missing terminal diagnostic"
+                            output += os.read(terminal, 4096)
                     elif name.endswith("worker-interrupt"):
                         os.write(terminal, b"\x03")  # Ctrl+C
                         assert events.read(1) == b"", "Engine survived Ctrl+C"
@@ -929,15 +946,19 @@ sys.stderr.write('final diagnostic without newline')
         return
 
     if name in ("eof-zero", "eof-nonzero", "stdout-eof-alive"):
-        ending = ("os.close(1); sys.stdin.read()" if name == "stdout-eof-alive"
+        ending = ("os.close(1); sys.stdin.read(); import time; time.sleep(60)" if name == "stdout-eof-alive"
                   else f"sys.exit({7 if name == 'eof-nonzero' else 0})")
         with engine_program("import os, sys\nsys.stdin.readline()\n" + ending):
             client = new_client()
-            with pytest.raises(Exception, match="(?i)katago"):
-                bounded(lambda: client.query_raw({"id": "eof"}))
+
+            def query_in_context():
+                with client:
+                    client.query_raw({"id": "eof"})
+
+            with pytest.raises(RuntimeError, match="KataGo closed stdout before returning a response"):
+                bounded(query_in_context)
             if name == "stdout-eof-alive":
-                assert client.katago.poll() is None
-            bounded(client.close)
+                assert client.katago.returncode != 0, "Failed query left the engine running"
             assert_closed(client)
         return
 
@@ -999,6 +1020,60 @@ pathlib.Path({str(marker)!r}).write_text("done")
         Thread(target=finish_after_main).start()
         assert ready.wait(5)
         return  # Interpreter shutdown waits for the non-daemon worker.
+
+    if name in ("concurrent-close", "cancel-during-close"):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(5)
+            connect = f"socket.create_connection({listener.getsockname()!r}, timeout=10)"
+            tail = f"import socket; gate = {connect}; gate.sendall(gate.recv(1))"
+            with engine_program(f"""
+import socket, subprocess, sys
+subprocess.Popen([sys.executable, "-c", {tail!r}], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+sys.stdin.read()
+with {connect} as gate:
+    gate.recv(1)  # Keep graceful shutdown pending until released or cancelled.
+"""):
+                client = new_client()
+                with listener.accept()[0] as descendant, ThreadPoolExecutor(2) as workers:
+                    descendant.settimeout(5)
+                    worker_close = workers.submit(client.close)
+                    with listener.accept()[0] as engine:
+                        entered = Event()
+
+                        def exit_context():
+                            with client:
+                                entered.set()
+                                if name == "cancel-during-close":
+                                    raise KeyboardInterrupt
+
+                        context_exit = workers.submit(exit_context)
+                        assert entered.wait(5)
+                        if name == "concurrent-close":
+                            # Neither caller can finish before the engine is released.
+                            try:
+                                with pytest.raises(FutureTimeout):
+                                    context_exit.result(timeout=0.1)
+                            finally:
+                                engine.sendall(b"F")
+                            context_exit.result(timeout=5)
+                        else:
+                            with pytest.raises(KeyboardInterrupt):
+                                context_exit.result(timeout=5)
+                    worker_close.result(timeout=5)
+                    assert_closed(client)
+                    if name == "concurrent-close":
+                        descendant.sendall(b"R")
+                        assert descendant.recv(1) == b"R", "Graceful close killed the same-group descendant"
+                    else:
+                        try:
+                            assert descendant.recv(1) == b"", "Descendant survived cancellation"
+                        except ConnectionResetError:
+                            pass  # Windows reports a reset when the job is killed.
+        return
 
     if name == "drain-and-close":
         marker = directory / "finished"

@@ -288,7 +288,8 @@ if __name__ == "__main__" and os.name == "nt" and sys.argv[1:2] == ["--launch-in
 import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
-from threading import current_thread, main_thread
+from concurrent.futures import Future, wait
+from threading import RLock, current_thread, main_thread
 from typing import Tuple, List, Optional, Union, Literal, Any, Dict
 
 if os.name == "nt":
@@ -350,7 +351,6 @@ class _WindowsPipe(io.FileIO):
 
 if os.name == "posix":
     import fcntl
-    from threading import RLock
     from weakref import WeakSet
 
     # CLOEXEC only closes descriptors on exec. A fork-only worker must also
@@ -410,8 +410,8 @@ def _popen_posix(command, **options):
 
 
 @contextmanager
-def _defer_launch_sigint():
-    # Acquire the child and its pipes before handling a pending Ctrl+C.
+def _defer_sigint():
+    # Complete a resource ownership transfer before handling a pending Ctrl+C.
     handler = signal.getsignal(signal.SIGINT)
     if current_thread() is not main_thread() or not callable(handler):
         yield
@@ -452,7 +452,7 @@ class _PosixGroup:
                 # launcher's stop dispositions before starting its interpreter.
                 handled_stops = [str(int(sig)) for sig in _TERMINAL_STOPS
                                  if signal.getsignal(sig) != signal.SIG_DFL]
-                with _defer_launch_sigint():
+                with _defer_sigint():
                     self.guard = _popen_posix(
                         [*_posix_helper("--guard-posix-group"), str(read_fd), *handled_stops],
                         pass_fds=(read_fd,) if read_fd >= 0 else (),
@@ -465,9 +465,7 @@ class _PosixGroup:
             if not self.share_terminal:
                 # Background terminal reads should fail with EIO rather than
                 # suspending the engine. Permit diagnostics even with TOSTOP.
-                blocked = {signal.SIGTTIN}
-                if os.isatty(2):
-                    blocked.add(signal.SIGTTOU)
+                blocked = {signal.SIGTTIN, signal.SIGTTOU}
                 mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
                 setup.callback(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
                 if sys.version_info >= (3, 11):
@@ -480,7 +478,7 @@ class _PosixGroup:
                     options["pass_fds"] = (fd,)
                     command = [*_posix_helper("--exec-in-group"), str(int(group)), str(fd), *command]
 
-            with _defer_launch_sigint():
+            with _defer_sigint():
                 self.process = _popen_posix(command, **options)
             if errors is not None:
                 report.close()
@@ -496,19 +494,16 @@ class _PosixGroup:
         if self.guard is not None:
             self.guard.stdin.close()
 
-    def flush_diagnostics(self):
-        if not self.forwarding_diagnostics:
-            return b"F"
-        self.guard.stdin.write(b"D")
-        # The reader reports whether it finished or must follow a tail writer.
-        release = self.guard.stdout.read(1)
-        if release not in (b"F", b"T"):
-            raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
-        return release
+    def request_diagnostic_flush(self):
+        if self.forwarding_diagnostics:
+            self.guard.stdin.write(b"D")
+            return self.guard.stdout
 
-    def finish(self):
+    def finish(self, release):
         if self.guard is not None:
-            self.guard.stdin.write(self.flush_diagnostics())
+            if self.forwarding_diagnostics and release not in (b"F", b"T"):
+                raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
+            self.guard.stdin.write(release or b"F")
 
     def close(self):
         try:
@@ -516,10 +511,13 @@ class _PosixGroup:
                 with self.guard:
                     self.guard.stdin.close()
         finally:
-            if self.process is not None and self.process.returncode is None:
-                # Construction unwound before KataGo acquired the engine.
+            if self.process is not None:
                 with self.process:
-                    self.process.kill()
+                    if self.process.returncode is None:
+                        # Includes a launch interrupted before handoff. Keep
+                        # stdin open until termination so EOF cannot race it.
+                        self.process.kill()
+                        self.process.wait()
 
 
 class KataGo:
@@ -530,7 +528,11 @@ class KataGo:
             raise ValueError("share_terminal requires POSIX terminal job control")
         self.query_counter = 0
         self._owner_pid = os.getpid()
-        self._closed = False
+        self._lifecycle = RLock()
+        # Concurrent callers share the result until the owner has reaped the
+        # engine and closed its pipes. Cancellation can preempt a pending drain.
+        self._closing = None
+        self._group_active = True
         command = [katago_path, "analysis", "-config", config_path, "-model", model_path, *additional_args]
         self._group = _WindowsJob() if os.name == "nt" else _PosixGroup(share_terminal)
         try:
@@ -540,10 +542,7 @@ class KataGo:
                 self.katago.stdout = _WindowsPipe(self.katago.stdout)
             self.katago.stdout = io.BufferedReader(self.katago.stdout)
         except BaseException:
-            if hasattr(self, "katago"):
-                self._abort()
-            else:
-                self._group.close()
+            self._shutdown(cancel=True)
             raise
 
     def __enter__(self):
@@ -551,54 +550,99 @@ class KataGo:
 
     def __exit__(self, exc_type, exc, traceback):
         if isinstance(exc, KeyboardInterrupt):
-            self._abort()
+            self._shutdown(cancel=True)
         else:
             self.close()
 
-    def _abort(self):
-        if self._closed or self._owner_pid != os.getpid():
-            return
-        try:
-            # The launcher may already have exited while its engine is still running.
-            with self.katago:
-                self._group.terminate()
-                # Keep stdin open until termination so EOF cannot race the kill.
-                self.katago.wait()
-        finally:
-            self._release_group()
-
-    def _release_group(self):
-        self._closed = True
-        self._group.close()
-
     def close(self):
         """Finish pending analyses and release the process and its pipes."""
-        if self._closed or self._owner_pid != os.getpid():
-            return
+        self._shutdown(cancel=False)
+
+    def _cancel_locked(self):
+        if self._group_active:
+            self._group.terminate()
+            self._group_active = False
+
+    def _publish_close_result(self, exc_type, error, traceback):
+        with self._lifecycle:
+            _, result = self._closing
+            self._closing = None
+            self._group_active = False
+            if error is None:
+                result.set_result(None)
+            else:
+                result.set_exception(error)
+
+    def _release_group(self):
         try:
-            self.katago.stdin.close()
-            # stdin EOF lets the engine finish queued analyses. Drain stdout
-            # without retaining the remaining responses in memory.
-            if not self.katago.stdout.closed:
-                while self.katago.stdout.read(65536):
-                    pass
-            # stdout can reach EOF while the engine is still running.
-            # Windows also needs a bounded wait for the process itself.
-            timeout = 0.1 if os.name == "nt" else None
-            while self.katago.returncode is None:
-                try:
-                    self.katago.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    pass
-            self._group.finish()
-        except BaseException:
-            self._abort()
+            with self._lifecycle:
+                # An incomplete graceful release, including an interrupted
+                # drain or diagnostic flush, must terminate the whole group.
+                self._cancel_locked()
+        finally:
+            self._group.close()
+
+    def _wait_for_close(self, result):
+        try:
+            if os.name == "nt":
+                # Let the main thread handle Ctrl+C even if a worker is closing.
+                while not result.done():
+                    wait((result,), timeout=0.1)
+            result.result()
+        except KeyboardInterrupt:
+            with self._lifecycle:
+                self._cancel_locked()
+            wait((result,))
             raise
-        else:
+
+    def _shutdown(self, *, cancel, flush_error=False):
+        if self._owner_pid != os.getpid():
+            return
+        with ExitStack() as cleanup:
+            with _defer_sigint(), self._lifecycle:
+                pending = self._closing
+                if pending is None:
+                    if not self._group_active:
+                        return
+                    self._closing = (current_thread(), Future())
+                    cleanup.push(self._publish_close_result)
+                    cleanup.callback(self._release_group)
+                elif cancel:
+                    # Unblock the owner before waiting for it to reap the group.
+                    self._cancel_locked()
+            if pending is not None:
+                owner, result = pending
+                # A signal handler can re-enter close() on the owner itself.
+                if owner is not current_thread():
+                    self._wait_for_close(result)
+                return
+            if cancel and not flush_error:
+                return
+            if not cancel:
+                self._drain()
+            ack = None
+            with self._lifecycle:
+                if self._group_active and os.name == "posix":
+                    ack = self._group.request_diagnostic_flush()
+            # A stalled diagnostic sink must not hold the cancellation lock.
+            release = ack.read(1) if ack is not None else None
+            with _defer_sigint(), self._lifecycle:
+                if self._group_active and not cancel:
+                    self._group.finish(release)
+                    self._group_active = False
+
+    def _drain(self):
+        self.katago.stdin.close()
+        if not self.katago.stdout.closed:
+            while self.katago.stdout.read(65536):
+                pass
+        # stdout can close before the process exits. Keep Windows waits interruptible.
+        timeout = 0.1 if os.name == "nt" else None
+        while self.katago.returncode is None:
             try:
-                self.katago.stdout.close()
-            finally:
-                self._release_group()
+                self.katago.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                pass
 
     def query(self, initial_board: sgfmill.boards.Board, moves: List[Tuple[Color,Move]], komi: float, max_visits=None):
         query = {}
@@ -633,22 +677,14 @@ class KataGo:
             while True:
                 line = self.katago.stdout.readline()
                 if not line:
-                    break
+                    raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
                 text = line.decode().strip()
                 if text:
                     break
         except BaseException as error:
-            try:
-                # EPIPE may follow a startup error. Flush queued diagnostics
-                # before cancelling the group, without waiting for stdout EOF.
-                if isinstance(error, BrokenPipeError) and os.name == "posix":
-                    self._group.flush_diagnostics()
-            finally:
-                # A partial request or unread response cannot be reused safely.
-                self._abort()
+            # EPIPE may follow a startup error with diagnostics still queued.
+            self._shutdown(cancel=True, flush_error=isinstance(error, BrokenPipeError))
             raise
-        if not line:
-            raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
         return json.loads(text)
 
 if os.name == "nt":
@@ -707,7 +743,7 @@ if os.name == "nt":
             if not _set_job(self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 raise ctypes.WinError(ctypes.get_last_error())
 
-        def finish(self):
+        def finish(self, _release):
             # A successful graceful close lets detached descendants finish tail
             # work after they have closed both ends of the analysis protocol.
             self._set_kill_on_close(False)
@@ -727,7 +763,7 @@ if os.name == "nt":
                 startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
                 engine = None
                 try:
-                    with _defer_launch_sigint():
+                    with _defer_sigint():
                         self.process = process = subprocess.Popen(
                             [sys._base_executable, "-I", "-S", os.path.abspath(__file__),
                              "--launch-in-job", str(handle)], startupinfo=startup,
@@ -742,12 +778,12 @@ if os.name == "nt":
                         raise ctypes.WinError(-pid)
                     # The helper retains the launcher handle until owner.close().
                     access = 0x100000 | 0x1000 | 0x0001  # SYNCHRONIZE, QUERY_LIMITED_INFORMATION, TERMINATE
-                    with _defer_launch_sigint():
+                    with _defer_sigint():
                         engine = subprocess.Handle(_winapi.OpenProcess(access, False, pid))
                     owner.close()
                     process.wait()
                     # Transfer the real engine to the Popen that owns its pipes.
-                    with _defer_launch_sigint():
+                    with _defer_sigint():
                         process._handle.Close()
                         process._handle = engine
                         engine = None
@@ -758,7 +794,6 @@ if os.name == "nt":
                 except BaseException:
                     if engine is not None:
                         engine.Close()
-                    self.terminate()
                     if self.process is not None:
                         self.process.kill()  # Assignment itself may have failed.
                     raise
@@ -773,7 +808,7 @@ if os.name == "nt":
                 # Also finish a launch that unwound before the client acquired
                 # its Popen. Cache the exit status before releasing the handle.
                 with self.process:
-                    pass
+                    self.process.wait()
                 self.process._handle.Close()
 
 
