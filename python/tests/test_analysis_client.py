@@ -49,10 +49,10 @@ CASES = (
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX descriptors and fork"))
       for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs"))
-      for case in ("terminal-job-control", "terminal-worker-interrupt", "terminal-orphan-suspend",
+      for case in ("terminal-job-control", "terminal-forced-stop", "terminal-stopped-owner-death", "terminal-worker-interrupt", "terminal-orphan-suspend",
                    "terminal-shared-input", "terminal-isolated-input", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
-      for case in ("query-timeout", "inherited-stderr", "interrupt-wrapper-shared-exited")),
+      for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "inherited-stderr", "interrupt-wrapper-shared-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
       for case in ("reap-diagnostics", "reap-cancelled-diagnostics")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups"))
@@ -351,7 +351,10 @@ def exercise(name, directory):
                         gate.sendall(b"R")
                         assert events.read(1) == b"R"
                     else:
-                        os.write(terminal, b"\x1a")  # Ctrl+Z
+                        if name == "terminal-job-control":
+                            os.write(terminal, b"\x1a")  # Ctrl+Z
+                        else:
+                            os.killpg(owner, signal.SIGSTOP)
                         deadline = time.monotonic() + 3
                         while True:
                             states = subprocess.check_output(["ps", "-o", "stat=", "-p", f"{owner},{engine_pid}"]).split()
@@ -359,10 +362,17 @@ def exercise(name, directory):
                                 break
                             assert time.monotonic() < deadline, f"Client and engine did not both stop: {states}"
                             time.sleep(0.01)
-                        os.write(terminal, b"fg\n")
-                        gate.sendall(b"R")
-                        assert events.read(1) == b"R", "Engine did not resume"
-                if name != "terminal-orphan-suspend":
+                        if name == "terminal-stopped-owner-death":
+                            os.kill(owner, signal.SIGKILL)
+                            assert events.read(1) == b"", "Stopped engine survived owner death"
+                        else:
+                            os.write(terminal, b"fg\n")
+                            gate.sendall(b"R")
+                            assert events.read(1) == b"R", "Engine did not resume"
+                if name == "terminal-stopped-owner-death":
+                    # An interactive shell can warn once about its stopped job.
+                    os.write(terminal, b"exit 0\nexit 0\n")
+                elif name != "terminal-orphan-suspend":
                     os.write(terminal, b"exit\n")
                 deadline = time.monotonic() + 5
                 while True:
@@ -889,6 +899,52 @@ pathlib.Path({str(marker)!r}).write_text('done')
                               encoding="cp949", write_through=True) as sink:
             with redirect_stdout(sink):
                 exercise("drain-and-close", directory)
+        return
+
+    if name.startswith("startup-error-"):
+        # Fill the actual stderr sink before launch. Once the engine exits its
+        # diagnostic is queued in the forwarder, but cannot reach the caller.
+        from threading import Timer
+        with output_connection(name) as (reader, sink):
+            fd = sink.fileno()
+            os.set_blocking(fd, False)
+            padding = 0
+            try:
+                for chunk in (b"x" * 4096, b"x"):
+                    try:
+                        while True:
+                            padding += os.write(fd, chunk)
+                    except BlockingIOError:
+                        pass
+            finally:
+                os.set_blocking(fd, True)
+            error = b"cannot load model\n"
+            with engine_program(f"import os; os.write(2, {error!r}); os._exit(7)", stderr=sink):
+                client = new_client()
+                assert client.katago.wait(timeout=5) == 7
+                if name == "startup-error-interrupt":
+                    # An unavailable log consumer must not prevent Ctrl+C.
+                    sender = Timer(0.1, os.kill, args=(os.getpid(), signal.SIGINT))
+                    sender.start()
+                    try:
+                        with pytest.raises(KeyboardInterrupt):
+                            client.query_raw({})
+                    finally:
+                        sender.join()
+                else:
+                    drained = []
+                    consumer = Timer(0.1, lambda: drained.append(reader.read(padding)))
+                    consumer.start()
+                    try:
+                        with pytest.raises(BrokenPipeError):
+                            client.query_raw({})
+                    finally:
+                        consumer.join()
+                    assert drained == [b"x" * padding]
+                assert_closed(client)
+            sink.close()
+            if name == "startup-error-backpressure":
+                assert reader.read() == error
         return
 
     if name == "broken-stdin":

@@ -33,44 +33,64 @@ import time
 from contextlib import ExitStack, contextmanager
 
 
-def _relay_job_signals(diagnostic_fd):
-    # Stay in the caller's group to relay job signals, even when the main
-    # Python thread is not the one waiting for the engine. The guard stays
-    # responsive to owner death while the private engine group is suspended.
-    watched = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM,
-               signal.SIGTSTP, signal.SIGCONT, signal.SIGCHLD}
-    signal.pthread_sigmask(signal.SIG_BLOCK, watched | {signal.SIGTTIN})
-    for signum in watched:
-        signal.signal(signum, signal.SIG_DFL)
-    guard = os.fork()
-    if guard == 0:
-        return
-    os.closerange(0, 3)
-    if diagnostic_fd >= 3:
-        os.close(diagnostic_fd)
-    os.setpgid(guard, guard)
-    while True:
-        received = signal.sigwait(watched)
-        if received == signal.SIGCHLD:
-            if os.waitpid(guard, os.WNOHANG)[0] == guard:
-                os._exit(0)
-        else:
-            if received == signal.SIGTSTP:
-                # The terminal still sends SIGTSTP to an orphaned foreground
-                # group, but the kernel discards its default stop action. Let
-                # a child in this same group test that action before relaying
-                # it to the engine, whose private group is not orphaned.
-                probe = os.fork()
-                if probe == 0:
-                    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTSTP})
-                    os.kill(os.getpid(), signal.SIGTSTP)
-                    os._exit(0)
-                _, status = os.waitpid(probe, os.WUNTRACED)
-                if not os.WIFSTOPPED(status):
-                    continue
-                os.kill(probe, signal.SIGKILL)
-                os.waitpid(probe, 0)
-            os.killpg(guard, received)
+def _observe_job(control, group, job_signals):
+    import select
+    import socket
+
+    # One event stream for signals delivered to the shell job and SIGCHLD
+    # notifications of the relay's actual stop/continue transitions.
+    events, notify = socket.socketpair()
+    notify.setblocking(False)
+    signal.set_wakeup_fd(notify.fileno())
+    for signum in job_signals | {signal.SIGCHLD}:
+        signal.signal(signum, lambda *_: None)
+    relay = os.fork()
+    if relay == 0:
+        events.close()
+        # The kernel applies the default SIGTSTP disposition, including the
+        # orphaned-job exception. SIGSTOP is always observable by our parent.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, job_signals | {signal.SIGTSTP})
+        control.recv(1)  # EOF when the guard is finished.
+        os._exit(0)
+
+    try:
+        # Parenting the relay from another group in the shell's session would
+        # change whether its job is orphaned. Leave the session before launch.
+        os.setsid()
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
+        control.sendall(b"R")
+        poller = select.poll()
+        poller.register(control, select.POLLIN)
+        poller.register(events, select.POLLIN)
+        stopped = False
+        while control.fileno() not in dict(poller.poll()):
+            signals = events.recv(4096)
+            # CONT may reach this queue before SIGCHLD. Read the current
+            # child state before deciding whether to forward a resume.
+            while True:
+                child, status = os.waitpid(relay, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+                if not child:
+                    break
+                if os.WIFEXITED(status) or os.WIFSIGNALED(status):
+                    relay = None
+                    return
+                stopped = os.WIFSTOPPED(status)
+                if stopped:
+                    signum = os.WSTOPSIG(status)
+                    os.killpg(group, signum)
+                    if signum == signal.SIGSTOP:
+                        # Only the guard must run to handle owner death.
+                        os.kill(group, signal.SIGCONT)
+            for signum in signals:
+                if signum in job_signals and (signum != signal.SIGCONT or not stopped):
+                    os.killpg(group, signum)
+    finally:
+        if relay is not None:
+            try:
+                os.kill(relay, signal.SIGKILL)  # It may still be stopped.
+            except ProcessLookupError:
+                pass
+            os.waitpid(relay, 0)
 
 
 def _forward_posix_diagnostics(source, finish):
@@ -131,14 +151,37 @@ def _forward_posix_diagnostics(source, finish):
 
 def _guard_posix_group(diagnostic_fd):
     """Own the group until the client finishes or its control pipe disappears."""
-    _relay_job_signals(diagnostic_fd)
+    import socket
+
+    job_signals = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGCONT}
+    blocked = job_signals | {signal.SIGCHLD, signal.SIGTSTP, signal.SIGTTIN}
+    signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+    for signum in blocked:
+        signal.signal(signum, signal.SIG_DFL)
+    control, child_control = socket.socketpair()
+    group = os.getpid()
+    observer = os.fork()
+    if observer == 0:
+        control.close()
+        os.closerange(0, 3)
+        if diagnostic_fd >= 3:
+            os.close(diagnostic_fd)
+        if child_control.recv(1):
+            _observe_job(child_control, group, job_signals)
+        os._exit(0)
+    child_control.close()
     os.setpgid(0, 0)
+    control.sendall(b"G")  # The target group exists before the observer relays signals.
+    if not control.recv(1):
+        os.waitpid(observer, 0)
+        raise RuntimeError("Could not start analysis job observer")
 
     forwarder = None
     if diagnostic_fd >= 0:
         wake_read, wake_write = os.pipe()
         forwarder = os.fork()
         if forwarder == 0:
+            control.close()
             os.close(0)
             os.close(wake_write)
             _forward_posix_diagnostics(diagnostic_fd, wake_read)
@@ -178,8 +221,10 @@ def _guard_posix_group(diagnostic_fd):
                         pass
                 os.waitpid(forwarder, 0)
         finally:
+            control.close()
+            os.waitpid(observer, 0)
             if cancelled:
-                # This kills the guard too. Reap its child before killing the group.
+                # This kills the guard too. Reap its helpers first.
                 os.killpg(0, signal.SIGKILL)
 
 
@@ -430,17 +475,19 @@ class _PosixGroup:
         if self.guard is not None:
             self.guard.stdin.close()
 
+    def flush_diagnostics(self):
+        if not self.forwarding_diagnostics:
+            return b"F"
+        self.guard.stdin.write(b"D")
+        # The reader reports whether it finished or must follow a tail writer.
+        release = self.guard.stdout.read(1)
+        if release not in (b"F", b"T"):
+            raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
+        return release
+
     def finish(self):
-        if self.guard is None:
-            return
-        release = b"F"
-        if self.forwarding_diagnostics:
-            self.guard.stdin.write(b"D")
-            # The reader reports whether it finished or must follow a tail writer.
-            release = self.guard.stdout.read(1)
-            if release not in (b"F", b"T"):
-                raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
-        self.guard.stdin.write(release)
+        if self.guard is not None:
+            self.guard.stdin.write(self.flush_diagnostics())
 
     def close(self):
         if self.direct_process is not None and self.direct_process.returncode is None:
@@ -513,7 +560,6 @@ class KataGo:
             # The launcher may already have exited while its engine is still running.
             with self.katago:
                 self._group.terminate()
-                # On POSIX the guard receives the cancellation asynchronously.
                 # Keep stdin open until termination so EOF cannot race the kill.
                 self.katago.wait()
         finally:
@@ -589,9 +635,15 @@ class KataGo:
                 text = line.decode().strip()
                 if text:
                     break
-        except BaseException:
-            # A partial request or unread response cannot be reused safely.
-            self._abort()
+        except BaseException as error:
+            try:
+                # EPIPE may follow a startup error. Flush queued diagnostics
+                # before cancelling the group, without waiting for stdout EOF.
+                if isinstance(error, BrokenPipeError) and os.name == "posix":
+                    self._group.flush_diagnostics()
+            finally:
+                # A partial request or unread response cannot be reused safely.
+                self._abort()
             raise
         if not line:
             raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
