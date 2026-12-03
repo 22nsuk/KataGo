@@ -46,6 +46,9 @@ CASES = (
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
     "interrupt-query-read", "interrupt-query-write", "interrupt-wrapper-read", "interrupt-wrapper-write",
     "interrupt-wrapper-exited",
+    *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX descriptors and fork"))
+      for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
+    pytest.param("terminal-job-control", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs")),
     pytest.param("group-termination", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")),
     pytest.param("legacy-closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
@@ -81,23 +84,32 @@ def engine_program(program, stderr=None):
     children = []
     prior_threads = set(threads())
 
-    def launch(command, **kwargs):
+    def fixture_command(command):
         if "test-engine" not in command:
-            return popen(command, **kwargs)
+            return command
         engine_index = command.index("test-engine")
         assert command[engine_index + 1] == "analysis"
         # The Windows venv launcher holds the pipes open after the child closes
         # them. Start the stdlib-only engine fixture directly so it owns EOF.
         executable = sys._base_executable if sys.platform == "win32" else sys.executable
+        return [*command[:engine_index], executable, "-u", "-c", program]
+
+    def launch(command, **kwargs):
+        if "test-engine" not in command and "--launch-in-job" not in command:
+            return popen(command, **kwargs)
         if stderr is not None and os.name == "nt":
             assert kwargs.get("stderr") is None, "Engine must inherit diagnostics"
             kwargs["stderr"] = stderr
-        child = popen([*command[:engine_index], executable, "-u", "-c", program], **kwargs)
+        child = popen(fixture_command(command), **kwargs)
         children.append(child)
         return child
 
     try:
         with ExitStack() as stack:
+            if os.name == "nt":
+                # Windows sends the target command down the launch gate.
+                quote = subprocess.list2cmdline
+                stack.enter_context(patch.object(subprocess, "list2cmdline", lambda args: quote(fixture_command(args))))
             if stderr is not None and os.name == "posix":
                 saved = os.dup(2)
                 stack.callback(os.close, saved)
@@ -153,7 +165,133 @@ def output_connection(name):
             yield reader, sink
 
 
+@contextmanager
+def idle_fork_worker():
+    # Stay alive without using the client until its owner has finished closing it.
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(write_fd)
+            os.read(read_fd, 1)
+        finally:
+            os._exit(0)
+    os.close(read_fd)
+    try:
+        yield
+    finally:
+        os.close(write_fd)
+        os.waitpid(pid, 0)
+
+
 def exercise(name, directory):
+    if name.startswith("no-fd-"):
+        with ExitStack() as stack:
+            missing = list(map(int, name.removeprefix("no-fd-")))
+            for fd in missing:
+                saved = os.dup(fd)
+                stack.callback(os.close, saved)
+                stack.callback(os.dup2, saved, fd)
+            for fd in missing:
+                os.close(fd)
+            with engine_program("import sys; sys.stdin.readline(); print('engine diagnostic', file=sys.stderr); print('{}')"):
+                client = new_client()
+                for fd in missing:
+                    with pytest.raises(OSError) as closed:
+                        os.fstat(fd)
+                    assert closed.value.errno == errno.EBADF
+                assert client.query_raw({}) == {}
+                bounded(client.close)
+                assert_closed(client)
+            # The pre-3.11 exec helper reports errors on another private pipe.
+            with pytest.raises(FileNotFoundError):
+                analysis.KataGo(str(directory / "missing-engine"), "", "")
+        return
+
+    if name in ("fork-close", "fork-interrupt"):
+        with engine_program("import sys; sys.stdin.readline(); print('{}', flush=True); sys.stdin.read()"):
+            client = new_client()
+            with idle_fork_worker():
+                def finish():
+                    with client:
+                        assert client.query_raw({}) == {}
+                        if name == "fork-interrupt":
+                            raise KeyboardInterrupt
+                if name == "fork-interrupt":
+                    with pytest.raises(KeyboardInterrupt):
+                        bounded(finish)
+                    assert client.katago.returncode == -signal.SIGKILL
+                else:
+                    bounded(finish)
+                    assert client.katago.returncode == 0
+                assert_closed(client)
+        return
+
+    if name == "terminal-job-control":
+        import shlex
+        import time
+
+        # An interactive shell assigns the client a foreground process group.
+        # The engine reports its identity only after the query is in progress.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(5)
+            engine = directory / "engine.py"
+            engine.write_text(
+                "import os, socket, sys\nsys.stdin.readline()\n"
+                f"with socket.create_connection({listener.getsockname()!r}) as gate:\n"
+                "    gate.sendall(f'{os.getppid()} {os.getpid()}\\n'.encode())\n"
+                "    gate.recv(1)\n"
+                "    print('{}', flush=True)\n"
+                "    gate.sendall(b'R')\n"
+            )
+            launcher = directory / "katago"
+            launcher.write_text('#!/bin/sh\nexec "$3" "$5"\n')
+            launcher.chmod(0o755)
+            program = (
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from query_analysis_engine_example import KataGo; "
+                "client = KataGo(sys.argv[2], sys.executable, sys.argv[3]); "
+                "client.query_raw({}); client.close()"
+            )
+            command = [sys.executable, "-c", program, str(Path(analysis.__file__).parent), str(launcher), str(engine)]
+            shell, terminal = os.forkpty()
+            if shell == 0:
+                os.execl("/bin/sh", "sh", "-i")
+            owner = None
+            try:
+                os.write(terminal, (shlex.join(command) + "\n").encode())
+                with listener.accept()[0] as gate, gate.makefile("rb") as events:
+                    gate.settimeout(5)
+                    owner, engine_pid = map(int, events.readline().split())
+                    os.write(terminal, b"\x1a")  # Ctrl+Z
+                    deadline = time.monotonic() + 3
+                    while True:
+                        states = subprocess.check_output(["ps", "-o", "stat=", "-p", f"{owner},{engine_pid}"]).split()
+                        if len(states) == 2 and all(state.startswith(b"T") for state in states):
+                            break
+                        assert time.monotonic() < deadline, f"Client and engine did not both stop: {states}"
+                        time.sleep(0.01)
+                    os.write(terminal, b"fg\n")
+                    gate.sendall(b"R")
+                    assert events.read(1) == b"R", "Engine did not resume"
+                os.write(terminal, b"exit\n")
+                _, status = os.waitpid(shell, 0)
+                shell = None
+                assert status == 0
+            finally:
+                os.close(terminal)
+                if shell is not None:
+                    if owner is not None:
+                        try:
+                            os.killpg(owner, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    os.kill(shell, signal.SIGKILL)
+                    os.waitpid(shell, 0)
+        return
+
     if name == "legacy-closed-stderr":
         engine = directory / "engine"
         engine.write_text("#!/bin/sh\nread -r request\nprintf diagnostic >&2\nprintf '{}\\n'\n")
@@ -596,6 +734,8 @@ def test_analysis_client_lifecycle(case, tmp_path):
     _, marker, diagnostics = completed.stderr.partition(FIXTURE_START)
     assert marker
     stdout = completed.stdout.decode(encoding)
+    if case.startswith("no-fd-"):
+        assert diagnostics.splitlines() == [b"engine diagnostic"]
     if case.startswith(("interrupt-full-", "atexit-interrupt", "interrupt-query-")):
         # Python reports atexit callback failures without changing its exit code.
         assert stdout.splitlines() == ["interrupted and closed"], diagnostics.decode(errors="replace")
@@ -640,7 +780,63 @@ def test_interrupt_during_windows_process_creation():
         assert child.stdin.closed and child.stdout.closed
 
 
+def windows_owner_at_launch(stage):
+    def pause(pid):
+        print(pid, flush=True)
+        sys.stdin.buffer.read(1)
+        raise RuntimeError("Test controller released the owner")
+
+    with engine_program("import time; time.sleep(60)") as children:
+        assign = analysis._assign_job
+
+        def assign_at_boundary(job, process):
+            if stage == "created":
+                pause(children[0].pid)
+            assigned = assign(job, process)
+            if assigned and stage == "assigned":
+                pause(children[0].pid)
+            return assigned
+
+        with patch.object(analysis, "_assign_job", side_effect=assign_at_boundary), new_client() as client:
+            pause(client.katago.pid)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job and process handles")
+@pytest.mark.parametrize("stage", ["created", "assigned", "running"])
+def test_windows_owner_death_during_launch(stage):
+    import _winapi
+    # Keep an independent process handle open across the owner's death. This
+    # also lets the test rescue a leaked suspended launcher on a broken build.
+    # A Windows venv python.exe is itself a launcher. Start the interpreter
+    # directly so even a failure before the rendezvous can clean up the owner.
+    with subprocess.Popen(
+        [sys._base_executable, str(Path(__file__).resolve()), "--windows-owner", stage],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as owner:
+        try:
+            child_pid = int(bounded(owner.stdout.readline))
+            access = _winapi.SYNCHRONIZE | 1  # PROCESS_TERMINATE
+            child = _winapi.OpenProcess(access, False, child_pid)
+            try:
+                assert _winapi.WaitForSingleObject(child, 0) == _winapi.WAIT_TIMEOUT
+                owner.kill()
+                owner.wait(timeout=5)
+                assert _winapi.WaitForSingleObject(child, 5000) == _winapi.WAIT_OBJECT_0, (
+                    f"Child survived forceful owner termination at {stage}"
+                )
+            finally:
+                if _winapi.WaitForSingleObject(child, 0) == _winapi.WAIT_TIMEOUT:
+                    _winapi.TerminateProcess(child, 1)
+                _winapi.CloseHandle(child)
+        finally:
+            owner.kill()
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--windows-owner":
+        windows_owner_at_launch(sys.argv[2])
+        sys.exit(0)
     # Import-time warnings from dependencies also use the controller's stderr.
     sys.stderr.buffer.write(FIXTURE_START)
     sys.stderr.buffer.flush()
