@@ -46,6 +46,8 @@ CASES = (
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
     "interrupt-query-read", "interrupt-query-write", "interrupt-wrapper-read", "interrupt-wrapper-write",
     "interrupt-wrapper-exited",
+    pytest.param("group-termination", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")),
+    pytest.param("legacy-closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("file-size-limit", marks=pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires SIGXFSZ")),
     "example-result", "live-result",
@@ -80,21 +82,28 @@ def engine_program(program, stderr=None):
     prior_threads = set(threads())
 
     def launch(command, **kwargs):
-        if command[0] != "test-engine":
+        if "test-engine" not in command:
             return popen(command, **kwargs)
-        assert command[1] == "analysis"
+        engine_index = command.index("test-engine")
+        assert command[engine_index + 1] == "analysis"
         # The Windows venv launcher holds the pipes open after the child closes
         # them. Start the stdlib-only engine fixture directly so it owns EOF.
         executable = sys._base_executable if sys.platform == "win32" else sys.executable
-        if stderr is not None:
+        if stderr is not None and os.name == "nt":
             assert kwargs.get("stderr") is None, "Engine must inherit diagnostics"
             kwargs["stderr"] = stderr
-        child = popen([executable, "-u", "-c", program], **kwargs)
+        child = popen([*command[:engine_index], executable, "-u", "-c", program], **kwargs)
         children.append(child)
         return child
 
     try:
-        with patch.object(subprocess, "Popen", side_effect=launch):
+        with ExitStack() as stack:
+            if stderr is not None and os.name == "posix":
+                saved = os.dup(2)
+                stack.callback(os.close, saved)
+                stack.callback(os.dup2, saved, 2)
+                os.dup2(stderr.fileno(), 2)
+            stack.enter_context(patch.object(subprocess, "Popen", side_effect=launch))
             yield children
     finally:
         # This is test cleanup after assertions, never evidence of product cleanup.
@@ -145,6 +154,59 @@ def output_connection(name):
 
 
 def exercise(name, directory):
+    if name == "legacy-closed-stderr":
+        engine = directory / "engine"
+        engine.write_text("#!/bin/sh\nread -r request\nprintf diagnostic >&2\nprintf '{}\\n'\n")
+        engine.chmod(0o755)
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        saved = os.dup(2)
+        try:
+            os.dup2(write_fd, 2)
+            with analysis.KataGo(str(engine), "", "") as client:
+                assert client.query_raw({}) == {}
+            assert client.katago.returncode == 0
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            os.close(write_fd)
+        return
+
+    if name == "group-termination":
+        # The connection stays open for as long as the launcher-created engine
+        # lives, even after the owner and its protocol reader have disappeared.
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(8)
+            engine = directory / "engine"
+            engine.write_text(
+                "import socket, sys\nsys.stdin.readline()\n"
+                f"with socket.create_connection({listener.getsockname()!r}) as gate:\n"
+                "    gate.recv(1)\n"
+            )
+            launcher = directory / "katago"
+            launcher.write_text('#!/bin/sh\n"$3" "$5"\n')
+            launcher.chmod(0o755)
+            program = (
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from query_analysis_engine_example import KataGo; "
+                "KataGo(sys.argv[2], sys.executable, sys.argv[3]).query_raw({})"
+            )
+            with subprocess.Popen(
+                [sys.executable, "-c", program, str(Path(analysis.__file__).parent), str(launcher), str(engine)],
+                start_new_session=True,
+            ) as owner:
+                try:
+                    with listener.accept()[0] as engine_connection:
+                        engine_connection.settimeout(5)
+                        os.killpg(owner.pid, signal.SIGTERM)
+                        assert owner.wait(timeout=5) == -signal.SIGTERM
+                        assert engine_connection.recv(1) == b"", "Engine survived termination of the owner group"
+                finally:
+                    owner.kill()
+        return
+
     if name.startswith("interrupt-wrapper-"):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -557,6 +619,25 @@ def test_analysis_client_lifecycle(case, tmp_path):
         assert diagnostics.splitlines() == [
             b"diagnostic \xff", b"x" * (256 * 1024), b"queued work completed",
         ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process creation")
+def test_interrupt_during_windows_process_creation():
+    with engine_program("import time; time.sleep(60)") as children:
+        popen = subprocess.Popen
+
+        def interrupt_before_return(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            # CreateProcess has succeeded, but the client has no Popen result yet.
+            interrupt_main()
+            return child
+
+        with patch.object(subprocess, "Popen", side_effect=interrupt_before_return):
+            with pytest.raises(KeyboardInterrupt):
+                new_client()
+        child, = children
+        assert child.wait(timeout=2) != 0
+        assert child.stdin.closed and child.stdout.closed
 
 
 if __name__ == "__main__":

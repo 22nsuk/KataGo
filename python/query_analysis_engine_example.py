@@ -5,10 +5,11 @@ result of playing the 4-4 point on an empty board and prints out
 the json response.
 
 Use the client as a context manager to finish pending queries and reap the
-engine. Diagnostics go directly to the process's stderr in the engine's
+engine. Diagnostics go to the process's stderr in the engine's
 original encoding. Board displays and query results go to stdout.
 An interrupted query terminates the engine's Windows job or POSIX process
-group. POSIX launch scripts should keep the engine in their process group.
+group. On POSIX a guard stops that group if the client process dies. Launch
+scripts should keep the engine in their process group.
 """
 
 import argparse
@@ -16,8 +17,77 @@ import io
 import json
 import os
 import signal
+import stat
 import subprocess
+import sys
 import time
+from contextlib import ExitStack
+
+
+def _guard_posix_group(diagnostic_fd):
+    """Own the group until the client finishes or its control pipe disappears."""
+    def forward_diagnostics():
+        # Keep draining after the log consumer exits. Older engines use the
+        # default SIGPIPE disposition for both protocol output and diagnostics.
+        import select
+        deliver = True
+        with os.fdopen(1, "wb", buffering=0) as done, os.fdopen(diagnostic_fd, "rb", buffering=0) as source:
+            while chunk := source.read(65536):
+                data = memoryview(chunk)
+                while deliver and data:
+                    try:
+                        written = os.write(2, data)
+                        data = data[written:]
+                    except BlockingIOError:
+                        select.select([], [2], [])
+                    except OSError:
+                        deliver = False
+            done.write(b"D")
+
+    os.setpgid(0, 0)
+    finished = False
+    try:
+        os.write(1, b"R")  # The engine can now join this group.
+        if diagnostic_fd >= 0:
+            from threading import Thread
+            Thread(target=forward_diagnostics, daemon=True).start()
+        else:
+            os.write(1, b"D")
+
+        # The owner sends F only after receiving D (all diagnostics drained).
+        # Otherwise even an uncatchable owner exit closes this control pipe.
+        finished = os.read(0, 1) == b"F"
+    finally:
+        if not finished:
+            os.killpg(0, signal.SIGKILL)
+
+
+def _exec_in_group(pgid, error_fd, command):
+    # Report exec failures to the constructor just as Popen normally does.
+    os.set_inheritable(error_fd, False)
+    try:
+        os.setpgid(0, pgid)
+        for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), signal.SIG_DFL)
+        os.execvp(command[0], command)
+    except OSError as error:
+        os.write(error_fd, str(error.errno).encode())
+        os._exit(127)
+
+
+def _posix_helper(mode):
+    return [sys.executable, "-I", "-S", os.path.abspath(__file__), mode]
+
+
+# Internal subprocesses need only the standard library.
+if __name__ == "__main__" and os.name == "posix":
+    if sys.argv[1:2] == ["--guard-posix-group"]:
+        _guard_posix_group(int(sys.argv[2]))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--exec-in-group"]:
+        _exec_in_group(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:])
+
 import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
@@ -29,6 +99,7 @@ if os.name == "nt":
     from ctypes import wintypes
     from contextlib import contextmanager
     import msvcrt
+    from threading import current_thread, main_thread
 
     _PIPE_NOWAIT = 1
 
@@ -81,6 +152,75 @@ class _WindowsPipe(io.FileIO):
         return size
 
 
+class _PosixGroup:
+    def launch(self, command, **options):
+        # The guard is a direct child, separate from the engine launcher. Its
+        # control pipe survives the launcher's exit and closes on owner death.
+        with ExitStack() as setup:
+            read_fd = -1
+            try:
+                mode = os.fstat(2).st_mode
+            except OSError:
+                mode = 0  # stderr was closed before launch
+            if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+                read_fd, write_fd = os.pipe()
+                setup.callback(os.close, read_fd)
+                setup.callback(os.close, write_fd)
+                options["stderr"] = write_fd
+
+            self.guard = subprocess.Popen(
+                [*_posix_helper("--guard-posix-group"), str(read_fd)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
+                pass_fds=(read_fd,) if read_fd >= 0 else (),
+            )
+            try:
+                if self.guard.stdout.read(1) != b"R":
+                    raise RuntimeError("Could not start the analysis process group")
+                if os.isatty(2):
+                    # The engine has a private group even when the client is in
+                    # the foreground. TOSTOP must not suspend it on a log write.
+                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+                    setup.callback(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
+                return _popen_in_group(command, self.guard.pid, **options)
+            except BaseException:
+                self.close()
+                raise
+
+    def terminate(self):
+        self.guard.stdin.close()
+
+    def finish_diagnostics(self):
+        if self.guard.stdout.read(1) != b"D":
+            raise RuntimeError("Analysis diagnostic forwarding stopped unexpectedly")
+        self.guard.stdin.write(b"F")
+
+    def close(self):
+        with self.guard:
+            self.guard.stdin.close()
+
+
+def _popen_in_group(command, pgid, **options):
+    if sys.version_info >= (3, 11):
+        return subprocess.Popen(command, process_group=pgid, **options)
+    # Older Popen has no process_group option. Do the pre-exec setup in a
+    # fresh interpreter, never a Python preexec_fn in a multithreaded parent.
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as errors:
+        try:
+            process = subprocess.Popen(
+                [*_posix_helper("--exec-in-group"), str(pgid), str(write_fd), *command],
+                pass_fds=(write_fd,), **options,
+            )
+        finally:
+            os.close(write_fd)
+        error = errors.read()
+        if error:
+            with process:
+                number = int(error)
+                raise OSError(number, os.strerror(number), command[0])
+        return process
+
+
 class KataGo:
 
     def __init__(self, katago_path: str, config_path: str, model_path: str, additional_args: List[str] = []):
@@ -90,14 +230,24 @@ class KataGo:
         # Keep stdin unbuffered so cancellation never flushes a partial query.
         pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         if os.name == "nt":
-            self._job = _WindowsJob()
+            self._group = _WindowsJob()
             try:
-                self.katago = self._job.launch(command, **pipes)
+                with _defer_launch_sigint():
+                    self.katago = subprocess.Popen(command, creationflags=0x4, **pipes)  # CREATE_SUSPENDED
+                self._group.assign_and_resume(self.katago)
             except BaseException:
-                self._job.close()
+                try:
+                    if hasattr(self, "katago"):
+                        with self.katago:
+                            # The suspended launcher may still be outside the job.
+                            self.katago.kill()
+                            self._group.terminate()
+                finally:
+                    self._group.close()
                 raise
         else:
-            self.katago = subprocess.Popen(command, start_new_session=True, **pipes)
+            self._group = _PosixGroup()
+            self.katago = self._group.launch(command, **pipes)
 
         try:
             if os.name == "nt":
@@ -123,34 +273,13 @@ class KataGo:
         try:
             # The launcher may already have exited while its engine is still running.
             with self.katago:
-                if os.name == "nt":
-                    self._job.terminate()
-                else:
-                    try:
-                        os.killpg(self.katago.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass  # All members already exited.
+                self._group.terminate()
         finally:
             self._release_group()
 
     def _release_group(self):
         self._closed = True
-        if os.name == "nt":
-            self._job.close()
-
-    def _exit_status(self):
-        if os.name == "nt" or self.katago.returncode is not None:
-            return self.katago.poll()
-        # Reaping a POSIX launcher releases its PID for reuse once its group is
-        # empty. Reserve that ID until close/abort is done using it as the PGID.
-        if hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
-            try:
-                info = os.waitid(os.P_PID, self.katago.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            except ChildProcessError:
-                return None
-            if info is not None:
-                return info.si_status if info.si_code == os.CLD_EXITED else -info.si_status
-        return None
+        self._group.close()
 
     def close(self):
         """Finish pending analyses and release the process and its pipes."""
@@ -171,6 +300,8 @@ class KataGo:
                     self.katago.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
                     pass
+            if os.name == "posix":
+                self._group.finish_diagnostics()
         except BaseException:
             self._abort()
             raise
@@ -211,7 +342,7 @@ class KataGo:
             while True:
                 line = self.katago.stdout.readline()
                 if not line:
-                    raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self._exit_status()})")
+                    raise RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
                 text = line.decode().strip()
                 if text:
                     return json.loads(text)
@@ -222,6 +353,24 @@ class KataGo:
 
 if os.name == "nt":
     _kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+    @contextmanager
+    def _defer_launch_sigint():
+        # Popen can be interrupted after CreateProcess but before it returns
+        # the handle needed to terminate the suspended child.
+        handler = signal.getsignal(signal.SIGINT)
+        if current_thread() is not main_thread() or not callable(handler):
+            yield
+            return
+        pending = []
+        try:
+            signal.signal(signal.SIGINT, lambda signum, frame: pending.append((signum, frame)))
+            yield
+        finally:
+            signal.signal(signal.SIGINT, handler)
+            for signum, frame in pending:
+                handler(signum, frame)
 
 
     def _function(name, result, *arguments):
@@ -291,19 +440,11 @@ if os.name == "nt":
                 raise ctypes.WinError(ctypes.get_last_error())
             self._handle = subprocess.Handle(handle)
 
-        def launch(self, command, **options):
+        def assign_and_resume(self, process):
             # Assign before the launcher can create a child, even if it exits immediately.
-            process = subprocess.Popen(command, creationflags=0x4, **options)  # CREATE_SUSPENDED
-            try:
-                if not _assign_job(self._handle, process._handle):
-                    raise ctypes.WinError(ctypes.get_last_error())
-                _resume_primary_thread(process.pid)
-                return process
-            except BaseException:
-                with process:
-                    process.kill()
-                    self.terminate()
-                raise
+            if not _assign_job(self._handle, process._handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            _resume_primary_thread(process.pid)
 
         def terminate(self):
             if not _terminate_job(self._handle, 1):
