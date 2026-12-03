@@ -54,9 +54,9 @@ CASES = (
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
       for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "inherited-stderr", "interrupt-wrapper-shared-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
-      for case in ("reap-diagnostics", "reap-cancelled-diagnostics")),
+      for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation", "interrupt-engine-creation")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups"))
-      for case in ("group-termination", "handled-SIGTERM", "handled-SIGHUP", "handled-SIGQUIT")),
+      for case in ("group-termination", "stopped-engine-cancel", "stopped-engine-owner-death", "handled-SIGTERM", "handled-SIGHUP", "handled-SIGQUIT")),
     pytest.param("legacy-closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("file-size-limit", marks=pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires SIGXFSZ")),
@@ -140,6 +140,16 @@ def engine_program(program, stderr=None):
         for thread in set(threads()) - prior_threads:
             thread.join(timeout=5)
             assert not thread.is_alive(), "Test-owned thread did not stop"
+
+
+def become_child_subreaper():
+    import ctypes
+
+    # Run in the isolated controller. Orphaned helpers would be adopted
+    # here instead of being reaped by init and concealing the leak.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "could not become a child subreaper")
 
 
 def new_client():
@@ -428,14 +438,43 @@ if sys.stdin.readline():
             signal.signal(signal.SIGALRM, previous)
         return
 
-    if name in ("reap-diagnostics", "reap-cancelled-diagnostics"):
-        import ctypes
+    if name in ("interrupt-guard-creation", "interrupt-engine-creation"):
+        import select
 
-        # Run in the isolated controller. Orphaned helpers would be adopted
-        # here instead of being reaped by init and concealing the leak.
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
-            raise OSError(ctypes.get_errno(), "could not become a child subreaper")
+        become_child_subreaper()
+
+        # Interrupt the real return to the caller, before STORE_ATTR can
+        # register its Popen. Wait for readiness without consuming the PID.
+        launched = []
+
+        def at_return(frame, event, result):
+            if event == "return" and frame.f_code is analysis._popen_posix.__code__ and result is not None:
+                guard = "--guard-posix-group" in result.args
+                if guard == (name == "interrupt-guard-creation"):
+                    launched.append(result)
+                    if guard:
+                        assert select.select([result.stdout], [], [], 5)[0]
+                    os.kill(os.getpid(), signal.SIGINT)
+            return at_return
+
+        previous = sys.gettrace()
+        with engine_program("import sys; sys.stdin.read()"):
+            try:
+                sys.settrace(at_return)
+                with pytest.raises(KeyboardInterrupt):
+                    new_client()
+            finally:
+                sys.settrace(previous)
+            # A retained Popen cannot reap itself via garbage collection.
+            child, = launched
+            assert child.returncode is not None
+            assert child.stdin.closed and child.stdout.closed
+            with pytest.raises(ChildProcessError):
+                os.waitpid(-1, os.WNOHANG)
+        return
+
+    if name in ("reap-diagnostics", "reap-cancelled-diagnostics"):
+        become_child_subreaper()
         with engine_program("import sys; sys.stdin.readline(); print('{}', flush=True); sys.stdin.read()"):
             for _ in range(12):
                 if name == "reap-cancelled-diagnostics":
@@ -530,7 +569,14 @@ signal.pause()
             assert client.katago.returncode == 0
         return
 
-    if name == "group-termination":
+    if name in ("group-termination", "stopped-engine-cancel", "stopped-engine-owner-death"):
+        import time
+
+        if name == "stopped-engine-owner-death" and sys.platform == "linux":
+            # A service manager can adopt the children in the same session.
+            # Their group then stays non-orphaned and gets no implicit SIGCONT.
+            become_child_subreaper()
+
         # The connection stays open for as long as the launcher-created engine
         # lives, even after the owner and its protocol reader have disappeared.
         with socket.socket() as listener:
@@ -539,8 +585,9 @@ signal.pause()
             listener.settimeout(8)
             engine = directory / "engine"
             engine.write_text(
-                "import socket, sys\nsys.stdin.readline()\n"
+                "import os, socket, sys\nsys.stdin.readline()\n"
                 f"with socket.create_connection({listener.getsockname()!r}) as gate:\n"
+                "    gate.sendall(f'{os.getpid()}\\n'.encode())\n"
                 "    gate.recv(1)\n"
             )
             launcher = directory / "katago"
@@ -549,18 +596,46 @@ signal.pause()
             program = (
                 "import sys; sys.path.insert(0, sys.argv[1]); "
                 "from query_analysis_engine_example import KataGo; "
-                "KataGo(sys.argv[2], sys.executable, sys.argv[3]).query_raw({})"
+                "client = KataGo(sys.argv[2], sys.executable, sys.argv[3])\n"
+                "try: client.query_raw({})\n"
+                "except KeyboardInterrupt:\n"
+                "    assert client.katago.returncode < 0\n"
+                "    assert client.katago.stdin.closed and client.katago.stdout.closed\n"
             )
             with subprocess.Popen(
                 [sys.executable, "-c", program, str(Path(analysis.__file__).parent), str(launcher), str(engine)],
-                start_new_session=True,
+                start_new_session=name == "group-termination",
             ) as owner:
                 try:
-                    with listener.accept()[0] as engine_connection:
-                        engine_connection.settimeout(5)
-                        os.killpg(owner.pid, signal.SIGTERM)
-                        assert owner.wait(timeout=5) == -signal.SIGTERM
-                        assert engine_connection.recv(1) == b"", "Engine survived termination of the owner group"
+                    with listener.accept()[0] as gate, gate.makefile("rb") as events:
+                        gate.settimeout(5)
+                        engine_pid = int(events.readline())
+                        if name == "group-termination":
+                            os.killpg(owner.pid, signal.SIGTERM)
+                            assert owner.wait(timeout=5) == -signal.SIGTERM
+                            assert events.read(1) == b"", "Engine survived termination of the owner group"
+                        else:
+                            group = os.getpgid(engine_pid)
+                            assert group != os.getpgid(owner.pid)
+                            os.killpg(group, signal.SIGSTOP)
+                            try:
+                                deadline = time.monotonic() + 5
+                                while not subprocess.check_output(
+                                    ["ps", "-o", "stat=", "-p", str(engine_pid)]
+                                ).strip().startswith(b"T"):
+                                    assert time.monotonic() < deadline, "Engine did not stop"
+                                    time.sleep(0.01)
+                                cancel = name == "stopped-engine-cancel"
+                                os.kill(owner.pid, signal.SIGINT if cancel else signal.SIGKILL)
+                                assert owner.wait(timeout=5) == (0 if cancel else -signal.SIGKILL)
+                                assert events.read(1) == b"", "Stopped engine survived cleanup"
+                            except BaseException:
+                                # Rescue a pre-fix guard so test failure cannot leak the group.
+                                try:
+                                    os.killpg(group, signal.SIGCONT)
+                                except ProcessLookupError:
+                                    pass
+                                raise
                 finally:
                     owner.kill()
         return

@@ -33,64 +33,55 @@ import time
 from contextlib import ExitStack, contextmanager
 
 
-def _observe_job(control, group, job_signals):
-    import select
-    import socket
-
-    # One event stream for signals delivered to the shell job and SIGCHLD
-    # notifications of the relay's actual stop/continue transitions.
-    events, notify = socket.socketpair()
-    notify.setblocking(False)
-    signal.set_wakeup_fd(notify.fileno())
-    for signum in job_signals | {signal.SIGCHLD}:
-        signal.signal(signum, lambda *_: None)
-    relay = os.fork()
-    if relay == 0:
-        events.close()
-        # The kernel applies the default SIGTSTP disposition, including the
-        # orphaned-job exception. SIGSTOP is always observable by our parent.
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, job_signals | {signal.SIGTSTP})
-        control.recv(1)  # EOF when the guard is finished.
-        os._exit(0)
-
+def _signal_child(pid, signum):
+    # Only used for children we still own and have not yet reaped.
     try:
-        # Parenting the relay from another group in the shell's session would
-        # change whether its job is orphaned. Leave the session before launch.
-        os.setsid()
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
-        control.sendall(b"R")
-        poller = select.poll()
-        poller.register(control, select.POLLIN)
-        poller.register(events, select.POLLIN)
-        stopped = False
-        while control.fileno() not in dict(poller.poll()):
-            signals = events.recv(4096)
-            # CONT may reach this queue before SIGCHLD. Read the current
-            # child state before deciding whether to forward a resume.
-            while True:
-                child, status = os.waitpid(relay, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
-                if not child:
-                    break
-                if os.WIFEXITED(status) or os.WIFSIGNALED(status):
-                    relay = None
-                    return
-                stopped = os.WIFSTOPPED(status)
-                if stopped:
-                    signum = os.WSTOPSIG(status)
-                    os.killpg(group, signum)
-                    if signum == signal.SIGSTOP:
-                        # Only the guard must run to handle owner death.
-                        os.kill(group, signal.SIGCONT)
-            for signum in signals:
-                if signum in job_signals and (signum != signal.SIGCONT or not stopped):
-                    os.killpg(group, signum)
+        os.kill(pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def _relay_job(lifetime, ready, notify, job_signals):
+    # Stay in the caller's job. Its signals and actual stop transitions are
+    # observed by the guard. Our child reserves the engine PGID in this session
+    # even when a launcher exits before its descendants.
+    group = os.fork()
+    if group == 0:
+        os.close(ready)
+        notify.close()
+        os.setpgid(0, 0)
+        os.read(lifetime, 1)  # Held open by the guard, independently of the relay.
+        os._exit(0)
+    try:
+        os.setpgid(group, group)
+        os.write(ready, str(group).encode())
+        os.close(ready)
+        signal.set_wakeup_fd(notify.fileno())
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, job_signals | {signal.SIGTSTP})
+        os.read(lifetime, 1)
     finally:
-        if relay is not None:
-            try:
-                os.kill(relay, signal.SIGKILL)  # It may still be stopped.
-            except ProcessLookupError:
-                pass
-            os.waitpid(relay, 0)
+        # Hold the PID until the guard is done with it. A directly suspended
+        # group holder must also exit on a successful release.
+        _signal_child(group, signal.SIGKILL)
+        os.waitpid(group, 0)
+
+
+def _forward_job_signals(relay, group, signals, job_signals, stopped):
+    # CONT can reach the queue before SIGCHLD. Observe the actual job state
+    # first, including the default kernel disposition for orphaned jobs.
+    while True:
+        child, status = os.waitpid(relay, os.WNOHANG | os.WUNTRACED | os.WCONTINUED)
+        if not child:
+            break
+        if os.WIFEXITED(status) or os.WIFSIGNALED(status):
+            return None  # Relay exited and was reaped.
+        stopped = os.WIFSTOPPED(status)
+        if stopped:
+            os.killpg(group, os.WSTOPSIG(status))
+    for signum in signals:
+        if signum in job_signals and (signum != signal.SIGCONT or not stopped):
+            os.killpg(group, signum)
+    return stopped
 
 
 def _forward_posix_diagnostics(source, finish):
@@ -142,8 +133,7 @@ def _forward_posix_diagnostics(source, finish):
         return  # Owner died or cancelled; the guard will stop the group.
     os.close(1)
     if not eof:
-        # A surviving tail reader only needs its log stream and sink. On early
-        # EOF leave finish open until exit so the guard can reap this process.
+        # A surviving tail reader only needs its log stream and sink.
         os.close(finish)
         while forward(65536):
             pass
@@ -151,81 +141,112 @@ def _forward_posix_diagnostics(source, finish):
 
 def _guard_posix_group(diagnostic_fd):
     """Own the group until the client finishes or its control pipe disappears."""
+    import select
     import socket
 
     job_signals = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGCONT}
     blocked = job_signals | {signal.SIGCHLD, signal.SIGTSTP, signal.SIGTTIN}
     signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
-    for signum in blocked:
+    for signum in (signal.SIGTSTP, signal.SIGTTIN):
         signal.signal(signum, signal.SIG_DFL)
-    control, child_control = socket.socketpair()
-    group = os.getpid()
-    observer = os.fork()
-    if observer == 0:
-        control.close()
+    for signum in job_signals | {signal.SIGCHLD}:
+        signal.signal(signum, lambda *_: None)
+
+    # The relay drops events before closing stdio, including when this first
+    # socket reused an already closed stderr.
+    events, notify = socket.socketpair()
+    lifetime, release_group = os.pipe()
+    group_read, group_write = os.pipe()
+    notify.setblocking(False)
+    relay = os.fork()
+    if relay == 0:
+        os.close(release_group)
+        os.close(group_read)
+        events.close()
         os.closerange(0, 3)
         if diagnostic_fd >= 3:
             os.close(diagnostic_fd)
-        if child_control.recv(1):
-            _observe_job(child_control, group, job_signals)
+        _relay_job(lifetime, group_write, notify, job_signals)
         os._exit(0)
-    child_control.close()
-    os.setpgid(0, 0)
-    control.sendall(b"G")  # The target group exists before the observer relays signals.
-    if not control.recv(1):
-        os.waitpid(observer, 0)
-        raise RuntimeError("Could not start analysis job observer")
 
+    os.close(lifetime)
+    os.close(group_write)
+    # Outside both jobs, the guard can kill even a directly stopped engine
+    # group. A parent in a different session preserves the shell job's native
+    # orphaned-group semantics for terminal-generated SIGTSTP.
+    os.setsid()
+    group = None
     forwarder = None
-    if diagnostic_fd >= 0:
-        wake_read, wake_write = os.pipe()
-        forwarder = os.fork()
-        if forwarder == 0:
-            control.close()
-            os.close(0)
-            os.close(wake_write)
-            _forward_posix_diagnostics(diagnostic_fd, wake_read)
-            return
-        os.close(wake_read)
+    wake_write = None
     release = b""
     try:
-        # Until this handshake, the owner still holds the diagnostic writer
-        # and cannot launch the engine or request the flush.
-        os.write(1, f"{os.getpgrp()}\n".encode())
+        poller = select.poll()
+        poller.register(0, select.POLLIN)
+        with os.fdopen(group_read, "rb", buffering=0) as group_id:
+            poller.register(group_id, select.POLLIN)
+            if 0 in dict(poller.poll()):
+                return  # Owner cancelled before the group was ready.
+            # The relay publishes its PGID in one atomic write. It may be
+            # suspended immediately afterwards, before it closes the pipe.
+            group = int(group_id.read(32))
+            poller.unregister(group_id)
         if diagnostic_fd >= 0:
-            import select
-            os.close(1)  # Only the forwarder can acknowledge delivery.
-            # Keep a reader until group cancellation so killing the forwarder
-            # cannot give an engine writing stderr an intervening SIGPIPE.
-            # Its wake pipe also tells us if it exited before the owner flushes.
-            poller = select.poll()
-            poller.register(0, select.POLLIN)
-            poller.register(wake_write, 0)  # Only reader closure interests us.
-            if wake_write in dict(poller.poll()):
-                os.close(diagnostic_fd)
-                os.waitpid(forwarder, 0)
-                forwarder = None
-            if os.read(0, 1) != b"D":
-                return
-            os.close(wake_write)
-        # Keep watching for owner death even if diagnostic delivery is blocked.
-        release = os.read(0, 1)
+            wake_read, wake_write = os.pipe()
+            forwarder = os.fork()
+            if forwarder == 0:
+                try:
+                    os.close(release_group)
+                    events.close()
+                    notify.close()
+                    os.close(0)
+                    os.close(wake_write)
+                    _forward_posix_diagnostics(diagnostic_fd, wake_read)
+                except BaseException:
+                    os._exit(1)
+                os._exit(0)
+            os.close(wake_read)
+            os.close(diagnostic_fd)
+        signal.set_wakeup_fd(notify.fileno())
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
+        os.write(1, f"{group}\n".encode())
+        os.close(1)  # Only the forwarder can acknowledge delivery.
+        poller.register(events, select.POLLIN)
+        stopped = False
+        while True:
+            ready = dict(poller.poll())
+            if 0 in ready:
+                command = os.read(0, 1)
+                if command != b"D" or wake_write is None:
+                    release = command
+                    break
+                os.close(wake_write)
+                wake_write = None
+            if events.fileno() in ready:
+                signals = events.recv(4096)
+                stopped = _forward_job_signals(relay, group, signals, job_signals, stopped)
+                if stopped is None:
+                    relay = None
+                    break
+                if forwarder is not None and os.waitpid(forwarder, os.WNOHANG)[0]:
+                    forwarder = None
     finally:
         cancelled = release not in (b"F", b"T")
-        try:
-            if forwarder is not None and release != b"T":
-                if cancelled:
-                    try:
-                        os.kill(forwarder, signal.SIGKILL)  # The log sink may be blocked.
-                    except ProcessLookupError:
-                        pass
-                os.waitpid(forwarder, 0)
-        finally:
-            control.close()
-            os.waitpid(observer, 0)
+        if cancelled and group is not None:
+            # Kill the engine before closing its diagnostic reader. Successful
+            # release only retires the holder and lets detached work finish.
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        os.close(release_group)
+        if relay is not None:
+            # A stopped relay must run once to reap the group holder.
+            _signal_child(relay, signal.SIGCONT)
+            os.waitpid(relay, 0)
+        if forwarder is not None and release != b"T":
             if cancelled:
-                # This kills the guard too. Reap its helpers first.
-                os.killpg(0, signal.SIGKILL)
+                _signal_child(forwarder, signal.SIGKILL)
+            os.waitpid(forwarder, 0)
 
 
 def _exec_in_group(pgid, error_fd, command):
@@ -394,16 +415,13 @@ def _private_pipe(readers, writers):
         return reader, writers.enter_context(_PosixPipe(write_fd, "wb"))
 
 
-def _popen_posix(command, pgid=None, **options):
+def _popen_posix(command, **options):
     # Give Popen the child ends explicitly so its parent ends obey the same
     # fork and stdio rules as the diagnostic and startup-status pipes.
     with ExitStack() as child, ExitStack() as parent:
         options["stdin"], stdin = _private_pipe(child, parent)
         stdout, options["stdout"] = _private_pipe(parent, child)
-        if pgid is None:
-            process = subprocess.Popen(command, **options)
-        else:
-            process = _popen_in_group(command, pgid, **options)
+        process = subprocess.Popen(command, **options)
         process.stdin, process.stdout = stdin, stdout
         parent.pop_all()
         return process
@@ -430,7 +448,7 @@ class _PosixGroup:
     def __init__(self, share_terminal):
         self.guard = None
         self.share_terminal = share_terminal
-        self.direct_process = None
+        self.process = None
 
     def launch(self, command):
         # The guard runs separately from the engine launcher. Its
@@ -448,30 +466,47 @@ class _PosixGroup:
 
             self.forwarding_diagnostics = read_fd >= 0
             if not self.share_terminal or self.forwarding_diagnostics:
-                self.guard = _popen_posix(
-                    [*_posix_helper("--guard-posix-group"), str(read_fd)],
-                    pass_fds=(read_fd,) if read_fd >= 0 else (),
-                )
+                with _defer_launch_sigint():
+                    self.guard = _popen_posix(
+                        [*_posix_helper("--guard-posix-group"), str(read_fd)],
+                        pass_fds=(read_fd,) if read_fd >= 0 else (),
+                    )
                 group = self.guard.stdout.readline()
                 if not group:
                     raise RuntimeError("Could not start the analysis process group")
-            if self.share_terminal:
-                with _defer_launch_sigint():
-                    self.direct_process = _popen_posix(command, **options)
-                return self.direct_process
+            errors = None
+            executable = command[0]
+            if not self.share_terminal:
+                # Background terminal reads should fail with EIO rather than
+                # suspending the engine. Permit diagnostics even with TOSTOP.
+                blocked = {signal.SIGTTIN}
+                if os.isatty(2):
+                    blocked.add(signal.SIGTTOU)
+                mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+                setup.callback(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
+                if sys.version_info >= (3, 11):
+                    options["process_group"] = int(group)
+                else:
+                    # Set the group in a fresh interpreter, never a Python
+                    # preexec_fn in a potentially multithreaded owner.
+                    errors, report = _private_pipe(setup, setup)
+                    fd = report.fileno()
+                    options["pass_fds"] = (fd,)
+                    command = [*_posix_helper("--exec-in-group"), str(int(group)), str(fd), *command]
 
-            # A private background group can't read the controlling terminal.
-            # Let such a read fail with EIO rather than suspending the engine.
-            blocked = {signal.SIGTTIN}
-            if os.isatty(2):
-                blocked.add(signal.SIGTTOU)  # Allow diagnostics even with TOSTOP.
-            mask = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
-            setup.callback(signal.pthread_sigmask, signal.SIG_SETMASK, mask)
-            return _popen_posix(command, int(group), **options)
+            with _defer_launch_sigint():
+                self.process = _popen_posix(command, **options)
+            if errors is not None:
+                report.close()
+                error = errors.read()  # Interruptible now that we own the child.
+                if error:
+                    number = int(error)
+                    raise OSError(number, os.strerror(number), executable)
+            return self.process
 
     def terminate(self):
-        if self.direct_process is not None:
-            self.direct_process.kill()
+        if self.share_terminal and self.process is not None:
+            self.process.kill()
         if self.guard is not None:
             self.guard.stdin.close()
 
@@ -490,34 +525,15 @@ class _PosixGroup:
             self.guard.stdin.write(self.flush_diagnostics())
 
     def close(self):
-        if self.direct_process is not None and self.direct_process.returncode is None:
-            # Construction may have unwound before the owner acquired Popen.
-            with self.direct_process:
-                self.direct_process.kill()
-        if self.guard is not None:
-            with self.guard:
-                self.guard.stdin.close()
-
-
-def _popen_in_group(command, pgid, **options):
-    if sys.version_info >= (3, 11):
-        return subprocess.Popen(command, process_group=pgid, **options)
-    # Older Popen has no process_group option. Do the pre-exec setup in a
-    # fresh interpreter, never a Python preexec_fn in a multithreaded parent.
-    with ExitStack() as reader:
-        with ExitStack() as writer:
-            errors, report = _private_pipe(reader, writer)
-            fd = report.fileno()
-            process = subprocess.Popen(
-                [*_posix_helper("--exec-in-group"), str(pgid), str(fd), *command],
-                pass_fds=(fd,), **options,
-            )
-        error = errors.read()
-        if error:
-            with process:
-                number = int(error)
-                raise OSError(number, os.strerror(number), command[0])
-        return process
+        try:
+            if self.guard is not None:
+                with self.guard:
+                    self.guard.stdin.close()
+        finally:
+            if self.process is not None and self.process.returncode is None:
+                # Construction unwound before KataGo acquired the engine.
+                with self.process:
+                    self.process.kill()
 
 
 class KataGo:
