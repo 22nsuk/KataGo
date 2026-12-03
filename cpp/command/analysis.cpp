@@ -14,6 +14,8 @@
 
 #include "../external/nlohmann_json/json.hpp"
 
+#include <csignal>
+
 using namespace std;
 using json = nlohmann::json;
 
@@ -67,6 +69,11 @@ static constexpr double DEFAULT_FOCUS_PROB = 0.5;
 
 
 int MainCmds::analysis(const vector<string>& args) {
+#ifdef SIGPIPE
+  // Diagnostics may lose their reader while the client is still receiving responses.
+  // The response writer checks stdout after each flush.
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
   Board::initHash();
   ScoreValue::initTables();
   Rand seedRand;
@@ -268,7 +275,6 @@ int MainCmds::analysis(const vector<string>& args) {
       bool suc = toWriteQueue.waitPop(message);
       if(!suc)
         break;
-      // A client may ignore SIGPIPE to keep a broken stderr from interrupting analysis.
       // If the response itself cannot be delivered, stdin may still be open or workers
       // may be draining a long queue. Stop the process at the first failed write/flush.
       if(!(cout << *message << endl))

@@ -1,4 +1,4 @@
-"""Exercise the analysis response writer with the Python client's POSIX signal policy."""
+"""Check that the analysis engine handles disconnected POSIX pipes."""
 
 import json
 import os
@@ -18,7 +18,7 @@ def check_output_pipes(engine):
     read_fd, write_fd = os.pipe()
     os.close(read_fd)
     with os.fdopen(write_fd, "wb") as diagnostics, subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics, restore_signals=False
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics
     ) as engine_process:
         try:
             request = b'{"id":"alive","action":"query_version"}\n'

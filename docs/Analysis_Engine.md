@@ -31,7 +31,7 @@ provided on the initial command line, in which case it will attempt to stop all 
 necessarily finishing the analysis of whatever queries are open at the time.
 If writing a response to stdout fails, the engine exits immediately and abandons pending analyses.
 To collect all results, keep reading stdout after closing stdin until the engine closes stdout.
-Older engine binaries can continue processing after the stdout reader disconnects if their launcher ignores `SIGPIPE`.
+On POSIX, the analysis engine ignores `SIGPIPE` so that losing a diagnostic reader on stderr does not interrupt responses on stdout.
 
 ### Queries
 

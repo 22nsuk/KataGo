@@ -83,9 +83,6 @@ class KataGo:
             [katago_path, "analysis", "-config", config_path, "-model", model_path, *additional_args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            # Inherit Python's SIGPIPE disposition so a disconnected diagnostic
-            # reader does not kill an engine that can still return its response.
-            restore_signals=False,
         )
 
         if os.name == "nt":

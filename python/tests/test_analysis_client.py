@@ -45,7 +45,8 @@ CASES = (
     "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
     "interrupt-query-read", "interrupt-query-write",
-    pytest.param("closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
+    pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
+    pytest.param("file-size-limit", marks=pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires SIGXFSZ")),
     "example-result", "live-result",
     "example-error", "generator-error",
 )
@@ -365,29 +366,24 @@ pathlib.Path({str(marker)!r}).write_text('done')
             assert_closed(client)
         return
 
-    if name == "closed-stderr":
-        # Python itself ignores SIGPIPE on startup. Use a native shell to
-        # exercise the signal disposition inherited across exec.
+    if name in ("legacy-broken-pipe", "file-size-limit"):
+        # A native child keeps the signal dispositions established at exec.
         engine = directory / "engine"
-        engine.write_text(
-            "#!/bin/sh\nIFS= read -r request || exit 1\n"
-            "printf 'diagnostic\\n' >&2\nprintf '{\"id\":\"ok\"}\\n'\n"
-        )
+        write_result = "printf response" if name == "legacy-broken-pipe" else 'printf log > "$3"'
+        engine.write_text("#!/bin/sh\nIFS= read -r request || exit 1\n" + write_result + "\n")
         engine.chmod(0o755)
-        reader, writer = os.pipe()
-        with os.fdopen(reader, "rb") as sink, os.fdopen(writer, "wb") as diagnostics:
-            saved = os.dup(2)
-            try:
-                os.dup2(diagnostics.fileno(), 2)
-                client = analysis.KataGo(str(engine), "", "")
-            finally:
-                os.dup2(saved, 2)
-                os.close(saved)
-            with client:
-                sink.close()
-                assert client.query_raw({}) == {"id": "ok"}
-            assert_closed(client)
-            assert client.katago.returncode == 0
+        if name == "file-size-limit":
+            import resource
+            _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, hard_limit))
+        with analysis.KataGo(str(engine), str(directory / "log"), "") as client:
+            if name == "legacy-broken-pipe":
+                client.katago.stdout.close()
+            client.katago.stdin.write(b"request\n")
+            client.katago.stdin.flush()
+            expected = signal.SIGPIPE if name == "legacy-broken-pipe" else signal.SIGXFSZ
+            assert client.katago.wait(timeout=5) == -expected
+        assert_closed(client)
         return
 
     if name == "closed-stdout":
