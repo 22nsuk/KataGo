@@ -9,9 +9,9 @@ engine. Diagnostics go to the process's stderr in the engine's
 original encoding. Board displays and query results go to stdout.
 By default, an interrupted query terminates the engine's Windows job or POSIX
 process group. On POSIX a guard stops that group if the client process dies.
-Launch scripts should keep the engine in their process group. Terminal interrupts,
-suspends and resumes reach the engine with the client. A forked Python worker
-that needs an engine should open its own client.
+Launch scripts should keep the engine in their process group. Job termination,
+interrupt, suspend and resume signals reach the engine with the client. A forked
+Python worker that needs an engine should open its own client.
 
 A terminal read from the default isolated POSIX group fails with EIO. For a
 launcher that prompts on /dev/tty, pass share_terminal=True (or -share-terminal
@@ -33,13 +33,13 @@ import time
 from contextlib import ExitStack, contextmanager
 
 
-def _relay_terminal_signals(diagnostic_fd):
+def _relay_job_signals(diagnostic_fd):
     # Stay in the caller's group to relay job signals, even when the main
     # Python thread is not the one waiting for the engine. The guard stays
     # responsive to owner death while the private engine group is suspended.
-    watched = {signal.SIGINT, signal.SIGTSTP, signal.SIGCONT, signal.SIGCHLD}
-    owner_signals = {signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM, signal.SIGTTIN}
-    signal.pthread_sigmask(signal.SIG_BLOCK, watched | owner_signals)
+    watched = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM,
+               signal.SIGTSTP, signal.SIGCONT, signal.SIGCHLD}
+    signal.pthread_sigmask(signal.SIG_BLOCK, watched | {signal.SIGTTIN})
     for signum in watched:
         signal.signal(signum, signal.SIG_DFL)
     guard = os.fork()
@@ -116,27 +116,26 @@ def _forward_posix_diagnostics(source, finish):
     if eof:
         while forward(65536):
             pass
-    os.close(finish)
     try:
         os.write(1, b"F" if eof else b"T")
     except BrokenPipeError:
         return  # Owner died or cancelled; the guard will stop the group.
     os.close(1)
-    # Writers that outlive a graceful close retain a functioning stderr.
-    # This process now owns only their log stream and the downstream sink.
     if not eof:
+        # A surviving tail reader only needs its log stream and sink. On early
+        # EOF leave finish open until exit so the guard can reap this process.
+        os.close(finish)
         while forward(65536):
             pass
 
 
 def _guard_posix_group(diagnostic_fd):
     """Own the group until the client finishes or its control pipe disappears."""
-    _relay_terminal_signals(diagnostic_fd)
+    _relay_job_signals(diagnostic_fd)
     os.setpgid(0, 0)
 
+    forwarder = None
     if diagnostic_fd >= 0:
-        # Reap a forwarder that finishes early, even while the engine is live.
-        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
         wake_read, wake_write = os.pipe()
         forwarder = os.fork()
         if forwarder == 0:
@@ -145,31 +144,43 @@ def _guard_posix_group(diagnostic_fd):
             _forward_posix_diagnostics(diagnostic_fd, wake_read)
             return
         os.close(wake_read)
-        os.close(diagnostic_fd)
-    finished = False
+    release = b""
     try:
         # Until this handshake, the owner still holds the diagnostic writer
         # and cannot launch the engine or request the flush.
         os.write(1, f"{os.getpgrp()}\n".encode())
         if diagnostic_fd >= 0:
+            import select
             os.close(1)  # Only the forwarder can acknowledge delivery.
+            # Keep a reader until group cancellation so killing the forwarder
+            # cannot give an engine writing stderr an intervening SIGPIPE.
+            # Its wake pipe also tells us if it exited before the owner flushes.
+            poller = select.poll()
+            poller.register(0, select.POLLIN)
+            poller.register(wake_write, 0)  # Only reader closure interests us.
+            if wake_write in dict(poller.poll()):
+                os.close(diagnostic_fd)
+                os.waitpid(forwarder, 0)
+                forwarder = None
             if os.read(0, 1) != b"D":
                 return
-            # Reap the ordinary EOF case ourselves from here on. A forwarder
-            # that reached EOF earlier may already have been reaped by SIG_IGN.
-            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
             os.close(wake_write)
         # Keep watching for owner death even if diagnostic delivery is blocked.
         release = os.read(0, 1)
-        finished = release in (b"F", b"T")
-        if release == b"F" and diagnostic_fd >= 0:
-            try:
-                os.waitpid(forwarder, 0)
-            except ChildProcessError:
-                pass  # Already reaped before the flush request.
     finally:
-        if not finished:
-            os.killpg(0, signal.SIGKILL)
+        cancelled = release not in (b"F", b"T")
+        try:
+            if forwarder is not None and release != b"T":
+                if cancelled:
+                    try:
+                        os.kill(forwarder, signal.SIGKILL)  # The log sink may be blocked.
+                    except ProcessLookupError:
+                        pass
+                os.waitpid(forwarder, 0)
+        finally:
+            if cancelled:
+                # This kills the guard too. Reap its child before killing the group.
+                os.killpg(0, signal.SIGKILL)
 
 
 def _exec_in_group(pgid, error_fd, command):

@@ -53,8 +53,10 @@ CASES = (
                    "terminal-shared-input", "terminal-isolated-input", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
       for case in ("query-timeout", "inherited-stderr", "interrupt-wrapper-shared-exited")),
-    pytest.param("reap-diagnostics", marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper")),
-    pytest.param("group-termination", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")),
+    *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
+      for case in ("reap-diagnostics", "reap-cancelled-diagnostics")),
+    *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups"))
+      for case in ("group-termination", "handled-SIGTERM", "handled-SIGHUP", "handled-SIGQUIT")),
     pytest.param("legacy-closed-stderr", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("legacy-broken-pipe", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX SIGPIPE")),
     pytest.param("file-size-limit", marks=pytest.mark.skipif(not hasattr(signal, "SIGXFSZ"), reason="requires SIGXFSZ")),
@@ -416,7 +418,7 @@ if sys.stdin.readline():
             signal.signal(signal.SIGALRM, previous)
         return
 
-    if name == "reap-diagnostics":
+    if name in ("reap-diagnostics", "reap-cancelled-diagnostics"):
         import ctypes
 
         # Run in the isolated controller. Orphaned helpers would be adopted
@@ -424,10 +426,16 @@ if sys.stdin.readline():
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
             raise OSError(ctypes.get_errno(), "could not become a child subreaper")
-        with engine_program("import sys; sys.stdin.readline(); print('{}')"):
+        with engine_program("import sys; sys.stdin.readline(); print('{}', flush=True); sys.stdin.read()"):
             for _ in range(12):
-                with new_client() as client:
-                    assert client.query_raw({}) == {}
+                if name == "reap-cancelled-diagnostics":
+                    with pytest.raises(KeyboardInterrupt), new_client() as client:
+                        assert client.query_raw({}) == {}
+                        raise KeyboardInterrupt
+                    assert client.katago.returncode == -signal.SIGKILL
+                else:
+                    with new_client() as client:
+                        assert client.query_raw({}) == {}
                 assert_closed(client)
                 with pytest.raises(ChildProcessError):
                     os.waitpid(-1, os.WNOHANG)
@@ -478,6 +486,38 @@ sys.stderr.buffer.write(b'final engine diagnostic')
             os.dup2(saved, 2)
             os.close(saved)
             os.close(write_fd)
+        return
+
+    if name.startswith("handled-"):
+        # Only this controller and its job receive the signal. Recording it in
+        # the owner keeps the query alive until the engine itself handles it.
+        os.setpgid(0, 0)
+        signum = getattr(signal, name.removeprefix("handled-"))
+        received = []
+        signal.signal(signum, lambda sig, frame: received.append(sig))
+        with engine_program(f"""
+import os, signal, sys
+def finish(sig, frame):
+    print(sig, flush=True)
+    sys.exit(0)
+
+# Keep the launcher alive until its engine exits. Signalling the launcher
+# alone would leave the active query waiting in its child.
+signal.signal({int(signum)}, signal.SIG_IGN)
+engine = os.fork()
+if engine:
+    sys.exit(os.waitpid(engine, 0)[1] != 0)
+signal.signal({int(signum)}, finish)
+sys.stdin.readline()
+signal.alarm(4)  # Bound failure if the isolated engine misses the signal.
+os.killpg({os.getpgrp()}, {int(signum)})
+signal.pause()
+"""):
+            with new_client() as client:
+                assert client.query_raw({}) == signum
+                assert received == [signum]
+            assert_closed(client)
+            assert client.katago.returncode == 0
         return
 
     if name == "group-termination":
@@ -627,6 +667,9 @@ sys.stdin.read()
 
     if name == "interrupt-during-use":
         program = "import sys; sys.stderr.buffer.write(b'x' * 2097152)"
+        if os.name == "posix":
+            # Native engines may use the default SIGPIPE disposition on stderr.
+            program = "import signal; signal.signal(signal.SIGPIPE, signal.SIG_DFL); " + program
         with output_connection(name) as (reader, sink), engine_program(program, stderr=sink):
             with pytest.raises(KeyboardInterrupt):
                 with new_client() as client:
@@ -634,7 +677,10 @@ sys.stdin.read()
                     print("score", flush=True)
                     raise KeyboardInterrupt
             assert_closed(client)
-            assert client.katago.returncode != 0
+            if os.name == "posix":
+                assert client.katago.returncode == -signal.SIGKILL
+            else:
+                assert client.katago.returncode != 0
         return
 
     if name.startswith(("interrupt-full-", "atexit-interrupt", "interrupt-query-")):
