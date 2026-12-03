@@ -14,9 +14,11 @@ interrupt, suspend and resume signals reach the engine with the client, as do
 SIGUSR1 and SIGUSR2 on POSIX. A forked Python worker that needs an engine
 should open its own client.
 
-A terminal read from the default isolated POSIX group fails with EIO. For a
-launcher that prompts on /dev/tty, pass share_terminal=True (or -share-terminal
-on the command line) to join the caller's terminal job.
+When stderr is the controlling terminal, the isolated POSIX engine writes diagnostics to
+a pipe. Its signal relay writes them to the terminal from the caller's job
+so that stty tostop applies. A terminal read from the isolated group fails
+with EIO. For a launcher that needs a terminal on stderr or prompts on
+/dev/tty, pass share_terminal=True (or -share-terminal on the command line).
 Cancellation stops the directly launched process. Have the launcher exec the
 engine after prompting. In shared mode, abrupt owner death closes the protocol
 pipes and cleanup of any surviving process is up to the terminal job.
@@ -32,7 +34,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, contextmanager
-from threading import RLock, Thread, current_thread, main_thread
+from threading import RLock, Thread, current_thread, local, main_thread
 
 if os.name == "posix":
     _TERMINAL_STOPS = {signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU}
@@ -46,7 +48,7 @@ def _signal_child(pid, signum):
         pass
 
 
-def _start_job_member(events, notify, diagnostic_fd, *, relay_signals=()):
+def _start_job_member(events, notify, diagnostic_fd, *, relay_signals=(), terminal_flush=None):
     import select
 
     pid = os.fork()
@@ -54,12 +56,27 @@ def _start_job_member(events, notify, diagnostic_fd, *, relay_signals=()):
         return pid
     try:
         events.close()
-        os.closerange(0, 3)
-        if diagnostic_fd >= 3:
-            os.close(diagnostic_fd)
         if relay_signals:
             signal.set_wakeup_fd(notify.fileno())
             signal.pthread_sigmask(signal.SIG_UNBLOCK, relay_signals)
+        if terminal_flush is None:
+            os.closerange(0, 3)
+            if diagnostic_fd >= 3:
+                os.close(diagnostic_fd)
+        else:
+            os.close(0)
+            finish, wake = terminal_flush
+            os.close(wake)
+            # Write from the caller's terminal job so the kernel can enforce
+            # TOSTOP at the actual write, including after shell fg/bg changes.
+            def acknowledge(release):
+                with io.FileIO(1, "wb") as status:
+                    status.write(release)
+
+            _forward_posix_diagnostics(diagnostic_fd, finish, acknowledge)
+            os.close(diagnostic_fd)
+            os.close(finish)
+            os.close(2)
         # EOF if the guard exits. Only the relay handles job signals.
         select.select([notify], [], [])
     finally:
@@ -86,7 +103,7 @@ def _forward_job_signals(relay, group, signals, job_signals, stopped):
     return stopped
 
 
-def _forward_posix_diagnostics(source, finish, status):
+def _forward_posix_diagnostics(source, finish, acknowledge):
     import array
     import fcntl
     import select
@@ -130,7 +147,7 @@ def _forward_posix_diagnostics(source, finish, status):
         while forward(65536):
             pass
     try:
-        status.write(b"F" if eof else b"T")
+        acknowledge(b"F" if eof else b"T")
     except BrokenPipeError:
         return  # Owner died or cancelled; the guard will stop the group.
     if not eof:
@@ -140,7 +157,7 @@ def _forward_posix_diagnostics(source, finish, status):
 
 def _run_diagnostic_forwarder(source, finish, status):
     try:
-        _forward_posix_diagnostics(source, finish, status)
+        _forward_posix_diagnostics(source, finish, status.write)
     except BaseException:
         status.close()  # Unblock a client waiting for the flush acknowledgement.
         raise
@@ -158,6 +175,9 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
                    signal.SIGUSR1, signal.SIGUSR2, signal.SIGCONT}
     relay_signals = job_signals | _TERMINAL_STOPS
     inherited_mask = signal.pthread_sigmask(signal.SIG_BLOCK, relay_signals | {signal.SIGCHLD})
+    terminal_writer = diagnostic_fd >= 0 and os.isatty(2)
+    if terminal_writer and (signal.SIGTTOU in inherited_mask or signal.getsignal(signal.SIGTTOU) == signal.SIG_IGN):
+        relay_signals.discard(signal.SIGTTOU)
     # Mirror a kernel stop only for default, unblocked terminal signals.
     # Otherwise pass the original signal for the engine to handle itself.
     job_signals.update(handled_stops, _TERMINAL_STOPS & inherited_mask)
@@ -179,12 +199,19 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
         # relay dies. Only the owner's control pipe decides release or cancel.
         group = _start_job_member(events, notify, diagnostic_fd)
         os.setpgid(group, group)
-        relay = _start_job_member(events, notify, diagnostic_fd, relay_signals=relay_signals)
+        flush_pipe = os.pipe() if terminal_writer else None
+        if flush_pipe is not None:
+            wake_read, wake_write = flush_pipe
+        relay = _start_job_member(events, notify, diagnostic_fd, relay_signals=relay_signals,
+                                  terminal_flush=flush_pipe)
         # Supervise stopped groups without changing shell-job orphan semantics.
         os.setsid()
         poller = select.poll()
         poller.register(0, select.POLLIN)
-        if diagnostic_fd >= 0:
+        if terminal_writer:
+            os.close(wake_read)
+            os.close(diagnostic_fd)
+        elif diagnostic_fd >= 0:
             wake_read, wake_write = os.pipe()
             forwarder = Thread(target=_run_diagnostic_forwarder, args=(diagnostic_fd, wake_read, status), daemon=True)
             forwarder.start()
@@ -210,6 +237,8 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
                     stopped = _forward_job_signals(relay, group, signals, job_signals, stopped)
                     if stopped is None:
                         relay = None
+                        if terminal_writer:
+                            status.close()  # No writer remains to acknowledge a flush.
     finally:
         cancelled = release not in (b"F", b"T")
         if cancelled and group is not None:
@@ -219,7 +248,8 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
                 os.killpg(group, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        for member in (relay, group):
+        tail_relay = terminal_writer and release == b"T"
+        for member in (None if tail_relay else relay, group):
             if member is not None:
                 _signal_child(member, signal.SIGKILL)
                 os.waitpid(member, 0)
@@ -229,6 +259,8 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
         events.close()
         status.close()
         os.close(0)
+        if tail_relay and relay is not None:
+            os.waitpid(relay, 0)
         if not cancelled and forwarder is not None:
             forwarder.join()
 
@@ -428,6 +460,19 @@ def _defer_sigint():
             handler(signum, frame)
 
 
+def _needs_diagnostic_pipe(share_terminal):
+    try:
+        mode = os.fstat(2).st_mode
+        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+            return True  # Shield the engine if the downstream reader disappears.
+        if not share_terminal and stat.S_ISCHR(mode):
+            os.tcgetpgrp(2)  # Only our controlling tty enforces shell job control.
+            return True
+    except OSError:
+        pass  # Closed stderr or a device outside the caller's terminal job.
+    return False
+
+
 class _PosixGroup:
     def __init__(self, share_terminal):
         self.guard = None
@@ -443,11 +488,7 @@ class _PosixGroup:
         with ExitStack() as setup:
             read_fd = -1
             options = {}
-            try:
-                mode = os.fstat(2).st_mode
-            except OSError:
-                mode = 0  # stderr was closed before launch
-            if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+            if _needs_diagnostic_pipe(self.share_terminal):
                 diagnostics, options["stderr"] = _private_pipe(setup, setup)
                 read_fd = diagnostics.fileno()
 
@@ -556,6 +597,10 @@ class KataGo:
         self.query_counter = 0
         self._owner_pid = os.getpid()
         self._lifecycle = RLock()
+        self._protocol = RLock()
+        self._querying = local()
+        self._awaiting_response = False
+        self._close_requested = False
         # Concurrent callers share the result until the owner has reaped the
         # engine and closed its pipes. Cancellation can preempt a pending drain.
         self._closing = None
@@ -582,7 +627,20 @@ class KataGo:
             self.close()
 
     def close(self):
-        """Finish pending analyses and release the process and its pipes."""
+        """Finish pending analyses and release the process and its pipes.
+
+        When called by a signal handler inside a query, that query completes
+        shutdown after receiving its response.
+        """
+        if self._owner_pid != os.getpid():
+            return
+        with self._lifecycle:
+            self._close_requested = True
+            if self._awaiting_response:
+                self.katago.stdin.close()
+            if hasattr(self._querying, "finish_close"):
+                self._querying.finish_close = True
+                return
         self._shutdown(cancel=False)
 
     def _cancel_locked(self):
@@ -659,7 +717,10 @@ class KataGo:
                     self._group_active = False
 
     def _drain(self):
-        self.katago.stdin.close()
+        # close() has ended admission. Let an accepted request consume its
+        # response before draining the rest of the protocol to EOF.
+        with self._protocol:
+            self.katago.stdin.close()
         if not self.katago.stdout.closed:
             while self.katago.stdout.read(65536):
                 pass
@@ -693,28 +754,54 @@ class KataGo:
             query["maxVisits"] = max_visits
         return self.query_raw(query)
 
+    def _exchange(self, request):
+        with self._protocol:
+            if self._close_requested:
+                return None
+            try:
+                while request:
+                    written = self.katago.stdin.write(request)
+                    if not written:
+                        raise BrokenPipeError("KataGo stdin accepted no query bytes")
+                    request = request[written:]
+                with self._lifecycle:
+                    self._awaiting_response = True
+                    if self._close_requested:
+                        self.katago.stdin.close()
+                while line := self.katago.stdout.readline():
+                    text = line.decode().strip()
+                    if text:
+                        return text
+                return ""
+            finally:
+                with self._lifecycle:
+                    self._awaiting_response = False
+
     def query_raw(self, query: Dict[str,Any]):
+        if hasattr(self._querying, "finish_close"):
+            raise RuntimeError("Cannot start a second query inside an active query on this thread")
         request = memoryview((json.dumps(query) + "\n").encode())
         eof_error = None
         try:
-            while request:
-                written = self.katago.stdin.write(request)
-                if not written:
-                    raise BrokenPipeError("KataGo stdin accepted no query bytes")
-                request = request[written:]
-            while True:
-                line = self.katago.stdout.readline()
-                if not line:
-                    eof_error = RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
-                    raise eof_error
-                text = line.decode().strip()
-                if text:
-                    break
+            # A reentrant close must never wait on a closer that needs our
+            # protocol lock, including while we are acquiring or releasing it.
+            try:
+                self._querying.finish_close = False
+                text = self._exchange(request)
+            finally:
+                finish_close = vars(self._querying).pop("finish_close", False)
+            if text == "":
+                eof_error = RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+                raise eof_error
         except BaseException as error:
             # Either end of the protocol can close after a diagnostic was
             # written. Flush queued bytes without waiting for the engine to exit.
             self._shutdown(cancel=True, flush_error=error is eof_error or isinstance(error, BrokenPipeError))
             raise
+        if finish_close:
+            self._shutdown(cancel=False)
+        if text is None:
+            raise ValueError("Query on closed analysis client")
         return json.loads(text)
 
 if os.name == "nt":

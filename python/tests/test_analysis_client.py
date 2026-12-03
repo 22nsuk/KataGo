@@ -53,10 +53,10 @@ CASES = (
       for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs"))
       for case in ("terminal-job-control", "terminal-forced-stop", "terminal-stopped-owner-death", "terminal-worker-interrupt", "terminal-orphan-suspend",
-                   "terminal-background-read", "terminal-background-write", "terminal-shared-input",
+                   "terminal-background-read", "terminal-background-write", "terminal-background-engine-write", "terminal-shared-input",
                    "terminal-isolated-input", "terminal-redirected-output", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
-      for case in ("query-timeout", "startup-error-backpressure", "startup-error-interrupt", "startup-error-after-request", "inherited-stderr", "interrupt-wrapper-shared-exited")),
+      for case in ("query-timeout", "signal-close-response", "startup-error-backpressure", "startup-error-interrupt", "startup-error-after-request", "inherited-stderr", "interrupt-wrapper-shared-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
       for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation",
                    "interrupt-engine-creation", "lost-relay")),
@@ -293,6 +293,8 @@ def exercise(name, directory):
     gate.sendall(b'R')
 """
                 if background:
+                    if name == "terminal-background-engine-write":
+                        exchange = "    os.write(2, b'engine stderr marker\\n')\n" + exchange
                     # Complete a warmup query so terminal access occurs only
                     # once the engine is running. Wait for a query after fg.
                     exchange = "    print('{}', flush=True)\n    assert sys.stdin.readline()\n" + exchange
@@ -331,7 +333,7 @@ def exercise(name, directory):
                 program += "client.query_raw({}); "
                 if name == "terminal-background-read":
                     program += "assert open('/dev/tty', 'rb', buffering=0).readline() == b'resume\\n'; "
-                else:
+                elif name == "terminal-background-write":
                     program += "import os; os.write(2, b'background output\\n'); "
                 program += "client.query_raw({}); client.close()"
             elif name.endswith("worker-interrupt"):
@@ -361,7 +363,7 @@ def exercise(name, directory):
                         line = "stty tostop; " + line + " 2>" + shlex.quote(str(directory / "stderr"))
                     if background:
                         line += " &"
-                        if name == "terminal-background-write":
+                        if name.endswith("-write"):
                             line = "stty tostop; " + line
                     os.write(terminal, (line + "\n").encode())
                 with listener.accept()[0] as gate, gate.makefile("rb") as events:
@@ -416,6 +418,11 @@ def exercise(name, directory):
                                 break
                             assert time.monotonic() < deadline, f"Client and engine did not both stop: {states}"
                             time.sleep(0.01)
+                        if name == "terminal-background-engine-write":
+                            output = b""
+                            while select.select([terminal], [], [], 0)[0]:
+                                output += os.read(terminal, 4096)
+                            assert b"engine stderr marker" not in output
                         if name == "terminal-stopped-owner-death":
                             os.kill(owner, signal.SIGKILL)
                             assert events.read(1) == b"", "Stopped engine survived owner death"
@@ -425,6 +432,10 @@ def exercise(name, directory):
                                 os.write(terminal, b"resume\n")
                             gate.sendall(b"R")
                             assert events.read(1) == b"R", "Engine did not resume"
+                            if name == "terminal-background-engine-write":
+                                while b"engine stderr marker" not in output:
+                                    assert select.select([terminal], [], [], 5)[0], "Missing resumed diagnostic"
+                                    output += os.read(terminal, 4096)
                 if name == "terminal-stopped-owner-death":
                     # An interactive shell can warn once about its stopped job.
                     os.write(terminal, b"exit 0\nexit 0\n")
@@ -453,6 +464,25 @@ def exercise(name, directory):
                             pass
                     os.kill(shell, signal.SIGKILL)
                     os.waitpid(shell, 0)
+        return
+
+    if name == "signal-close-response":
+        with engine_program("""
+import os, signal, sys
+request = sys.stdin.readline()
+os.kill(os.getppid(), signal.SIGTERM)
+assert sys.stdin.read() == ""
+sys.stdout.write(request)
+"""):
+            client = new_client()
+            previous = signal.signal(signal.SIGTERM, lambda *_: client.close())
+            try:
+                assert client.query_raw({"id": "accepted"}) == {"id": "accepted"}
+                assert_closed(client)
+                assert client.katago.returncode == 0
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+                client.close()
         return
 
     if name == "query-timeout":
