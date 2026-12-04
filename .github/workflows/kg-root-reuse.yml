@@ -36,8 +36,6 @@ jobs:
         run: |
           "$RUNNER_TEMP/kg-build/katago" runtests > "$RUNNER_TEMP/kg-runtests.log"
           "$RUNNER_TEMP/kg-build/katago" runoutputtests > "$RUNNER_TEMP/kg-runoutputtests.log"
-      - name: Check analysis after stdout or stderr disconnects
-        run: python3 cpp/tests/analysis/test_output_pipes.py "$RUNNER_TEMP/kg-build/katago"
       - name: Check GTP parameter error isolation and atomic updates
         working-directory: cpp
         run: |

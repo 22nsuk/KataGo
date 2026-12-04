@@ -1,11 +1,13 @@
 #!/usr/bin/python
 
 import argparse
+from contextlib import closing
 import os
 import re
 import json
 import random
 import math
+import sys
 from pathlib import Path
 from typing import List
 
@@ -45,7 +47,8 @@ def is_fair_enough_pos(board: Board, katago: KataGo, initial_player: int, score_
     if random.random() < keep_prob:
         # print(board.to_string())
         # print(query["initialPlayer"])
-        print(winrate, score, flush=True)
+        print(winrate, score)
+        sys.stdout.flush()
         return True
     return False
 
@@ -120,14 +123,13 @@ def maybe_generate_one_pos(katago, score_rejection_pickiness, out):
         return True
     return False
 
-def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to_generate, out_file, *, share_terminal=False):
-    with open(out_file,"w") as out, KataGo(
+def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to_generate, out_file):
+    with open(out_file,"w") as out, closing(KataGo(
         katago_path,
         config_path,
         model_path,
-        additional_args=["-override-config","numSearchThreadsPerAnalysisThread=8,reportAnalysisWinratesAs=BLACK"],
-        share_terminal=share_terminal,
-    ) as katago:
+        additional_args=["-override-config","numSearchThreadsPerAnalysisThread=8,reportAnalysisWinratesAs=BLACK"]
+    )) as katago:
 
         num_kept = 0
         while True:
@@ -137,7 +139,8 @@ def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to
                 if num_kept >= num_to_generate:
                     break
                 if num_kept % 100 == 0:
-                    print(f"Kept {num_kept} so far", flush=True)
+                    print(f"Kept {num_kept} so far")
+                    sys.stdout.flush()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -147,12 +150,6 @@ if __name__ == "__main__":
     parser.add_argument("-score-rejection-pickiness", required=True, type=float)
     parser.add_argument("-num-to-generate", required=True, type=int)
     parser.add_argument("-out-file", required=True)
-    if os.name == "posix":
-        parser.add_argument(
-            "-share-terminal", action="store_true",
-            help="Let the launcher read /dev/tty. Cancellation stops the directly launched process. "
-                 "A launcher script should exec the engine after prompting.",
-        )
     args = vars(parser.parse_args())
 
     main(
@@ -161,6 +158,5 @@ if __name__ == "__main__":
         args["model_path"],
         args["score_rejection_pickiness"],
         args["num_to_generate"],
-        args["out_file"],
-        share_terminal=args.get("share_terminal", False),
+        args["out_file"]
     )
