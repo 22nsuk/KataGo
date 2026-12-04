@@ -33,7 +33,7 @@ CASES = (
     "round-trip", "eof-zero", "eof-nonzero", "stdout-eof-alive",
     "buffered-response", "drain-and-close", "pipelined-batch",
     "broken-stdin", "malformed-json", "cleanup-read-error",
-    "cleanup-interrupt", "example-result", "example-error", "generator-error",
+    "cleanup-interrupt", "example-result", "example-error", "generator-result", "generator-error",
 )
 
 
@@ -186,29 +186,24 @@ pathlib.Path({str(marker)!r}).write_text('done')
 
     if name == "pipelined-batch":
         with engine_program("""
-import sys
+import json, sys
 for line in sys.stdin:
+    query_id = json.loads(line)["id"]
+    if query_id == "1":
+        line = json.dumps({"id": query_id, "error": "rejected"}) + "\\n"
+    elif query_id == "2":
+        sys.stdout.write('{"warning": "unused field"}\\n')
+    # Answer each query before reading the next, so a client that wrote the
+    # whole batch before reading would block once both pipes fill.
     sys.stdout.write(line)
     sys.stdout.flush()
 """):
             client = new_client()
-            # Upstream's batched genrandomposes writes queries from a second thread
-            # while reading responses directly from the client's buffered pipes.
+            # genrandomposes writes each batch from a second thread while reading
+            # responses directly from the client's buffered pipes.
             queries = [{"id": str(i), "padding": "x" * 4096} for i in range(200)]
-
-            def write_all():
-                for query in queries:
-                    client.katago.stdin.write((json.dumps(query) + "\n").encode())
-                client.katago.stdin.flush()
-
-            def exchange():
-                writer = Thread(target=write_all)
-                writer.start()
-                responses = [json.loads(client.katago.stdout.readline()) for _ in queries]
-                writer.join()
-                return responses
-
-            assert bounded(exchange) == queries
+            results = bounded(lambda: genrandomposes.query_batch(client, queries))
+            assert results == {query["id"]: None if query["id"] == "1" else query for query in queries}
             bounded(client.close)
             assert_closed(client.katago)
             assert client.katago.returncode == 0
@@ -255,6 +250,24 @@ for line in sys.stdin:
             assert_closed(children[0])
         return
 
+    if name == "generator-result":
+        with engine_program("""
+import json, sys
+for line in sys.stdin:
+    query_id = json.loads(line)["id"]
+    print(json.dumps({"id": query_id, "rootInfo": {"winrate": 0.5, "scoreLead": 0.0}}), flush=True)
+""") as children:
+            positions = directory / "positions"
+            with patch.object(genrandomposes, "random", random.Random(13)):
+                # Two batches: the second stops as soon as the third position is kept.
+                bounded(lambda: genrandomposes.main(
+                    "test-engine", "test-config", "test-model", 0, 3, str(positions), 400, 2))
+            assert len(positions.read_text().splitlines()) == 3
+            assert len(children) == 1
+            assert children[0].returncode == 0
+            assert_closed(children[0])
+        return
+
     if name in ("malformed-json", "example-error", "generator-error"):
         with engine_program("import sys\nfor line in sys.stdin:\n    print('not json', flush=True)") as children:
             with pytest.raises(json.JSONDecodeError):
@@ -266,7 +279,7 @@ for line in sys.stdin:
                 elif name == "generator-error":
                     with patch.object(genrandomposes, "random", random.Random(13)):
                         bounded(lambda: genrandomposes.main(
-                            "test-engine", "test-config", "test-model", 0, 1, str(directory / "positions")))
+                            "test-engine", "test-config", "test-model", 0, 1, str(directory / "positions"), 400, 1))
                 else:
                     client = new_client()
                     try:
