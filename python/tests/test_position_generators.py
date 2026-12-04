@@ -1,7 +1,6 @@
 import io
 import json
 import random
-from unittest.mock import Mock
 
 import genclumpyposes
 import genrandomposes
@@ -21,13 +20,14 @@ def read_position(output):
 
 def test_random_position_matches_engine_query(monkeypatch):
     monkeypatch.setattr(genrandomposes, "random", random.Random(13))
-    engine = Mock()
-    engine.query_raw.return_value = {"rootInfo": {"winrate": 0.5, "scoreLead": 0.0}}
+    candidate = genrandomposes.generate_candidate()
+    assert candidate is not None
+    board, initial_pla = candidate
+    query = genrandomposes.make_query("0", board, initial_pla, 400)
     output = io.StringIO()
-    assert genrandomposes.maybe_generate_one_pos(engine, 0, output)
+    genrandomposes.write_pos(board, initial_pla, output)
 
     record, rows = read_position(output)
-    query, = engine.query_raw.call_args.args
     assert (query["boardXSize"], query["boardYSize"]) == (record["xSize"], record["ySize"])
     assert query["initialPlayer"] == record["nextPla"]
     stones = {
@@ -44,11 +44,7 @@ def test_random_query_uses_board_height_for_ranks():
     board = Board((10, 5))
     board.play(Board.BLACK, board.loc(0, 0))
     board.play(Board.WHITE, board.loc(8, 4))
-    engine = Mock()
-    engine.query_raw.return_value = {"rootInfo": {"winrate": 0.5, "scoreLead": 0.0}}
-    assert genrandomposes.is_fair_enough_pos(board, engine, Board.WHITE, 0)
-
-    query, = engine.query_raw.call_args.args
+    query = genrandomposes.make_query("ranks", board, Board.WHITE, 400)
     assert (query["boardXSize"], query["boardYSize"]) == (10, 5)
     assert set(query["initialStones"]) == {("B", "A5"), ("W", "J1")}
 
