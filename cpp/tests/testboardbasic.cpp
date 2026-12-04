@@ -1096,16 +1096,16 @@ oxooxx...
     for(int y = 0; y<board.y_size; y++) {
       for(int x = 0; x<board.x_size; x++) {
         Loc loc = Location::getLoc(x,y,board.x_size);
-        if(board.colors[loc] != C_EMPTY) {
+        if(board.colors[loc] != C_EMPTY)
           out << (int)board.searchIsLadderCaptured(loc,true,buf);
-          testAssert(board.isEqualForTesting(startBoard,true,true));
-        }
         else
           out << ".";
       }
       out << endl;
     }
     out << endl;
+    board.checkConsistency();
+    testAssert(boardsSeemEqual(board,startBoard));
 
     string expected = R"%%(
 001100...
@@ -1193,16 +1193,16 @@ oxo......
     for(int y = 0; y<board.y_size; y++) {
       for(int x = 0; x<board.x_size; x++) {
         Loc loc = Location::getLoc(x,y,board.x_size);
-        if(board.colors[loc] != C_EMPTY) {
+        if(board.colors[loc] != C_EMPTY)
           out << (int)board.searchIsLadderCapturedAttackerFirst2Libs(loc,buf,buf2);
-          testAssert(board.isEqualForTesting(startBoard,true,true));
-        }
         else
           out << ".";
       }
       out << endl;
     }
     out << endl;
+    board.checkConsistency();
+    testAssert(boardsSeemEqual(board,startBoard));
 
     string expected = R"%%(
 01..0.1..

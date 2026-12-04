@@ -387,7 +387,9 @@ vector<DeviceInfo> DeviceInfo::getAllDeviceInfosOnSystem(Logger* logger) {
     string vendor = string(buf.data());
 
     cl_uint vendorId;
-    err = clGetDeviceInfo(deviceIds[gpuIdx], CL_DEVICE_VENDOR_ID, sizeof(vendorId), &vendorId, nullptr);
+    err = clGetDeviceInfo(deviceIds[gpuIdx], CL_DEVICE_VENDOR_ID, sizeof(cl_uint), &vendorId, &sizeRet);
+    if(sizeRet > sizeof(cl_uint))
+      throw StringError("OpenCL: device vendor id info returned unexpected size " + Global::uint64ToString(sizeRet));
     CHECK_ERR(err);
 
     cl_device_type deviceType;
