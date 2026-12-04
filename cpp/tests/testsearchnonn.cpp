@@ -1245,13 +1245,22 @@ static void runFriendlyPassInterruptionTests(const string& modelFile) {
   BoardHistory territoryHist(board,P_BLACK,Rules::parseRules("Japanese"),0,Search::resolveHistoryModes(params,nnEval.get()));
   territoryHist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
   checkSkipped(enabled_t::False,enabled_t::True,originalMove,territoryHist);
+  // The root restriction also covers the reported move. When it excludes pass for the player
+  // to move, keep the searched move without any auxiliary search.
+  avoid[Board::PASS_LOC] = 1;
+  checkSkipped(enabled_t::False,enabled_t::True,originalMove,hist);
+  checkSkipped(enabled_t::False,enabled_t::Auto,originalMove,hist);
+  avoid[Board::PASS_LOC] = 0;
 
   // setPosition clears the main search's move restrictions. Use that boundary to stop
   // after ownership setup, before runWholeSearch can evaluate a new root.
-  {
+  // The opponent's pass restriction does not apply to the player to move, so it still proceeds.
+  vector<int> avoidPass(Board::MAX_ARR_SIZE,0);
+  avoidPass[Board::PASS_LOC] = 1;
+  for(const vector<int>& blackAvoid: {vector<int>(),avoidPass}) {
     Search search(params,nnEval.get(),&logger,"friendly-pass-ownership-setup");
     search.setPosition(pla,board,hist);
-    search.setAvoidMoveUntilByLoc({},avoid);
+    search.setAvoidMoveUntilByLoc(blackAvoid,avoid);
     search.runWholeSearch(pla);
     const int64_t searchesBefore = search.numSearchesBegun;
     testAssert(!search.avoidMoveUntilByLocWhite.empty());
@@ -1267,6 +1276,61 @@ static void runFriendlyPassInterruptionTests(const string& modelFile) {
     testAssert(search.numSearchesBegun == searchesBefore);
     testAssert(search.searchParams == params && !search.alwaysIncludeOwnerMap);
   }
+}
+
+static void runCleanupBeforePassRestrictionTests(const string& modelFile) {
+  Logger logger(nullptr,false,false,false);
+  std::unique_ptr<NNEvaluator> nnEval(startNNEval(modelFile,logger,"cleanup-restriction",9,9,0,true,false,false,true,false));
+  SearchParams params = SearchParams::forTestsV1();
+  params.numThreads = 1;
+  params.maxVisits = 8;
+  params.maxPlayouts = 8;
+
+  //Black's pass-alive area holds dead white stones, so passing first needs cleanup.
+  const Board board = Board::parseBoard(9,9,R"%%(
+ox.x.xx..
+.x.x.x.xx
+xxxx.xxx.
+.x..x..xx
+xxxxxxxxo
+xoooxoooo
+xo..o.ox.
+oooo.o.oo
+...ooooo.
+)%%");
+  const Player pla = P_BLACK;
+  const BoardHistory hist(board,pla,Rules::parseRules("Chinese"),0,Search::resolveHistoryModes(params,nnEval.get()));
+  AsyncBot bot(params,nnEval.get(),&logger,"cleanup-restriction");
+  auto cleanup = [&](const vector<int>& blackAvoid, const vector<int>& whiteAvoid) {
+    bot.setPosition(pla,board,hist);
+    bot.setAvoidMoveUntilByLoc(blackAvoid,whiteAvoid);
+    //The root safe area is computed when a search begins.
+    bot.getSearchStopAndWait()->runWholeSearch(pla);
+    return PlayUtils::maybeCleanupBeforePass(enabled_t::True,enabled_t::False,pla,Board::PASS_LOC,&bot);
+  };
+
+  const Loc unrestricted = cleanup({},{});
+  testAssert(unrestricted != Board::PASS_LOC);
+  //The opponent's restriction does not apply to the player to move.
+  vector<int> avoid(Board::MAX_ARR_SIZE,0);
+  avoid[unrestricted] = 1;
+  testAssert(cleanup({},avoid) == unrestricted);
+
+  //Exclude each cleanup move as it is proposed. The next one must differ, and once all are
+  //excluded the search's pass is kept.
+  std::fill(avoid.begin(),avoid.end(),0);
+  int numExcluded = 0;
+  while(true) {
+    const Loc result = cleanup(avoid,{});
+    if(result == Board::PASS_LOC)
+      break;
+    testAssert(avoid[result] == 0);
+    testAssert(hist.isLegal(board,result,pla));
+    avoid[result] = 1;
+    numExcluded++;
+    testAssert(numExcluded < board.x_size * board.y_size);
+  }
+  testAssert(numExcluded >= 1);
 }
 
 void Tests::runNNLessSearchTests() {
@@ -1288,6 +1352,7 @@ void Tests::runNNLessSearchTests() {
   runDeepRestrictionEvalCacheTests(modelFile);
   runEvalCachePDAContextTests(modelFile);
   runFriendlyPassInterruptionTests(modelFile);
+  runCleanupBeforePassRestrictionTests(modelFile);
 
   {
     cout << "===================================================================" << endl;

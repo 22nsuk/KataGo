@@ -177,6 +177,8 @@ namespace PlayUtils {
 
   Rules genRandomRules(Rand& rand);
 
+  // Both replacements below honor the search's root avoid/allow restrictions for pla:
+  // they never return a pass or cleanup move that those restrictions exclude.
   Loc maybeCleanupBeforePass(
     enabled_t cleanupBeforePass,
     enabled_t friendlyPass,
