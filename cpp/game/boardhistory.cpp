@@ -56,6 +56,8 @@ BoardHistory::BoardHistory()
    assumeMultipleStartingBlackMovesAreHandicap(false),
    whiteHasMoved(false),
    overrideNumHandicapStones(-1),
+   initialWhiteBonusScore(0.0f),
+   initialHasButton(false),
    modes(),
    recentBoards(),
    currentRecentBoardIdx(0),
@@ -97,6 +99,8 @@ BoardHistory::BoardHistory(const Board& board, Player pla, const Rules& r, int e
    assumeMultipleStartingBlackMovesAreHandicap(false),
    whiteHasMoved(false),
    overrideNumHandicapStones(-1),
+   initialWhiteBonusScore(0.0f),
+   initialHasButton(false),
    modes(modes_),
    recentBoards(),
    currentRecentBoardIdx(0),
@@ -137,6 +141,8 @@ BoardHistory::BoardHistory(const BoardHistory& other)
    assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
    whiteHasMoved(other.whiteHasMoved),
    overrideNumHandicapStones(other.overrideNumHandicapStones),
+   initialWhiteBonusScore(other.initialWhiteBonusScore),
+   initialHasButton(other.initialHasButton),
    modes(other.modes),
    recentBoards(),
    currentRecentBoardIdx(other.currentRecentBoardIdx),
@@ -180,6 +186,8 @@ BoardHistory& BoardHistory::operator=(const BoardHistory& other)
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
   whiteHasMoved = other.whiteHasMoved;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
+  initialWhiteBonusScore = other.initialWhiteBonusScore;
+  initialHasButton = other.initialHasButton;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
   currentRecentBoardIdx = other.currentRecentBoardIdx;
@@ -224,6 +232,8 @@ BoardHistory::BoardHistory(BoardHistory&& other) noexcept
   assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
   whiteHasMoved(other.whiteHasMoved),
   overrideNumHandicapStones(other.overrideNumHandicapStones),
+  initialWhiteBonusScore(other.initialWhiteBonusScore),
+  initialHasButton(other.initialHasButton),
   modes(other.modes),
   recentBoards(),
   currentRecentBoardIdx(other.currentRecentBoardIdx),
@@ -264,6 +274,8 @@ BoardHistory& BoardHistory::operator=(BoardHistory&& other) noexcept
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
   whiteHasMoved = other.whiteHasMoved;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
+  initialWhiteBonusScore = other.initialWhiteBonusScore;
+  initialHasButton = other.initialHasButton;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
   currentRecentBoardIdx = other.currentRecentBoardIdx;
@@ -378,6 +390,8 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
     whiteBonusScore -= (float)netWhiteCaptures;
   }
   whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
+  initialWhiteBonusScore = whiteBonusScore;
+  initialHasButton = hasButton;
 }
 
 BoardHistory BoardHistory::copyToInitial() const {
@@ -385,6 +399,7 @@ BoardHistory BoardHistory::copyToInitial() const {
   hist.setInitialTurnNumber(initialTurnNumber);
   hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
   hist.setOverrideNumHandicapStones(overrideNumHandicapStones);
+  hist.setInitialBonusScoreAndButton(initialWhiteBonusScore, initialHasButton);
   return hist;
 }
 
@@ -400,6 +415,17 @@ void BoardHistory::setAssumeMultipleStartingBlackMovesAreHandicap(bool b) {
 void BoardHistory::setOverrideNumHandicapStones(int n) {
   overrideNumHandicapStones = n;
   whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
+}
+
+void BoardHistory::setInitialBonusScoreAndButton(float newWhiteBonusScore, bool newHasButton) {
+  //These describe the initial board, so moves made since would have to be replayed on top of them.
+  testAssert(moveHistory.size() == 0);
+  //As in clear(), the button can only be available if the rules have one.
+  testAssert(!newHasButton || rules.hasButton);
+  initialWhiteBonusScore = newWhiteBonusScore;
+  initialHasButton = newHasButton;
+  whiteBonusScore = newWhiteBonusScore;
+  hasButton = newHasButton;
 }
 
 void BoardHistory::setModes(const BoardHistoryModes& modes_) {

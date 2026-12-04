@@ -64,6 +64,11 @@ struct BoardHistory {
   bool assumeMultipleStartingBlackMovesAreHandicap;
   bool whiteHasMoved;
   int overrideNumHandicapStones;
+  //Bonus points (whiteBonusScore) and whether the button is available as of the initial board, before moveHistory.
+  //Normally what clear() derives from the initial board and rules, but a history restarted mid-game keeps the game's
+  //values, see setInitialBonusScoreAndButton.
+  float initialWhiteBonusScore;
+  bool initialHasButton;
 
   //Modes controlling how derived computations are performed (see BoardHistoryModes).
   //Deliberately preserved by clear() - these are modes applying to the whole session of usage of
@@ -157,6 +162,10 @@ struct BoardHistory {
   void setAssumeMultipleStartingBlackMovesAreHandicap(bool b);
   //Set overrideNumHandicapStones and update bonus points accordingly
   void setOverrideNumHandicapStones(int n);
+  //Set the bonus points (whiteBonusScore) and whether the button is available as of the initial board, e.g. to keep
+  //a game's values when clear() restarts its history on the current board, since clear() counts bonus points from
+  //the stones on that board alone and makes the button available again. Only valid before any moves.
+  void setInitialBonusScoreAndButton(float newWhiteBonusScore, bool newHasButton);
   //Set the BoardHistoryModes. Does not re-adjudicate a game that is already ended and scored.
   //Changes the result of getSituationRulesAndKoHash - callers responsible for invalidating
   //anything cached based on that hash (e.g. clearing search).
@@ -166,7 +175,7 @@ struct BoardHistory {
   bool suicideLegalForPassAlive() const;
 
   //Returns a copy of this board history rewound to the initial board, pla, etc, with other fields
-  //(such as setInitialTurnNumber, setAssumeMultipleStartingBlackMovesAreHandicap) set identically.
+  //(such as setInitialTurnNumber, setAssumeMultipleStartingBlackMovesAreHandicap, setInitialBonusScoreAndButton) set identically.
   BoardHistory copyToInitial() const;
 
   float whiteKomiAdjustmentForDraws(double drawEquivalentWinsForWhite) const;

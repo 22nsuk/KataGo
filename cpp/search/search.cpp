@@ -230,6 +230,10 @@ void Search::setPosition(Player pla, const Board& board, const BoardHistory& his
 }
 
 void Search::setPlayerAndClearHistory(Player pla) {
+  clearHistoryForPlayer(pla,true);
+}
+
+void Search::clearHistoryForPlayer(Player pla, bool keepComputedHandicap) {
   clearSearch();
   rootPla = pla;
   plaThatSearchIsFor = C_EMPTY;
@@ -237,8 +241,24 @@ void Search::setPlayerAndClearHistory(Player pla) {
   Rules rules = rootHistory.rules;
   //Preserve this value even when we get multiple moves in a row by some player
   bool assumeMultipleStartingBlackMovesAreHandicap = rootHistory.assumeMultipleStartingBlackMovesAreHandicap;
+  //The handicap count, the bonus points already awarded, and whether the button was taken belong to the
+  //game, not to the moves cleared here. A fresh history counts handicap stones on the current board and
+  //finds none once white has stones on it.
+  //A computed count is kept only if the fresh history would count differently. While the board has only
+  //black stones, both counts agree, so later black moves at the start still add to a free placement.
+  //A move out of turn keeps only an explicit count: like the history it continues, it recounts from the
+  //board, so a position set up with white moves in a row is not a handicap game.
+  const int overrideNumHandicapStones = rootHistory.overrideNumHandicapStones;
+  const int numHandicapStones = rootHistory.computeNumHandicapStones();
+  const float whiteBonusScore = rootHistory.whiteBonusScore;
+  const bool hasButton = rootHistory.hasButton;
   rootHistory.clear(rootBoard,rootPla,rules,rootHistory.encorePhase);
   rootHistory.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
+  if(overrideNumHandicapStones >= 0)
+    rootHistory.setOverrideNumHandicapStones(overrideNumHandicapStones);
+  else if(keepComputedHandicap && numHandicapStones != rootHistory.computeNumHandicapStones())
+    rootHistory.setOverrideNumHandicapStones(numHandicapStones);
+  rootHistory.setInitialBonusScoreAndButton(whiteBonusScore,hasButton);
   applyHistoryModesToRootHistory();
 
   rootKoHashTable->recompute(rootHistory);
@@ -474,7 +494,7 @@ bool Search::makeMove(Loc moveLoc, Player movePla, bool preventEncore) {
     return false;
 
   if(movePla != rootPla)
-    setPlayerAndClearHistory(movePla);
+    clearHistoryForPlayer(movePla,false);
 
   //A move clears the masks below. A subtree searched with deeper restrictions
   //cannot become an unrestricted root or later populate the shared eval cache.

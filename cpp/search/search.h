@@ -751,6 +751,9 @@ private:
   //Clears search if this changes the modes, since all graph hashes and in-tree adjudication change.
   //Called by every setter that installs or rebuilds rootHistory or changes params or nnEvaluator.
   void applyHistoryModesToRootHistory();
+  //Restart rootHistory on the current board with pla to move, as setPlayerAndClearHistory does.
+  //keepComputedHandicap keeps a handicap count that was computed from the cleared moves, see search.cpp.
+  void clearHistoryForPlayer(Player pla, bool keepComputedHandicap);
   //Copy of nnInputParams for querying humanEvaluator, overriding the featurization modes
   //with the human net's own resolution, which may differ from the modes the search is using.
   MiscNNInputParams paramsForHumanEvaluator(const MiscNNInputParams& nnInputParams) const;
