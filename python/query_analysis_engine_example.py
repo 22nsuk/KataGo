@@ -385,6 +385,8 @@ class _WindowsPipe(io.FileIO):
 
 if os.name == "posix":
     import fcntl
+    import select
+    from functools import partial
     from weakref import WeakSet
 
     # CLOEXEC only closes descriptors on exec. A fork-only worker must also
@@ -420,23 +422,55 @@ class _PosixPipe(io.FileIO):
             _open_pipes.discard(self)
 
 
-def _private_pipe(readers, writers):
+class _SharedTerminalPipe(_PosixPipe):
+    """Wake the protocol owner on cancellation even if a descendant holds the other end."""
+
+    def __init__(self, fd, mode, *, cancelled):
+        super().__init__(fd, mode)
+        self._cancelled = cancelled
+        self._poller = select.poll()
+        self._poller.register(cancelled, select.POLLIN)
+        self._poller.register(self, select.POLLIN if self.readable() else select.POLLOUT)
+        if self.writable():
+            # Only the parent end is nonblocking. A large request may fill it
+            # again before write finishes; return progress to the protocol loop.
+            os.set_blocking(self.fileno(), False)
+
+    def _ready(self):
+        if self.closed:
+            raise ValueError("I/O operation on closed file")
+        return self._cancelled.fileno() not in dict(self._poller.poll())
+
+    def readinto(self, buffer):
+        # BufferedReader serializes reads. No other reader can consume the
+        # available data between poll and this read.
+        return super().readinto(buffer) if len(buffer) == 0 or self._ready() else 0
+
+    def write(self, data):
+        while len(data) == 0 or self._ready():
+            written = super().write(data)
+            if written is not None:
+                return written
+        raise BrokenPipeError("Analysis client cancelled")
+
+
+def _private_pipe(readers, writers, *, read_end=_PosixPipe, write_end=_PosixPipe):
     with _fork_lock:
         read_fd, write_fd = os.pipe()
         try:
-            reader = readers.enter_context(_PosixPipe(read_fd, "rb"))
+            reader = readers.enter_context(read_end(read_fd, "rb"))
         except BaseException:
             os.close(write_fd)
             raise
-        return reader, writers.enter_context(_PosixPipe(write_fd, "wb"))
+        return reader, writers.enter_context(write_end(write_fd, "wb"))
 
 
-def _popen_posix(command, **options):
+def _popen_posix(command, *, protocol_end=_PosixPipe, **options):
     # Give Popen the child ends explicitly so its parent ends obey the same
     # fork and stdio rules as the diagnostic and startup-status pipes.
     with ExitStack() as child, ExitStack() as parent:
-        options["stdin"], stdin = _private_pipe(child, parent)
-        stdout, options["stdout"] = _private_pipe(parent, child)
+        options["stdin"], stdin = _private_pipe(child, parent, write_end=protocol_end)
+        stdout, options["stdout"] = _private_pipe(parent, child, read_end=protocol_end)
         process = subprocess.Popen(command, **options)
         process.stdin, process.stdout = stdin, stdout
         parent.pop_all()
@@ -479,6 +513,8 @@ class _PosixGroup:
         self.control = None
         self.guard_waiter = None
         self.tail = False
+        self.cancel_pipe = ExitStack()
+        self.cancel_writer = None
         self.share_terminal = share_terminal
         self.process = None
 
@@ -535,7 +571,11 @@ class _PosixGroup:
                     command = [*_posix_helper("--exec-in-group"), str(int(group)), str(fd), *command]
 
             with _defer_sigint():
-                self.process = _popen_posix(command, **options)
+                protocol_end = _PosixPipe
+                if self.share_terminal:
+                    cancelled, self.cancel_writer = _private_pipe(self.cancel_pipe, self.cancel_pipe)
+                    protocol_end = partial(_SharedTerminalPipe, cancelled=cancelled)
+                self.process = _popen_posix(command, protocol_end=protocol_end, **options)
             if errors is not None:
                 report.close()
                 error = errors.read()  # Interruptible now that we own the child.
@@ -545,6 +585,8 @@ class _PosixGroup:
             return self.process
 
     def terminate(self):
+        if self.cancel_writer is not None:
+            self.cancel_writer.close()
         if self.share_terminal and self.process is not None:
             self.process.kill()
         if self.control is not None:
@@ -579,13 +621,18 @@ class _PosixGroup:
                     else:
                         self.guard_waiter.join()
         finally:
-            if self.process is not None:
-                with self.process:
-                    if self.process.returncode is None:
-                        # Includes a launch interrupted before handoff. Keep
-                        # stdin open until termination so EOF cannot race it.
-                        self.process.kill()
-                        self.process.wait()
+            with self.cancel_pipe:
+                if self.process is not None:
+                    with self.process:
+                        if self.process.returncode is None:
+                            # Includes a launch interrupted before handoff. Keep
+                            # stdin open until termination so EOF cannot race it.
+                            self.process.kill()
+                            self.process.wait()
+
+
+class _ResponseEOF(RuntimeError):
+    """The engine closed stdout with a request outstanding."""
 
 
 class KataGo:
@@ -665,7 +712,10 @@ class KataGo:
                 # drain or diagnostic flush, must terminate the whole group.
                 self._cancel_locked()
         finally:
-            self._group.close()
+            # The awakened exchange must leave its raw descriptors before
+            # close releases them for reuse.
+            with self._protocol:
+                self._group.close()
 
     def _wait_for_close(self, result):
         try:
@@ -685,6 +735,7 @@ class KataGo:
             return
         with ExitStack() as cleanup:
             with _defer_sigint(), self._lifecycle:
+                self._close_requested = True
                 pending = self._closing
                 if pending is None:
                     if not self._group_active:
@@ -772,7 +823,12 @@ class KataGo:
                     text = line.decode().strip()
                     if text:
                         return text
-                return ""
+                raise _ResponseEOF(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+            except BaseException:
+                # A partial request or outstanding reply makes the stream
+                # unusable. End admission before another caller takes the lock.
+                self._close_requested = True
+                raise
             finally:
                 with self._lifecycle:
                     self._awaiting_response = False
@@ -781,23 +837,18 @@ class KataGo:
         if hasattr(self._querying, "finish_close"):
             raise RuntimeError("Cannot start a second query inside an active query on this thread")
         request = memoryview((json.dumps(query) + "\n").encode())
-        eof_error = None
         try:
             # A reentrant close must never wait on a closer that needs our
             # protocol lock, including while we are acquiring or releasing it.
-            try:
-                self._querying.finish_close = False
-                text = self._exchange(request)
-            finally:
-                finish_close = vars(self._querying).pop("finish_close", False)
-            if text == "":
-                eof_error = RuntimeError(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
-                raise eof_error
+            self._querying.finish_close = False
+            text = self._exchange(request)
         except BaseException as error:
             # Either end of the protocol can close after a diagnostic was
             # written. Flush queued bytes without waiting for the engine to exit.
-            self._shutdown(cancel=True, flush_error=error is eof_error or isinstance(error, BrokenPipeError))
+            self._shutdown(cancel=True, flush_error=isinstance(error, (_ResponseEOF, BrokenPipeError)))
             raise
+        finally:
+            finish_close = vars(self._querying).pop("finish_close", False)
         if finish_close:
             self._shutdown(cancel=False)
         if text is None:

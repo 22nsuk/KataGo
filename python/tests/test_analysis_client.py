@@ -56,7 +56,8 @@ CASES = (
                    "terminal-background-read", "terminal-background-write", "terminal-background-engine-write", "terminal-shared-input",
                    "terminal-isolated-input", "terminal-redirected-output", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
-      for case in ("query-timeout", "signal-close-response", "startup-error-backpressure", "startup-error-interrupt", "startup-error-after-request", "inherited-stderr", "interrupt-wrapper-shared-exited")),
+      for case in ("query-timeout", "signal-close-response", "startup-error-backpressure", "startup-error-interrupt", "startup-error-after-request",
+                   "inherited-stderr", "interrupt-wrapper-shared-exited", "interrupt-wrapper-shared-close-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
       for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation",
                    "interrupt-engine-creation", "lost-relay")),
@@ -503,8 +504,19 @@ if sys.stdin.readline():
                 try:
                     with pytest.raises(TypeError):
                         client.query_raw({"invalid": object()})
-                    with pytest.raises(TimeoutError, match="request deadline"):
-                        client.query_raw({"id": "first"})
+                    shutdown = client._shutdown
+
+                    def retry_before_cleanup(**kwargs):
+                        if kwargs["cancel"]:
+                            # Schedule a waiting caller as soon as the failed
+                            # exchange gives up the protocol, before cleanup.
+                            with pytest.raises(ValueError, match="closed"):
+                                bounded(lambda: client.query_raw({"id": "retry"}))
+                        shutdown(**kwargs)
+
+                    with patch.object(client, "_shutdown", side_effect=retry_before_cleanup):
+                        with pytest.raises(TimeoutError, match="request deadline"):
+                            client.query_raw({"id": "first"})
                     with pytest.raises(ValueError, match="closed"):
                         client.query_raw({"id": "second"})
                     assert_closed(client)
@@ -784,7 +796,8 @@ signal.pause()
         return
 
     if name.startswith("interrupt-wrapper-"):
-        shared = name == "interrupt-wrapper-shared-exited"
+        shared = name.startswith("interrupt-wrapper-shared-")
+        concurrent_close = name == "interrupt-wrapper-shared-close-exited"
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -811,10 +824,16 @@ signal.pause()
             engine_gone = Event()
             engine_released = Event()
 
+            launcher_exited = Event()
+            waiting_for_close = Event()
+
             def interrupt_when_engine_has_request():
                 with listener.accept()[0] as gate:
                     if name.endswith("-exited"):
                         client.katago.wait(timeout=5)
+                    if concurrent_close:
+                        launcher_exited.set()
+                        assert waiting_for_close.wait(5)
                     if os.name == "nt":
                         interrupt_main()
                     else:
@@ -846,8 +865,26 @@ signal.pause()
                 sender.start()
                 try:
                     with pytest.raises(KeyboardInterrupt):
-                        payload = "x" * (2 * 1024 * 1024) if name.endswith("-write") else "small"
-                        client.query_raw({"payload": payload})
+                        if concurrent_close:
+                            # Only the worker closes stdin, releasing the engine's
+                            # first read. Interrupt the main thread inside its wait.
+                            wait_result = analysis.Future.result
+
+                            def wait_for_owner(result):
+                                waiting_for_close.set()
+                                return wait_result(result)
+
+                            worker = Thread(target=client.close)
+                            worker.start()
+                            assert launcher_exited.wait(5)
+                            with patch.object(analysis.Future, "result", wait_for_owner):
+                                client.close()
+                        else:
+                            payload = "x" * (2 * 1024 * 1024) if name.endswith("-write") else "small"
+                            client.query_raw({"payload": payload})
+                    if concurrent_close:
+                        worker.join(timeout=5)
+                        assert not worker.is_alive()
                     assert_closed(client)
                     if not name.endswith("-exited"):
                         assert client.katago.returncode != 0
