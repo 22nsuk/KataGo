@@ -6,7 +6,8 @@ the json response.
 
 Use the client as a context manager to finish pending queries and reap the
 engine. Diagnostics go to the process's stderr in the engine's
-original encoding. Board displays and query results go to stdout.
+original encoding. On POSIX, a closed or close-on-exec stderr gives the
+launcher /dev/null. Board displays and query results go to stdout.
 By default, an interrupted query terminates the engine's Windows job or POSIX
 process group. On POSIX a guard stops that group if the client process dies.
 Launch scripts should keep the engine in their process group. Job termination,
@@ -25,6 +26,7 @@ pipes and cleanup of any surviving process is up to the terminal job.
 """
 
 import argparse
+import errno
 import io
 import json
 import os
@@ -184,8 +186,6 @@ def _guard_posix_group(diagnostic_fd, handled_stops):
     for signum in job_signals | {signal.SIGCHLD}:
         signal.signal(signum, lambda *_: None)
 
-    # The relay drops events before closing stdio, including when this first
-    # socket reused an already closed stderr.
     events, notify = socket.socketpair()
     notify.setblocking(False)
     group = None
@@ -324,7 +324,7 @@ import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
 from concurrent.futures import Future, wait
-from enum import IntEnum
+from enum import Enum, IntEnum, auto
 from typing import Tuple, List, Optional, Union, Literal, Any, Dict
 
 if os.name == "nt":
@@ -393,12 +393,12 @@ if os.name == "posix":
     # CLOEXEC only closes descriptors on exec. A fork-only worker must also
     # drop the owner's endpoints, including those of a launch in progress.
     _fork_lock = RLock()
-    _open_pipes = WeakSet()
+    _private_files = WeakSet()
 
     def _detach_in_child():
         try:
-            for pipe in list(_open_pipes):
-                pipe.close()
+            for file in list(_private_files):
+                file.close()
         finally:
             _fork_lock.release()
 
@@ -406,7 +406,7 @@ if os.name == "posix":
                         after_in_child=_detach_in_child)
 
 
-class _PosixPipe(io.FileIO):
+class _PosixFile(io.FileIO):
     """Unbuffered, process-local endpoint. Always leave stdio fds to the caller."""
 
     def __init__(self, fd, mode):
@@ -414,16 +414,16 @@ class _PosixPipe(io.FileIO):
             with io.FileIO(fd, mode) as low_fd:
                 fd = fcntl.fcntl(low_fd, fcntl.F_DUPFD_CLOEXEC, 3)
         super().__init__(fd, mode)
-        _open_pipes.add(self)
+        _private_files.add(self)
 
     def close(self):
         # Synchronize descriptor release with fork, not reads or process waits.
         with _fork_lock:
             super().close()
-            _open_pipes.discard(self)
+            _private_files.discard(self)
 
 
-class _SharedTerminalPipe(_PosixPipe):
+class _SharedTerminalPipe(_PosixFile):
     """Wake the protocol owner on cancellation even if a descendant holds the other end."""
 
     def __init__(self, fd, mode, *, cancelled):
@@ -455,8 +455,8 @@ class _SharedTerminalPipe(_PosixPipe):
         raise BrokenPipeError("Analysis client cancelled")
 
 
-def _private_pipe(readers, writers, *, read_end=_PosixPipe, write_end=_PosixPipe):
-    with _fork_lock:
+def _private_pipe(readers, writers, *, read_end=_PosixFile, write_end=_PosixFile):
+    with _defer_sigint(), _fork_lock:
         read_fd, write_fd = os.pipe()
         try:
             reader = readers.enter_context(read_end(read_fd, "rb"))
@@ -466,7 +466,7 @@ def _private_pipe(readers, writers, *, read_end=_PosixPipe, write_end=_PosixPipe
         return reader, writers.enter_context(write_end(write_fd, "wb"))
 
 
-def _popen_posix(command, *, protocol_end=_PosixPipe, **options):
+def _popen_posix(command, *, protocol_end=_PosixFile, **options):
     # Give Popen the child ends explicitly so its parent ends obey the same
     # fork and stdio rules as the diagnostic and startup-status pipes.
     with ExitStack() as child, ExitStack() as parent:
@@ -495,16 +495,32 @@ def _defer_sigint():
             handler(signum, frame)
 
 
-def _needs_diagnostic_pipe(share_terminal):
-    try:
-        mode = os.fstat(2).st_mode
-        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
-            return True  # Shield the engine if the downstream reader disappears.
-        if not share_terminal and stat.S_ISCHR(mode):
-            os.tcgetpgrp(2)  # Only our controlling tty enforces shell job control.
-            return True
-    except OSError:
-        pass  # Closed stderr or a device outside the caller's terminal job.
+def _diagnostic_sink(setup):
+    # Snapshot the destination once for every process in this launch. A closed
+    # or close-on-exec fd must not become an empty standard slot in a child.
+    with _defer_sigint(), _fork_lock:
+        fd = None
+        try:
+            if os.get_inheritable(2):
+                fd = fcntl.fcntl(2, fcntl.F_DUPFD_CLOEXEC, 3)
+        except OSError as error:
+            if error.errno != errno.EBADF:
+                raise
+        if fd is None:
+            fd = os.open(os.devnull, os.O_WRONLY)
+        return setup.enter_context(_PosixFile(fd, "wb"))
+
+
+def _needs_diagnostic_pipe(sink, share_terminal):
+    mode = os.fstat(sink.fileno()).st_mode
+    if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+        return True  # Shield the engine if the downstream reader disappears.
+    if not share_terminal and stat.S_ISCHR(mode):
+        try:
+            os.tcgetpgrp(sink.fileno())
+        except OSError:
+            return False  # A device outside the caller's terminal job.
+        return True
     return False
 
 
@@ -524,8 +540,9 @@ class _PosixGroup:
         # control pipe survives the launcher's exit and closes on owner death.
         with ExitStack() as setup:
             read_fd = -1
-            options = {}
-            if _needs_diagnostic_pipe(self.share_terminal):
+            sink = _diagnostic_sink(setup)
+            options = {"stderr": sink}
+            if _needs_diagnostic_pipe(sink, self.share_terminal):
                 diagnostics, options["stderr"] = _private_pipe(setup, setup)
                 read_fd = diagnostics.fileno()
 
@@ -538,21 +555,26 @@ class _PosixGroup:
                 with _defer_sigint():
                     self.guard = _popen_posix(
                         [*_posix_helper("--guard-posix-group"), str(read_fd), *handled_stops],
-                        pass_fds=(read_fd,) if read_fd >= 0 else (),
+                        stderr=sink, pass_fds=(read_fd,) if read_fd >= 0 else (),
                     )
                     self.control = self.guard.stdin
+                    # Reaping belongs to the guard's lifetime, even if a caller
+                    # abandons close() or a detached stderr writer outlives it.
+                    # The waiter must not retain the owner's control writer.
+                    self.guard.stdin = None
+                    waiter = Thread(target=self.guard.wait, daemon=True)
+                    try:
+                        waiter.start()
+                    except RuntimeError:
+                        # Late interpreter shutdown can prohibit new threads.
+                        # Without a diagnostic tail we can still reap in close().
+                        if self.forwarding_diagnostics:
+                            raise
+                    else:
+                        self.guard_waiter = waiter
                 group = self.guard.stdout.readline()
                 if not group:
                     raise RuntimeError("Could not start the analysis process group")
-                if self.forwarding_diagnostics:
-                    with _defer_sigint():
-                        # A waiter retaining the Popen must not keep the owner's
-                        # control pipe alive. Start it while threads are allowed,
-                        # since atexit can release a detached diagnostic writer.
-                        self.guard.stdin = None
-                        waiter = Thread(target=self.guard.wait, daemon=True)
-                        waiter.start()
-                        self.guard_waiter = waiter
             errors = None
             executable = command[0]
             if not self.share_terminal:
@@ -572,7 +594,7 @@ class _PosixGroup:
                     command = [*_posix_helper("--exec-in-group"), str(int(group)), str(fd), *command]
 
             with _defer_sigint():
-                protocol_end = _PosixPipe
+                protocol_end = _PosixFile
                 if self.share_terminal:
                     cancelled, self.cancel_writer = _private_pipe(self.cancel_pipe, self.cancel_pipe)
                     protocol_end = partial(_SharedTerminalPipe, cancelled=cancelled)
@@ -608,21 +630,21 @@ class _PosixGroup:
     def close(self):
         try:
             if self.guard is not None:
-                try:
-                    if self.tail:
-                        # Wait for group retirement, leaving the guard and its
-                        # waiter to finish when the last stderr writer exits.
-                        self.guard.stdout.read(1)
-                finally:
-                    self.control.close()
-                    self.guard.stdout.close()
+                self.control.close()
+                if self.tail and not self.guard.stdout.closed:
+                    # Retain the status pipe until group retirement is confirmed.
+                    # The waiter then owns the remaining diagnostic tail.
+                    self.guard.stdout.read(1)
+                self.guard.stdout.close()
                 if not self.tail:
-                    if self.guard_waiter is None:
-                        self.guard.wait()
-                    else:
+                    if self.guard_waiter is not None:
                         self.guard_waiter.join()
+                    # The process status also covers an interrupted thread
+                    # join, a partial launch, or a synchronous late shutdown.
+                    if self.guard.returncode is None:
+                        self.guard.wait()
         finally:
-            with self.cancel_pipe:
+            try:
                 if self.process is not None:
                     with self.process:
                         if self.process.returncode is None:
@@ -630,6 +652,9 @@ class _PosixGroup:
                             # stdin open until termination so EOF cannot race it.
                             self.process.kill()
                             self.process.wait()
+            finally:
+                with _defer_sigint():
+                    self.cancel_pipe.close()
 
 
 class _ResponseEOF(RuntimeError):
@@ -642,6 +667,12 @@ class _Shutdown(IntEnum):
     DRAIN = 1
     FLUSH_ERROR = 2
     ABORT = 3
+
+
+class _GroupPhase(Enum):
+    MANAGED = auto()   # The client can still finish or terminate the group.
+    REAPING = auto()   # Disposition is committed. Only resource cleanup may run.
+    CLOSED = auto()    # Cleanup succeeded, including any diagnostic-tail handoff.
 
 
 # Untimed waits in older Windows CPython can postpone main-thread SIGINT
@@ -665,7 +696,7 @@ class KataGo:
         # Concurrent callers share the result until the owner has reaped the
         # engine and closed its pipes. Cancellation can preempt a pending drain.
         self._closing = None
-        self._group_active = True
+        self._group_phase = _GroupPhase.MANAGED
         command = [katago_path, "analysis", "-config", config_path, "-model", model_path, *additional_args]
         self._group = _WindowsJob() if os.name == "nt" else _PosixGroup(share_terminal)
         try:
@@ -691,20 +722,20 @@ class KataGo:
         """Finish pending analyses and release the process and its pipes.
 
         When called by a signal handler inside a query, that query completes
-        shutdown after receiving its response.
+        shutdown after receiving its response. If final resource cleanup raises,
+        calling close() again resumes the remaining cleanup.
         """
         self._shutdown(_Shutdown.DRAIN)
 
     def _cancel_locked(self):
-        if self._group_active:
+        if self._group_phase == _GroupPhase.MANAGED:
             self._group.terminate()
-            self._group_active = False
+            self._group_phase = _GroupPhase.REAPING
 
     def _publish_close_result(self, exc_type, error, traceback):
-        with self._lifecycle:
+        with _defer_sigint(), self._lifecycle:
             _, result = self._closing
             self._closing = None
-            self._group_active = False
             if error is None:
                 result.set_result(None)
             else:
@@ -712,7 +743,7 @@ class KataGo:
 
     def _release_group(self):
         try:
-            with self._lifecycle:
+            with _defer_sigint(), self._lifecycle:
                 # An incomplete graceful release, including an interrupted
                 # drain or diagnostic flush, must terminate the whole group.
                 self._cancel_locked()
@@ -722,6 +753,10 @@ class KataGo:
             with self._lifecycle:
                 self._wait_for_exchange()
             self._group.close()
+            # A disposition (finish or terminate) ends control over the group.
+            # Mark completion only after the platform has released its resources.
+            with self._lifecycle:
+                self._group_phase = _GroupPhase.CLOSED
 
     def _wait_for_close(self, result):
         try:
@@ -754,7 +789,7 @@ class KataGo:
                         return
                 pending = self._closing
                 if pending is None:
-                    if not self._group_active:
+                    if self._group_phase == _GroupPhase.CLOSED:
                         return
                     self._closing = (current_thread(), Future())
                     cleanup.push(self._publish_close_result)
@@ -768,19 +803,19 @@ class KataGo:
                 if owner is not current_thread():
                     self._wait_for_close(result)
                 return
-            if self._shutdown_mode == _Shutdown.ABORT:
-                return
+            if self._group_phase != _GroupPhase.MANAGED or self._shutdown_mode == _Shutdown.ABORT:
+                return  # The cleanup owner only has outstanding resources to reap.
             self._drain()
             ack = None
             with self._lifecycle:
-                if self._group_active and self._shutdown_mode != _Shutdown.ABORT and os.name == "posix":
+                if self._group_phase == _GroupPhase.MANAGED and self._shutdown_mode != _Shutdown.ABORT and os.name == "posix":
                     ack = self._group.request_diagnostic_flush()
             # A stalled diagnostic sink must not hold the cancellation lock.
             release = ack.read(1) if ack is not None else None
             with _defer_sigint(), self._lifecycle:
-                if self._group_active and self._shutdown_mode == _Shutdown.DRAIN:
+                if self._group_phase == _GroupPhase.MANAGED and self._shutdown_mode == _Shutdown.DRAIN:
                     self._group.finish(release)
-                    self._group_active = False
+                    self._group_phase = _GroupPhase.REAPING
 
     def _wait_for_exchange(self):
         # Called under the condition. Waiting releases it so another thread
@@ -998,13 +1033,15 @@ if os.name == "nt":
                 raise ctypes.WinError(ctypes.get_last_error())
 
         def close(self):
-            self._handle.Close()
+            with _defer_sigint():
+                self._handle.Close()
             if self.process is not None:
                 # Also finish a launch that unwound before the client acquired
                 # its Popen. Cache the exit status before releasing the handle.
                 with self.process:
                     self.process.wait()
-                self.process._handle.Close()
+                with _defer_sigint():
+                    self.process._handle.Close()
 
 
 if __name__ == "__main__":

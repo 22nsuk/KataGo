@@ -45,13 +45,14 @@ CASES = (
     "round-trip", "eof-zero", "eof-nonzero", "stdout-eof-alive",
     "stderr-eof-alive", "buffered-response", "drain-and-close", "concurrent-close", "cancel-during-close", "worker-shutdown",
     "broken-stdin", "malformed-json", "cleanup-read-error",
-    "cleanup-interrupt", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
+    "cleanup-interrupt", "retry-final-cleanup", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
     "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
     "interrupt-query-read", "interrupt-query-write", "interrupt-query-worker", "interrupt-wrapper-read", "interrupt-wrapper-write",
     "interrupt-wrapper-exited",
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX descriptors and fork"))
-      for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
+      for case in ("no-fd-0", "no-fd-1", "no-fd-01", "no-fd-2", "no-fd-02", "no-fd-12", "no-fd-012",
+                   "stderr-cloexec", "fork-close", "fork-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX terminal jobs"))
       for case in ("terminal-job-control", "terminal-forced-stop", "terminal-stopped-owner-death", "terminal-worker-interrupt", "terminal-orphan-suspend",
                    "terminal-background-read", "terminal-background-write", "terminal-background-engine-write", "terminal-shared-input",
@@ -59,10 +60,10 @@ CASES = (
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
       for case in ("query-timeout", "signal-close-response", "startup-error-backpressure", "startup-error-interrupt", "startup-error-after-request",
                    "startup-error-during-close", "startup-error-close-live",
-                   "inherited-stderr", "interrupt-wrapper-shared-exited", "interrupt-wrapper-shared-close-exited")),
+                   "inherited-stderr", "inherited-stderr-interrupt", "interrupt-wrapper-shared-exited", "interrupt-wrapper-shared-close-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
       for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation",
-                   "interrupt-engine-creation", "lost-relay")),
+                   "interrupt-engine-creation", "interrupt-final-reap", "lost-relay")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX process groups"))
       for case in ("group-termination", "stopped-engine-cancel", "stopped-engine-owner-death",
                    "handled-SIGTERM", "handled-SIGHUP", "handled-SIGQUIT", "handled-SIGUSR1", "handled-SIGUSR2", "handled-SIGTSTP",
@@ -170,7 +171,17 @@ def assert_closed(client):
     assert client.katago.returncode is not None, "Child was not reaped"
     assert client.katago.stdin.closed and client.katago.stdout.closed
     assert client.katago.stderr is None, "Client unexpectedly owns a diagnostic pipe"
-    if os.name == "nt":
+    group = client._group
+    if os.name == "posix":
+        if group.cancel_writer is not None:
+            assert group.cancel_writer.closed
+        if group.guard is not None:
+            assert group.control.closed and group.guard.stdout.closed
+            # poll()/wait() here could reap a leaked child and hide the bug.
+            if not group.tail:
+                assert group.guard.returncode is not None, "Close abandoned the guard"
+    elif os.name == "nt":
+        assert group._handle.closed, "Closed client retained the Windows Job handle"
         assert client.katago._handle.closed, "Closed client retained the engine process handle"
         assert client.katago.wait(timeout=0) == client.katago.returncode
 
@@ -224,18 +235,51 @@ def exercise(name, directory):
                 stack.callback(os.dup2, saved, fd)
             for fd in missing:
                 os.close(fd)
-            with engine_program("import sys; sys.stdin.readline(); print('engine diagnostic', file=sys.stderr); print('{}')"):
+            result = directory / "result"
+            program = f"""
+import os, sys
+sys.stdin.readline()
+with open({str(result)!r}, "wb") as output:
+    os.write(2, b"engine diagnostic\\n")
+    output.write(b"result\\n")
+print("{{}}")
+"""
+            with engine_program(program):
                 client = new_client()
-                for fd in missing:
-                    with pytest.raises(OSError) as closed:
-                        os.fstat(fd)
-                    assert closed.value.errno == errno.EBADF
-                assert client.query_raw({}) == {}
-                bounded(client.close)
+                try:
+                    for fd in missing:
+                        with pytest.raises(OSError) as closed:
+                            os.fstat(fd)
+                        assert closed.value.errno == errno.EBADF
+                    assert client.query_raw({}) == {}
+                finally:
+                    bounded(client.close)
                 assert_closed(client)
+                assert result.read_bytes() == b"result\n"
             # The pre-3.11 exec helper reports errors on another private pipe.
             with pytest.raises(FileNotFoundError):
                 analysis.KataGo(str(directory / "missing-engine"), "", "")
+        return
+
+    if name == "stderr-cloexec":
+        # The parent deliberately does not pass this fd through an arbitrary
+        # exec. The launcher needs a valid stderr without access to the file.
+        log = directory / "diagnostics"
+        launcher = directory / "engine"
+        launcher.write_text("#!/bin/sh\nset -e\necho starting >&2\nread -r request\necho '{}'\n")
+        launcher.chmod(0o755)
+        saved = os.dup(2)
+        try:
+            with log.open("wb") as sink:
+                os.dup2(sink.fileno(), 2, inheritable=False)
+            for shared in (False, True):
+                with analysis.KataGo(str(launcher), "", "", share_terminal=shared) as client:
+                    assert client.query_raw({}) == {}
+                assert not os.get_inheritable(2)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+        assert log.read_bytes() == b""
         return
 
     if name in ("fork-close", "fork-interrupt"):
@@ -540,7 +584,7 @@ if sys.stdin.readline():
             if event == "return" and frame.f_code is analysis._popen_posix.__code__ and result is not None:
                 guard = "--guard-posix-group" in result.args
                 if guard == (name == "interrupt-guard-creation"):
-                    launched.append(result)
+                    launched.append((result, result.stdin, result.stdout))
                     if guard:
                         assert select.select([result.stdout], [], [], 5)[0]
                     os.kill(os.getpid(), signal.SIGINT)
@@ -555,11 +599,77 @@ if sys.stdin.readline():
             finally:
                 sys.settrace(previous)
             # A retained Popen cannot reap itself via garbage collection.
-            child, = launched
+            (child, stdin, stdout), = launched
             assert child.returncode is not None
-            assert child.stdin.closed and child.stdout.closed
+            assert stdin.closed and stdout.closed
             with pytest.raises(ChildProcessError):
                 os.waitpid(-1, os.WNOHANG)
+        return
+
+    if name == "retry-final-cleanup":
+        # Interrupt after successful engine exit but before platform handles
+        # are released. Retrying close must finish that same disposition.
+        with engine_program("import sys; sys.stdin.read()"):
+            client = new_client()
+
+            def interrupt_cleanup():
+                assert client.katago.returncode == 0
+                signal.raise_signal(signal.SIGINT)
+
+            with patch.object(client._group, "close", side_effect=interrupt_cleanup):
+                with pytest.raises(KeyboardInterrupt):
+                    client.close()
+            assert not client.katago.stdout.closed
+            client.close()
+            assert_closed(client)
+            client.close()
+        return
+
+    if name == "interrupt-final-reap":
+        # Stop the guard itself to hold the final OS wait after the engine
+        # exits. A cleanup interrupt must leave the guard with a live reaper.
+        become_child_subreaper()
+        with open(os.devnull, "wb") as sink, engine_program("import sys; sys.stdin.read()", stderr=sink):
+            client = new_client()
+            group = client._group
+            guard = group.guard
+            os.kill(guard.pid, signal.SIGSTOP)
+            os.waitid(os.P_PID, guard.pid, os.WSTOPPED)
+            finalizing, interrupted = Event(), Event()
+            close_group = group.close
+
+            def observe_close():
+                finalizing.set()
+                close_group()
+
+            def interrupt_reap():
+                try:
+                    assert finalizing.wait(5)
+                    os.kill(os.getpid(), signal.SIGINT)
+                    return interrupted.wait(5)
+                finally:
+                    os.kill(guard.pid, signal.SIGCONT)
+
+            with ThreadPoolExecutor(1) as worker:
+                sender = worker.submit(interrupt_reap)
+                with patch.object(group, "close", side_effect=observe_close):
+                    with pytest.raises(KeyboardInterrupt):
+                        client.close()
+                interrupted.set()
+                assert sender.result(timeout=6), "close waited for the stopped guard after SIGINT"
+            # The caller may never retry. Observe reaping before another
+            # close could collect the guard and obscure a missing owner.
+            import time
+            deadline = time.monotonic() + 5
+            while guard.returncode is None:
+                assert time.monotonic() < deadline, "Interrupted close abandoned its guard"
+                time.sleep(0.01)
+            client.close()
+            assert_closed(client)
+            assert guard.returncode == 0
+            with pytest.raises(ChildProcessError):
+                os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            client.close()
         return
 
     if name == "lost-relay":
@@ -608,7 +718,7 @@ if sys.stdin.readline():
                     os.waitpid(-1, os.WNOHANG)
         return
 
-    if name == "inherited-stderr":
+    if name in ("inherited-stderr", "inherited-stderr-interrupt"):
         import time
 
         if sys.platform == "linux":
@@ -634,6 +744,20 @@ sys.stderr.buffer.write(b'final engine diagnostic')
                 with listener.accept()[0] as gate:
                     gate.settimeout(5)
                     tail_pid = int.from_bytes(gate.recv(8, socket.MSG_WAITALL), "big")
+                    if name.endswith("-interrupt"):
+                        group = client._group
+                        status = group.guard.stdout
+
+                        class InterruptRetirement(StreamProxy):
+                            def read(self, *args):
+                                if group.tail:
+                                    signal.raise_signal(signal.SIGINT)
+                                return self.stream.read(*args)
+
+                        with patch.object(group.guard, "stdout", InterruptRetirement(status)):
+                            with pytest.raises(KeyboardInterrupt):
+                                client.close()
+                        assert not status.closed, "Lost the pending group retirement acknowledgement"
                     bounded(client.close)
                     assert_closed(client)
                     assert client.katago.returncode == 0
@@ -1382,8 +1506,8 @@ def test_analysis_client_lifecycle(case, tmp_path):
     assert marker
     stdout = completed.stdout.decode(encoding)
     if case.startswith("no-fd-"):
-        assert diagnostics.splitlines() == [b"engine diagnostic"]
-    if case == "inherited-stderr":
+        assert diagnostics.splitlines() == ([] if "2" in case else [b"engine diagnostic"])
+    if case in ("inherited-stderr", "inherited-stderr-interrupt"):
         assert diagnostics == b"final engine diagnostic|close returned|tail diagnostic"
     if case.startswith(("interrupt-full-", "atexit-interrupt", "interrupt-query-")):
         # Python reports atexit callback failures without changing its exit code.
