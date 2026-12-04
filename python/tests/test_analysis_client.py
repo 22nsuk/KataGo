@@ -6,6 +6,7 @@ calls and owns child cleanup, so a pre-fix EOF loop cannot leak a test process.
 
 import atexit
 import errno
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import ExitStack, contextmanager, redirect_stdout
 import io
 import json
@@ -47,7 +48,7 @@ CASES = (
     "cleanup-interrupt", "closed-stdout", "output-utf-8", "output-utf-8-sig", "output-utf-16",
     "interrupt-full-pipe", "interrupt-during-use", "atexit-interrupt", "atexit-interrupt-after-stdout-eof",
     pytest.param("interrupt-full-socket", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX socket stderr")),
-    "interrupt-query-read", "interrupt-query-write", "interrupt-wrapper-read", "interrupt-wrapper-write",
+    "interrupt-query-read", "interrupt-query-write", "interrupt-query-worker", "interrupt-wrapper-read", "interrupt-wrapper-write",
     "interrupt-wrapper-exited",
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX descriptors and fork"))
       for case in ("no-fd-0", "no-fd-1", "no-fd-01", "fork-close", "fork-interrupt")),
@@ -57,6 +58,7 @@ CASES = (
                    "terminal-isolated-input", "terminal-redirected-output", "terminal-shared-worker-interrupt")),
     *(pytest.param(case, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX signal and pipe lifecycle"))
       for case in ("query-timeout", "signal-close-response", "startup-error-backpressure", "startup-error-interrupt", "startup-error-after-request",
+                   "startup-error-during-close", "startup-error-close-live",
                    "inherited-stderr", "interrupt-wrapper-shared-exited", "interrupt-wrapper-shared-close-exited")),
     *(pytest.param(case, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux subreaper"))
       for case in ("reap-diagnostics", "reap-cancelled-diagnostics", "interrupt-guard-creation",
@@ -506,13 +508,12 @@ if sys.stdin.readline():
                         client.query_raw({"invalid": object()})
                     shutdown = client._shutdown
 
-                    def retry_before_cleanup(**kwargs):
-                        if kwargs["cancel"]:
-                            # Schedule a waiting caller as soon as the failed
-                            # exchange gives up the protocol, before cleanup.
-                            with pytest.raises(ValueError, match="closed"):
-                                bounded(lambda: client.query_raw({"id": "retry"}))
-                        shutdown(**kwargs)
+                    def retry_before_cleanup():
+                        # Schedule a waiting caller as soon as the failed
+                        # exchange gives up the protocol, before cleanup.
+                        with pytest.raises(ValueError, match="closed"):
+                            bounded(lambda: client.query_raw({"id": "retry"}))
+                        shutdown()
 
                     with patch.object(client, "_shutdown", side_effect=retry_before_cleanup):
                         with pytest.raises(TimeoutError, match="request deadline"):
@@ -950,7 +951,11 @@ sys.stdin.read()
 
     if name.startswith(("interrupt-full-", "atexit-interrupt", "interrupt-query-")):
         # Stall diagnostics after the operation under test has started.
-        if name == "interrupt-query-read":
+        if name == "interrupt-query-worker":
+            # Acknowledge the request. The interrupt follows stdin EOF from
+            # main-thread close(), while the worker still owns the response.
+            program = "import os, sys; sys.stdin.readline(); os.write(2, b'q'); sys.stdin.read(); "
+        elif name == "interrupt-query-read":
             program = "import sys; sys.stdin.readline(); sys.stdout.write('{'); sys.stdout.flush(); "
         elif name == "interrupt-query-write":
             program = "import sys; sys.stdin.buffer.read(1); "
@@ -976,18 +981,26 @@ sys.stdin.read()
                     rescued.set()
                     client.katago.kill()
 
+            if name == "interrupt-query-worker":
+                workers = fixtures.enter_context(ThreadPoolExecutor(1))
+                query = workers.submit(client.query_raw, {})
+                assert reader.read(1) == b"q"
             sender = Thread(target=interrupt_close, daemon=True)
             sender.start()
 
             def verify_interrupt():
                 try:
                     with pytest.raises(KeyboardInterrupt):
-                        if name.startswith("interrupt-query-"):
+                        if name == "interrupt-query-worker":
+                            client.close()
+                        elif name.startswith("interrupt-query-"):
                             client.query_raw({"payload": "x" * (2 * 1024 * 1024)})
                         else:
                             client.close()
                     assert_closed(client)
                     assert client.katago.returncode != 0
+                    if name == "interrupt-query-worker":
+                        assert isinstance(query.exception(timeout=5), (RuntimeError, KeyboardInterrupt, OSError))
                     assert not rescued.is_set(), "Only the watchdog ended the wait"
                     print("interrupted and closed", flush=True)
                 finally:
@@ -1106,8 +1119,6 @@ pathlib.Path({str(marker)!r}).write_text("done")
         return  # Interpreter shutdown waits for the non-daemon worker.
 
     if name in ("concurrent-close", "cancel-during-close"):
-        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -1232,9 +1243,13 @@ pathlib.Path({str(marker)!r}).write_text('done')
             finally:
                 os.set_blocking(fd, True)
             error = b"cannot load model\n"
-            after_request = name == "startup-error-after-request"
+            during_close = name in ("startup-error-during-close", "startup-error-close-live")
+            after_request = name == "startup-error-after-request" or during_close
             program = ("import sys; sys.stdin.buffer.readline(); " if after_request else "")
-            program += f"import os; os.write(2, {error!r}); os._exit(7)"
+            if during_close:
+                program += "sys.stdin.read(); "
+            program += f"import os; os.write(2, {error!r}); "
+            program += "os.close(1); import time; time.sleep(60)" if name.endswith("-live") else "os._exit(7)"
             with engine_program(program, stderr=sink):
                 client = new_client()
                 if not after_request:
@@ -1258,15 +1273,38 @@ pathlib.Path({str(marker)!r}).write_text('done')
                         assert reader.read(padding) == b"x" * padding
                         return ack
 
-                    with patch.object(client._group, "request_diagnostic_flush", side_effect=start_flush) as flush:
+                    def failing_query():
                         with pytest.raises(RuntimeError if after_request else BrokenPipeError) as failure:
                             client.query_raw({})
                         if after_request:
                             assert "closed stdout before returning a response" in str(failure.value)
+
+                    with patch.object(client._group, "request_diagnostic_flush", side_effect=start_flush) as flush:
+                        if during_close:
+                            # Start close once the entire request is on the pipe.
+                            # The engine reports its error only after stdin EOF.
+                            reading = Event()
+
+                            class ResponseReader(StreamProxy):
+                                def readline(self):
+                                    reading.set()
+                                    return self.stream.readline()
+
+                            client.katago.stdout = ResponseReader(client.katago.stdout)
+                            with ThreadPoolExecutor(1) as workers:
+                                query = workers.submit(failing_query)
+                                assert reading.wait(5)
+                                client.close()
+                                query.result(timeout=5)
+                        else:
+                            failing_query()
                     if not flush.called:
                         assert reader.read(padding) == b"x" * padding
                 assert_closed(client)
-                assert client.katago.returncode == 7
+                if name.endswith("-live"):
+                    assert client.katago.returncode == -signal.SIGKILL
+                else:
+                    assert client.katago.returncode == 7
             sink.close()
             if name != "startup-error-interrupt":
                 assert reader.read() == error

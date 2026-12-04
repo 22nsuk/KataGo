@@ -34,7 +34,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, contextmanager
-from threading import RLock, Thread, current_thread, local, main_thread
+from threading import Condition, RLock, Thread, current_thread, local, main_thread
 
 if os.name == "posix":
     _TERMINAL_STOPS = {signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU}
@@ -324,6 +324,7 @@ import sgfmill
 import sgfmill.boards
 import sgfmill.ascii_boards
 from concurrent.futures import Future, wait
+from enum import IntEnum
 from typing import Tuple, List, Optional, Union, Literal, Any, Dict
 
 if os.name == "nt":
@@ -635,6 +636,19 @@ class _ResponseEOF(RuntimeError):
     """The engine closed stdout with a request outstanding."""
 
 
+# Later requests may escalate shutdown but cannot discard an earlier failure.
+class _Shutdown(IntEnum):
+    OPEN = 0
+    DRAIN = 1
+    FLUSH_ERROR = 2
+    ABORT = 3
+
+
+# Untimed waits in older Windows CPython can postpone main-thread SIGINT
+# until a worker or process exits. POSIX waits are interruptible directly.
+_WAIT_INTERVAL = 0.1 if os.name == "nt" else None
+
+
 class KataGo:
 
     def __init__(self, katago_path: str, config_path: str, model_path: str, additional_args: List[str] = [],
@@ -643,11 +657,11 @@ class KataGo:
             raise ValueError("share_terminal requires POSIX terminal job control")
         self.query_counter = 0
         self._owner_pid = os.getpid()
-        self._lifecycle = RLock()
-        self._protocol = RLock()
+        self._lifecycle = Condition()
+        self._exchange_owner = None
         self._querying = local()
         self._awaiting_response = False
-        self._close_requested = False
+        self._shutdown_mode = _Shutdown.OPEN
         # Concurrent callers share the result until the owner has reaped the
         # engine and closed its pipes. Cancellation can preempt a pending drain.
         self._closing = None
@@ -661,7 +675,7 @@ class KataGo:
                 self.katago.stdout = _WindowsPipe(self.katago.stdout)
             self.katago.stdout = io.BufferedReader(self.katago.stdout)
         except BaseException:
-            self._shutdown(cancel=True)
+            self._shutdown(_Shutdown.ABORT)
             raise
 
     def __enter__(self):
@@ -669,7 +683,7 @@ class KataGo:
 
     def __exit__(self, exc_type, exc, traceback):
         if isinstance(exc, KeyboardInterrupt):
-            self._shutdown(cancel=True)
+            self._shutdown(_Shutdown.ABORT)
         else:
             self.close()
 
@@ -679,16 +693,7 @@ class KataGo:
         When called by a signal handler inside a query, that query completes
         shutdown after receiving its response.
         """
-        if self._owner_pid != os.getpid():
-            return
-        with self._lifecycle:
-            self._close_requested = True
-            if self._awaiting_response:
-                self.katago.stdin.close()
-            if hasattr(self._querying, "finish_close"):
-                self._querying.finish_close = True
-                return
-        self._shutdown(cancel=False)
+        self._shutdown(_Shutdown.DRAIN)
 
     def _cancel_locked(self):
         if self._group_active:
@@ -714,15 +719,16 @@ class KataGo:
         finally:
             # The awakened exchange must leave its raw descriptors before
             # close releases them for reuse.
-            with self._protocol:
-                self._group.close()
+            with self._lifecycle:
+                self._wait_for_exchange()
+            self._group.close()
 
     def _wait_for_close(self, result):
         try:
             if os.name == "nt":
                 # Let the main thread handle Ctrl+C even if a worker is closing.
                 while not result.done():
-                    wait((result,), timeout=0.1)
+                    wait((result,), timeout=_WAIT_INTERVAL)
             result.result()
         except KeyboardInterrupt:
             with self._lifecycle:
@@ -730,12 +736,22 @@ class KataGo:
             wait((result,))
             raise
 
-    def _shutdown(self, *, cancel, flush_error=False):
+    def _request_shutdown_locked(self, mode):
+        if mode > self._shutdown_mode:
+            self._shutdown_mode = mode
+
+    def _shutdown(self, mode=_Shutdown.OPEN):
         if self._owner_pid != os.getpid():
             return
         with ExitStack() as cleanup:
             with _defer_sigint(), self._lifecycle:
-                self._close_requested = True
+                self._request_shutdown_locked(mode)
+                if mode == _Shutdown.DRAIN:
+                    if self._awaiting_response:
+                        self.katago.stdin.close()
+                    if hasattr(self._querying, "finish_close"):
+                        self._querying.finish_close = True
+                        return
                 pending = self._closing
                 if pending is None:
                     if not self._group_active:
@@ -743,7 +759,7 @@ class KataGo:
                     self._closing = (current_thread(), Future())
                     cleanup.push(self._publish_close_result)
                     cleanup.callback(self._release_group)
-                elif cancel:
+                elif self._shutdown_mode == _Shutdown.ABORT:
                     # Unblock the owner before waiting for it to reap the group.
                     self._cancel_locked()
             if pending is not None:
@@ -752,34 +768,41 @@ class KataGo:
                 if owner is not current_thread():
                     self._wait_for_close(result)
                 return
-            if cancel and not flush_error:
+            if self._shutdown_mode == _Shutdown.ABORT:
                 return
-            if not cancel:
-                self._drain()
+            self._drain()
             ack = None
             with self._lifecycle:
-                if self._group_active and os.name == "posix":
+                if self._group_active and self._shutdown_mode != _Shutdown.ABORT and os.name == "posix":
                     ack = self._group.request_diagnostic_flush()
             # A stalled diagnostic sink must not hold the cancellation lock.
             release = ack.read(1) if ack is not None else None
             with _defer_sigint(), self._lifecycle:
-                if self._group_active and not cancel:
+                if self._group_active and self._shutdown_mode == _Shutdown.DRAIN:
                     self._group.finish(release)
                     self._group_active = False
+
+    def _wait_for_exchange(self):
+        # Called under the condition. Waiting releases it so another thread
+        # can publish the exchange outcome or cancel a blocked engine.
+        while self._exchange_owner is not None:
+            self._lifecycle.wait(_WAIT_INTERVAL)
 
     def _drain(self):
         # close() has ended admission. Let an accepted request consume its
         # response before draining the rest of the protocol to EOF.
-        with self._protocol:
+        with self._lifecycle:
+            self._wait_for_exchange()
+            if self._shutdown_mode != _Shutdown.DRAIN:
+                return  # A failed protocol may never produce EOF or exit.
             self.katago.stdin.close()
         if not self.katago.stdout.closed:
             while self.katago.stdout.read(65536):
                 pass
         # stdout can close before the process exits. Keep Windows waits interruptible.
-        timeout = 0.1 if os.name == "nt" else None
         while self.katago.returncode is None:
             try:
-                self.katago.wait(timeout=timeout)
+                self.katago.wait(timeout=_WAIT_INTERVAL)
             except subprocess.TimeoutExpired:
                 pass
 
@@ -806,51 +829,55 @@ class KataGo:
         return self.query_raw(query)
 
     def _exchange(self, request):
-        with self._protocol:
-            if self._close_requested:
-                return None
-            try:
-                while request:
-                    written = self.katago.stdin.write(request)
-                    if not written:
-                        raise BrokenPipeError("KataGo stdin accepted no query bytes")
-                    request = request[written:]
-                with self._lifecycle:
-                    self._awaiting_response = True
-                    if self._close_requested:
-                        self.katago.stdin.close()
-                while line := self.katago.stdout.readline():
-                    text = line.decode().strip()
-                    if text:
-                        return text
-                raise _ResponseEOF(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
-            except BaseException:
-                # A partial request or outstanding reply makes the stream
-                # unusable. End admission before another caller takes the lock.
-                self._close_requested = True
-                raise
-            finally:
-                with self._lifecycle:
-                    self._awaiting_response = False
+        while request:
+            written = self.katago.stdin.write(request)
+            if not written:
+                raise BrokenPipeError("KataGo stdin accepted no query bytes")
+            request = request[written:]
+        with self._lifecycle:
+            self._awaiting_response = True
+            if self._shutdown_mode != _Shutdown.OPEN:
+                self.katago.stdin.close()
+        while line := self.katago.stdout.readline():
+            text = line.decode().strip()
+            if text:
+                return text
+        raise _ResponseEOF(f"KataGo closed stdout before returning a response (exit status: {self.katago.poll()})")
+
+    def _end_exchange(self, owner, mode):
+        # Publish failure before handing the pipes to a queued query or closer.
+        with self._lifecycle:
+            self._request_shutdown_locked(mode)
+            if self._exchange_owner is owner:
+                self._awaiting_response = False
+                self._exchange_owner = None
+            self._lifecycle.notify_all()
 
     def query_raw(self, query: Dict[str,Any]):
         if hasattr(self._querying, "finish_close"):
             raise RuntimeError("Cannot start a second query inside an active query on this thread")
         request = memoryview((json.dumps(query) + "\n").encode())
+        owner = current_thread()
         try:
-            # A reentrant close must never wait on a closer that needs our
-            # protocol lock, including while we are acquiring or releasing it.
             self._querying.finish_close = False
-            text = self._exchange(request)
+            with self._lifecycle:
+                self._wait_for_exchange()
+                admitted = self._shutdown_mode == _Shutdown.OPEN
+                if admitted:
+                    self._exchange_owner = owner
+            text = None
+            if admitted:
+                text = self._exchange(request)
+                self._end_exchange(owner, _Shutdown.OPEN)
         except BaseException as error:
-            # Either end of the protocol can close after a diagnostic was
-            # written. Flush queued bytes without waiting for the engine to exit.
-            self._shutdown(cancel=True, flush_error=isinstance(error, (_ResponseEOF, BrokenPipeError)))
+            mode = _Shutdown.FLUSH_ERROR if isinstance(error, (_ResponseEOF, BrokenPipeError)) else _Shutdown.ABORT
+            self._end_exchange(owner, mode)
+            self._shutdown()
             raise
         finally:
             finish_close = vars(self._querying).pop("finish_close", False)
         if finish_close:
-            self._shutdown(cancel=False)
+            self._shutdown()
         if text is None:
             raise ValueError("Query on closed analysis client")
         return json.loads(text)
