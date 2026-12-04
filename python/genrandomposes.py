@@ -1,6 +1,7 @@
 #!/usr/bin/python
 
 import argparse
+from contextlib import closing
 import os
 import re
 import json
@@ -123,14 +124,12 @@ def maybe_generate_one_pos(katago, score_rejection_pickiness, out):
     return False
 
 def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to_generate, out_file):
-    with open(out_file,"w") as out:
-
-        katago = KataGo(
-            katago_path,
-            config_path,
-            model_path,
-            additional_args=["-override-config","numSearchThreadsPerAnalysisThread=8,reportAnalysisWinratesAs=BLACK"]
-        )
+    with open(out_file,"w") as out, closing(KataGo(
+        katago_path,
+        config_path,
+        model_path,
+        additional_args=["-override-config","numSearchThreadsPerAnalysisThread=8,reportAnalysisWinratesAs=BLACK"]
+    )) as katago:
 
         num_kept = 0
         while True:
@@ -142,7 +141,6 @@ def main(katago_path, config_path, model_path, score_rejection_pickiness, num_to
                 if num_kept % 100 == 0:
                     print(f"Kept {num_kept} so far")
                     sys.stdout.flush()
-    katago.close()
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
