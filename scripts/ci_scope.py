@@ -24,6 +24,7 @@ BOARD_PATHS = (
     'python/katago/__init__.py', 'python/katago/game/**', 'python/tests/test_board_zobrist.py',
     'python/genrandomposes.py', 'python/genclumpyposes.py', 'python/query_analysis_engine_example.py',
     'python/tests/test_position_generators.py', 'python/tests/test_analysis_client.py',
+    'python/tests/test_startposrules.py',
     'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
     'pytest.ini', 'python/pytest.ini',
 )
