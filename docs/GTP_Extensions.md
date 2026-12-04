@@ -81,7 +81,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
       * For `genmove` and the `kata-search` variants, friendly-pass postprocessing shares the original move's remaining time. The move budget is the smaller of the time control's lag-adjusted maximum and the `maxTime` setting, reduced by the same winning and pass factors as the main search. When that budget is exhausted, KataGo keeps the move selected by the main search. Stopping is cooperative between playouts; an NN evaluation already in progress can still take time to finish.
       * More time settings might be added in the future.
    * `kata-list_time_settings`
-      * Reports all time settings supported by `kata-time_settings`, separated by whitespace. Currently the list is `none absolute byo-yomi canadian fischer`.
+      * Reports all time settings supported by `kata-time_settings`, separated by whitespace. Currently the list is `none absolute byoyomi canadian fischer fischer-capped`.
       * GTP controllers that use `kata-time_settings` are advised to use this command to check if their time setting is supported.
    * `lz-analyze [player (optional)] [interval (optional)] KEYVALUEPAIR KEYVALUEPAIR ...`
       * Begin searching and optionally outputting live analysis to stdout. Assumes the normal player to move next unless otherwise specified.
