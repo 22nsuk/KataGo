@@ -174,6 +174,43 @@ def prune_dead_ffn_channels(model, scratch_factor):
     return total_before, total_after, total_live
 
 
+@torch.no_grad()
+def check_cuda_mma_pv_bound(model, ignore_limit):
+    # Match flashAttentionMmaSupportsShape and FMMA_BLOCK_KV in cudaflashmma.cuh.
+    # Each unnormalized softmax weight is in [0,1]. Upstream KataGo's CUDA MMA attention with FP16
+    # accumulation sums each tile in FP16 and the running sum across tiles in FP32. This fork's kernel
+    # accumulates PV in FP32, but exported models must also run on upstream builds.
+    tile_size = 64
+    limit = 60000  # Leave room below FP16's 65504 for rounding in projection and accumulation.
+    bounds = []
+    for block in model.modules():
+        if not isinstance(block, TransformerAttentionBlock):
+            continue
+        if block.q_head_dim != block.v_head_dim or block.q_head_dim not in (32, 64):
+            continue
+        if block.num_heads > 65535 or block.num_heads * block.num_kv_heads > 2**31 - 1:
+            continue
+        # Before RMSNorm's learned scale, each token has L2 norm <= sqrt(C).
+        # Fold gamma into each V projection row, then bound its dot product by Cauchy-Schwarz.
+        rows = block.v_proj.weight.double() * block.norm1.weight.double()
+        max_value = math.sqrt(block.c_main) * torch.linalg.vector_norm(rows, dim=1).max().item()
+        bound = tile_size * max_value
+        if not math.isfinite(bound):
+            raise ValueError(f"Nonfinite PV tile bound for layer {block.name}. Check its V and RMSNorm weights.")
+        bounds.append((bound, block.name))
+
+    if bounds:
+        worst, name = max(bounds)
+        logging.info(f"Data-free CUDA MMA PV tile bound, max over {len(bounds)} layers: {name}={worst:.8g}")
+        if worst > limit:
+            msg = (f"Layer {name}'s bound of {worst:.8g} exceeds the PV tile limit of {limit} for "
+                   f"FP16 CUDA MMA attention. Use -ignore-attn-pv-bound to export anyway.")
+            if ignore_limit:
+                logging.warning("WARNING (-ignore-attn-pv-bound): " + msg)
+            else:
+                raise ValueError(msg)
+
+
 #Command and args-------------------------------------------------------------------
 
 description = """
@@ -191,6 +228,7 @@ parser.add_argument('-export-14-as-15', help='Export model version 14 as 15', ac
 parser.add_argument('-export-15-or-16-as-17', help='Export model version 15 or 16 as 17', action="store_true", required=False)
 parser.add_argument('-attn-logit-bound-limit', help='Refuse to export if the data-free attention logit bound of any layer is above this. With a raw fp16 dot product, the overflow threshold for scaled logits is 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64. The default leaves some room below that.', type=float, default=7500.0, required=False)
 parser.add_argument('-ignore-attn-logit-bound', help='Export anyway when the attention logit bound limit is exceeded', action="store_true", required=False)
+parser.add_argument('-ignore-attn-pv-bound', help='Export anyway when a finite CUDA FP16 attention PV tile bound exceeds the limit', action="store_true")
 parser.add_argument('-prune-dead-ffn-channels', help='Leave out transformer FFN hidden channels whose weights are all zero, to improve performance', action="store_true", required=False)
 parser.add_argument('-prune-ffn-scratch-factor', help='With -prune-dead-ffn-channels, the sum of the distinct FFN widths in use may be at most this multiple of the original width. Inference backends keep scratch memory for each distinct width, so this bounds the growth of that memory (default 2.0)', type=float, default=2.0, required=False)
 args = vars(parser.parse_args())
@@ -245,8 +283,9 @@ def main(args):
     # ATTN LOGIT BOUND GUARD -------------------------------------------------------
     # Check from the weights alone that attention logits stay within what fp16 inference backends
     # can handle, for any input. Some backends compute the q.k dot product in fp16, for example the
-    # CUDA backend's optional fp16 QK accumulation mode (which retries overflowing tiles in fp32).
-    # The raw fp16 dot product overflows when a logit reaches
+    # CUDA backend's optional fp16 QK accumulation mode (which retries overflowing tiles in fp32), and
+    # upstream KataGo's CUDA MMA attention with FP16 accumulation. The norm bound also covers partial
+    # sums, since sum(abs(q_i * k_i)) <= ||q|| ||k||. The raw fp16 dot product overflows when a logit reaches
     # 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64.
     # Other backends mask off-board keys by adding -3e4, so logits must also stay well below 3e4.
     # See compute_attn_logit_dataless_bounds for the derivation and its tightness.
@@ -278,6 +317,8 @@ def main(args):
                 logging.warning("WARNING (-ignore-attn-logit-bound): " + msg)
             else:
                 raise Exception(msg)
+
+    check_cuda_mma_pv_bound(model_to_export, args["ignore_attn_pv_bound"])
 
     # WRITING MODEL ----------------------------------------------------------------
     extension = ".bin"
