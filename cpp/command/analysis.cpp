@@ -1382,8 +1382,8 @@ int MainCmds::analysis(const vector<string>& args) {
         Loc moveLoc = moveHistory[turnNumber].loc;
         if(movePla != nextPla) {
           board.clearSimpleKoLoc();
-          hist.clear(board,movePla,rules,hist.encorePhase);
-          hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
+          //The same game goes on, so keep its handicap, bonus points and button.
+          hist.restartKeepingGameState(board,movePla);
         }
 
         bool suc = hist.makeBoardMoveTolerant(board,moveLoc,movePla,preventEncore);

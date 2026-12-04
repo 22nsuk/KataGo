@@ -1709,10 +1709,11 @@ struct GTPEngine {
         BoardHistory hist = bot->getRootHist();
         //If evaluating from a player other than the one naturally to move, rebuild the history so that player
         //is to move (mirrors how the analysis engine handles a player switch). The NN evaluator asserts that
-        //nextPla matches the history's presumed next mover. This resets ko/pass history for the position.
+        //nextPla matches the history's presumed next mover. This resets ko/pass history for the position, but
+        //keeps the game's handicap, bonus points and button.
         if(nextPla != hist.presumedNextMovePla) {
           board.clearSimpleKoLoc();
-          hist.clear(board,nextPla,hist.rules,hist.encorePhase);
+          hist.restartKeepingGameState(board,nextPla);
         }
 
         MiscNNInputParams nnInputParams;

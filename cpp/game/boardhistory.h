@@ -35,6 +35,39 @@ struct BoardHistoryModes {
   bool operator!=(const BoardHistoryModes& other) const;
 };
 
+//The count of handicap stones in a game: the black stones on the board the game started from, plus the black
+//moves made in a row at the start of the game if assumeMultipleStartingBlackMovesAreHandicap.
+//This is a running count, fed one move at a time, rather than a function of a board and a move history, so that a
+//history restarted mid-game on the current board (BoardHistory::restartKeepingGameState) goes on counting the
+//handicap of the whole game.
+struct HandicapCount {
+  //Stones on the board that the game started from.
+  int startBoardNumBlackStones;
+  int startBoardNumWhiteStones;
+  //Non-pass black moves in the run of black moves at the start of the game.
+  int blackNonPassTurnsToStart;
+
+  //Still in the run of black moves at the start of the game.
+  static const int RUN_OPEN = 0;
+  //White passed last. A single white pass between black moves does not end the run.
+  static const int RUN_WHITE_PASSED = 1;
+  //White moved last, which ends the run unless white moves again.
+  static const int RUN_WHITE_MOVED = 2;
+  //No later move changes the count.
+  static const int RUN_DECIDED = 3;
+  int runState;
+
+  HandicapCount();
+  explicit HandicapCount(const Board& startBoard);
+
+  void addMove(Loc moveLoc, Player movePla);
+  bool isDecided() const;
+  int numHandicapStones(bool assumeMultipleStartingBlackMovesAreHandicap) const;
+
+  bool operator==(const HandicapCount& other) const;
+  bool operator!=(const HandicapCount& other) const;
+};
+
 //A data structure enabling checking of move legality, including optionally superko,
 //and implements scoring and support for various rulesets (see rules.h)
 struct BoardHistory {
@@ -62,11 +95,13 @@ struct BoardHistory {
   int64_t initialTurnNumber;
   //How we count handicap at the start of the game. Set manually by some close-to-user-level apps or subcommands
   bool assumeMultipleStartingBlackMovesAreHandicap;
-  bool whiteHasMoved;
+  //The handicap stones counted as of the initial board, before moveHistory, and as of now.
+  HandicapCount initialHandicapCount;
+  HandicapCount handicapCount;
   int overrideNumHandicapStones;
   //Bonus points (whiteBonusScore) and whether the button is available as of the initial board, before moveHistory.
-  //Normally what clear() derives from the initial board and rules, but a history restarted mid-game keeps the game's
-  //values, see setInitialBonusScoreAndButton.
+  //These and initialHandicapCount are normally what clear() derives from the initial board and rules, but a history
+  //restarted mid-game keeps the game's values, see restartKeepingGameState.
   float initialWhiteBonusScore;
   bool initialHasButton;
 
@@ -154,6 +189,17 @@ struct BoardHistory {
 
   //Clears all history and status and bonus points, sets encore phase and rules
   void clear(const Board& board, Player pla, const Rules& rules, int encorePhase);
+  //Like clear() with this history's own rules and encore phase, but for when the same game goes on from the given
+  //board with pla to move, e.g. to search for the player not to move, or when a player moves twice in a row.
+  //Clears the moves and the ko and pass history, and keeps what belongs to the game rather than to its moves:
+  //assumeMultipleStartingBlackMovesAreHandicap, overrideNumHandicapStones, the handicap stones counted so far, so
+  //that computeNumHandicapStones stays what it would be had the history not been cleared, and under area scoring
+  //the bonus points (whiteBonusScore) and whether the button is still available.
+  //Under territory scoring the bonus points are counted from the board as in clear(). They are a point per move
+  //made, which that count reproduces, and it agrees with the stones that clear() takes as present at the start of
+  //the second encore phase.
+  //Like clear(), does not keep the turn number.
+  void restartKeepingGameState(const Board& board, Player pla);
   //Set only the komi field of the rules, does not clear history, does recompute game score if game is over.
   void setKomi(float newKomi);
   //Set the initial turn number. Affects nothing else.
@@ -162,10 +208,6 @@ struct BoardHistory {
   void setAssumeMultipleStartingBlackMovesAreHandicap(bool b);
   //Set overrideNumHandicapStones and update bonus points accordingly
   void setOverrideNumHandicapStones(int n);
-  //Set the bonus points (whiteBonusScore) and whether the button is available as of the initial board, e.g. to keep
-  //a game's values when clear() restarts its history on the current board, since clear() counts bonus points from
-  //the stones on that board alone and makes the button available again. Only valid before any moves.
-  void setInitialBonusScoreAndButton(float newWhiteBonusScore, bool newHasButton);
   //Set the BoardHistoryModes. Does not re-adjudicate a game that is already ended and scored.
   //Changes the result of getSituationRulesAndKoHash - callers responsible for invalidating
   //anything cached based on that hash (e.g. clearing search).
@@ -175,7 +217,8 @@ struct BoardHistory {
   bool suicideLegalForPassAlive() const;
 
   //Returns a copy of this board history rewound to the initial board, pla, etc, with other fields
-  //(such as setInitialTurnNumber, setAssumeMultipleStartingBlackMovesAreHandicap, setInitialBonusScoreAndButton) set identically.
+  //(such as setInitialTurnNumber, setAssumeMultipleStartingBlackMovesAreHandicap) set identically, including the
+  //game state that restartKeepingGameState kept.
   BoardHistory copyToInitial() const;
 
   float whiteKomiAdjustmentForDraws(double drawEquivalentWinsForWhite) const;
@@ -252,6 +295,8 @@ struct BoardHistory {
   static Hash128 getSituationRulesAndKoHash(const Board& board, const BoardHistory& hist, Player nextPlayer, double drawEquivalentWinsForWhite, const BoardHistoryModes& modes);
 
 private:
+  //Replace the game state that clear() derived from the initial board alone. Only valid before any moves.
+  void setInitialGameState(const HandicapCount& newHandicapCount, float newWhiteBonusScore, bool newHasButton);
   bool koHashOccursInHistory(Hash128 koHash, const KoHashTable* rootKoHashTable) const;
   void setKoRecapBlocked(Loc loc, bool b);
   int countAreaScoreWhiteMinusBlack(const Board& board, Color area[Board::MAX_ARR_SIZE]) const;
