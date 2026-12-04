@@ -322,11 +322,14 @@ void Search::setAvoidMoveUntilByLoc(const std::vector<int>& bVec, const std::vec
   avoidMoveUntilByLocWhite = wVec;
 }
 
-bool Search::isReuseExcludedRootMove(Loc loc) const {
-  if(!rootRestrictionReuseActive)
-    return false;
-  const auto& depths = rootPla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
+bool Search::isRestrictedRootMove(Player pla, Loc loc) const {
+  //The root is ply 0, so any positive UNTILDEPTH excludes the move there.
+  const auto& depths = pla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
   return loc >= 0 && (size_t)loc < depths.size() && depths[loc] > 0;
+}
+
+bool Search::isReuseExcludedRootMove(Loc loc) const {
+  return rootRestrictionReuseActive && isRestrictedRootMove(rootPla,loc);
 }
 
 bool Search::rootSymmetryPruningEnabled() const {

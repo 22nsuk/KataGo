@@ -1104,9 +1104,12 @@ Loc PlayUtils::maybeCleanupBeforePass(
     (rules.friendlyPassOk == false && rules.scoringRule == Rules::SCORING_AREA);
   if(doCleanupBeforePass && moveLoc == Board::PASS_LOC && hist.isFinalPhase() && !hist.hasButton) {
     const Board& board = bot->getRootBoard();
-    const Color* safeArea = bot->getSearch()->rootSafeArea;
+    const Search* search = bot->getSearch();
+    const Color* safeArea = search->rootSafeArea;
     testAssert(safeArea != NULL);
     //Scan the board for any spot that is adjacent to an opponent group that is part of our pass-alive territory.
+    //Skip cleanup moves the root restrictions exclude. The search's pass stays legal, and the
+    //ruleset then scores the position as it stands.
     for(int y = 0; y<board.y_size; y++) {
       for(int x = 0; x<board.x_size; x++) {
         Loc otherLoc = Location::getLoc(x,y,board.x_size);
@@ -1114,7 +1117,8 @@ Loc PlayUtils::maybeCleanupBeforePass(
            board.colors[otherLoc] == C_EMPTY &&
            safeArea[otherLoc] == pla &&
            board.isAdjacentToPla(otherLoc,getOpp(pla)) &&
-           hist.isLegal(board,otherLoc,pla)
+           hist.isLegal(board,otherLoc,pla) &&
+           !search->isRestrictedRootMove(pla,otherLoc)
         ) {
           moveLoc = otherLoc;
         }
@@ -1147,9 +1151,13 @@ Loc PlayUtils::maybeFriendlyPass(
       friendlyPass == enabled_t::True ? true :
       friendlyPass == enabled_t::False ? false :
       (rules.friendlyPassOk == true && rules.scoringRule == Rules::SCORING_AREA);
+    //Read the restriction here: the ownership search below calls setPosition, which clears it.
+    //Passing after the opponent's pass ends the game, so it is a different choice from the
+    //searched move rather than an equivalent one.
     shouldProceed = (
       doFriendlyPass &&
       moveLoc != Board::PASS_LOC &&
+      !bot->isRestrictedRootMove(pla,Board::PASS_LOC) &&
       rules.scoringRule == Rules::SCORING_AREA &&
       hist.isFinalPhase() &&
       !hist.hasButton &&

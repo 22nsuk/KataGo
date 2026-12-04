@@ -103,6 +103,9 @@ struct Search {
   //of depth that it should be banned.
   std::vector<int> avoidMoveUntilByLocBlack;
   std::vector<int> avoidMoveUntilByLocWhite;
+  // Whether these restrictions exclude moveLoc, including pass, as pla's move at the root.
+  // Postprocessing that replaces the chosen move uses this so it never substitutes an excluded move.
+  bool isRestrictedRootMove(Player pla, Loc moveLoc) const;
   // KG-next: filter retained root children by the current root player's mask.
   // Stays set until a position change or clearSearch; an empty mask excludes no children.
   bool rootRestrictionReuseActive;
