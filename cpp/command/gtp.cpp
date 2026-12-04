@@ -479,9 +479,6 @@ struct GTPEngine {
     return currentRules;
   }
 
-  void clearStatsForNewGame() {
-  }
-
   //Specify -1 for the sizes for a default
   void setOrResetBoardSize(ConfigParser& cfg, Logger& logger, Rand& seedRand, int boardXSize, int boardYSize, bool loggingToStderr) {
     bool wasDefault = false;
@@ -586,7 +583,6 @@ struct GTPEngine {
       BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
       vector<Move> newMoveHistory;
       setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
-      clearStatsForNewGame();
     }
   }
 
@@ -620,7 +616,6 @@ struct GTPEngine {
     BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
     vector<Move> newMoveHistory;
     setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
-    clearStatsForNewGame();
   }
 
   bool setPosition(const vector<Move>& initialStones) {
@@ -643,7 +638,6 @@ struct GTPEngine {
     hist.setInitialTurnNumber(board.numStonesOnBoard()); //Heuristic to guess at what turn this is
     vector<Move> newMoveHistory;
     setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
-    clearStatsForNewGame();
     return true;
   }
 
@@ -1477,7 +1471,6 @@ struct GTPEngine {
 
     vector<Move> newMoveHistory;
     setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
-    clearStatsForNewGame();
   }
 
   void placeFreeHandicap(int n, string& response, bool& responseIsError, Rand& rand) {
@@ -1519,7 +1512,6 @@ struct GTPEngine {
 
     vector<Move> newMoveHistory;
     setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
-    clearStatsForNewGame();
   }
 
   void analyze(Player pla, const AnalyzeArgs& args) {
