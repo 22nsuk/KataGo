@@ -286,6 +286,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
   * `printsgf [FILENAME]`
      * Dumps the current position as a static sgf file to FILENAME, or as output if FILENAME missing or "-".
      * The root node gives the starting player to move as `PL`, so `loadsgf` of a file without moves restores the same player to move.
+     * `loadsgf` of a file with moves also starts the game from the `PL` player and takes a first move by the other player out of turn, as `play` does. The position after the moves is the same as without `PL`, and `undo` back to the start gives the same player to move as the game that was written. `loadsgf FILE 1`, which loads none of the moves, leaves the player of the first move to move.
 
 ----
 

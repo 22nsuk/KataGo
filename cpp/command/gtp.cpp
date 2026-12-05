@@ -3733,23 +3733,35 @@ int MainCmds::gtp(const vector<string>& args) {
             //so that the game is in the state that the same moves give if entered via play commands. The engine's
             //history starts over at a move out of turn, and one history through all the moves would not: it counts
             //passes in a row across such a move, and so can end a game that the engine has still going.
-            sgf->setupInitialBoardAndHist(
-              sgfRules, sgfInitialBoard, sgfInitialNextPla, sgfInitialHist,
-              Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval)
-            );
+            const BoardHistoryModes sgfModes = Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval);
+            sgf->setupInitialBoardAndHist(sgfRules, sgfInitialBoard, sgfInitialNextPla, sgfInitialHist, sgfModes);
+            //The reader takes the player of the first move to be the one to move at the start, whatever PL says.
+            //printsgf writes as PL the player that the engine's game started with, and a first move by the other
+            //player does not change it, so the engine starts from PL when it makes moves: the first move is then
+            //out of turn when it was so in the game that was written, and undo back to the start gives the same
+            //player. The game after the first move is the same either way. A history starts over for a move out of
+            //turn keeping its turn number and handicap count, and at the start of the game those are what a history
+            //begun for the player of the move has anyway.
+            //Loading none of the moves keeps the reader's player to move, the player of the move that comes next.
+            const Color plPla = sgf->rootNode.getPLSpecifiedColor();
+            if(moveNumber > 0 && (plPla == P_BLACK || plPla == P_WHITE) && plPla != sgfInitialNextPla) {
+              sgfInitialNextPla = plPla;
+              sgfInitialHist = BoardHistory(sgfInitialBoard, sgfInitialNextPla, sgfRules, 0, sgfModes);
+            }
             sgfInitialHist.setInitialTurnNumber(sgfInitialBoard.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
 
             //Check that the engine can make every move before anything of the engine's changes, so that a file with
-            //an illegal move leaves the engine as it is. The engine starts its history over at a move out of turn
-            //before it judges the move, so the same is done here.
+            //an illegal move leaves the engine as it is. Each move is made as Search::makeMove makes it: the history
+            //starts over at a move out of turn, then the move is judged by isLegalTolerant and made.
             {
               Board board = sgfInitialBoard;
               BoardHistory hist = sgfInitialHist;
               for(int i = 0; i<moveNumber; i++) {
                 const Move& move = sgf->moves[i];
                 hist.restartIfOutOfTurn(board,move.pla);
-                if(!hist.makeBoardMoveTolerant(board,move.loc,move.pla,preventEncore))
+                if(!hist.isLegalTolerant(board,move.loc,move.pla))
                   throw StringError("Illegal move in " + sgf->fileName + " turn " + Global::intToString(i) + " move " + Location::toString(move.loc, board.x_size, board.y_size));
+                hist.makeBoardMoveAssumeLegal(board,move.loc,move.pla,NULL,preventEncore);
               }
             }
             sgfMoves.assign(sgf->moves.begin(),sgf->moves.begin()+moveNumber);
@@ -3779,9 +3791,21 @@ int MainCmds::gtp(const vector<string>& args) {
             maybeSaveAvoidPatterns(false);
             engine->setOrResetBoardSize(cfg,logger,seedRand,sgfInitialBoard.x_size,sgfInitialBoard.y_size,logger.isLoggingToStderr());
             engine->setPositionAndRules(sgfInitialNextPla, sgfInitialBoard, sgfInitialHist, sgfInitialBoard, sgfInitialNextPla, vector<Move>());
-            for(const Move& move: sgfMoves) {
-              bool suc = engine->play(move.loc,move.pla);
-              testAssert(suc);
+            //The check above made these moves the way the engine makes them, so this does not fail. The bot keeps
+            //its player to move the same as its history's (see Search::setPosition), so it takes a move to be out of
+            //turn exactly when restartIfOutOfTurn did. Were a move to fail all the same, the board size and the game
+            //have changed by now: the engine keeps the moves before that one, a game it can go on from, and says so,
+            //rather than abort.
+            for(size_t i = 0; i<sgfMoves.size(); i++) {
+              const Move& move = sgfMoves[i];
+              if(!engine->play(move.loc,move.pla)) {
+                responseIsError = true;
+                response =
+                  "Could not load sgf: could not make turn " + Global::uint64ToString(i) +
+                  " move " + Location::toString(move.loc, sgfInitialBoard.x_size, sgfInitialBoard.y_size) +
+                  ", the game is loaded up to the move before it";
+                break;
+              }
             }
           }
         }

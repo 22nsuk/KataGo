@@ -1,0 +1,57 @@
+# loadsgf starts a game with moves from the player that PL names, as printsgf writes it, and takes a first move by
+# the other player out of turn, as play does. undo back to the start then gives the same player to move as in the
+# game that was written. The files do not end in .sgf, which would make runoutputtests list them among the test SGFs.
+boardsize 9
+kata-set-rules chinese
+# White to move, Black moves first.
+set_position b c3 w g7
+kg-set-player-to-move w
+play b e5
+printsgf tests/results/gtp/loadsgfplayertomove_white.printsgf
+undo
+showboard
+clear_board
+loadsgf tests/results/gtp/loadsgfplayertomove_white.printsgf
+showboard
+printsgf
+undo
+showboard
+# Loading none of the moves leaves the player of the first move to move.
+loadsgf tests/results/gtp/loadsgfplayertomove_white.printsgf 1
+showboard
+# Black stones only with Black to move, White moves first, under territory scoring. The SGF reader alone takes
+# White, the player of the first move, to be the one to move at the start.
+kata-set-rules japanese
+set_position b c3 b g7
+play w e5
+play b d4
+printsgf tests/results/gtp/loadsgfplayertomove_black.printsgf
+undo
+undo
+showboard
+clear_board
+loadsgf tests/results/gtp/loadsgfplayertomove_black.printsgf
+showboard
+printsgf
+undo
+undo
+showboard
+# Loading the first move only.
+loadsgf tests/results/gtp/loadsgfplayertomove_black.printsgf 2
+showboard
+undo
+showboard
+# A handicap with White to move, Black moves first.
+kata-set-rules chinese
+clear_board
+fixed_handicap 2
+play b e5
+printsgf tests/results/gtp/loadsgfplayertomove_handicap.printsgf
+undo
+showboard
+clear_board
+loadsgf tests/results/gtp/loadsgfplayertomove_handicap.printsgf
+showboard
+printsgf
+undo
+showboard
