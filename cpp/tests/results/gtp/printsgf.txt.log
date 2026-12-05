@@ -167,6 +167,16 @@ F3  : T -81.41c W -78.12c S  -3.65c (-10.0 L -10.3) LCB  -91.77c P  4.73% WF  13
 : Controller: play w e3
 : = 
 : Controller: printsgf
-: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg]AW[ee];W[eg])
-: GPU -1 finishing, processed 0 rows 0 batches
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg];W[ee];W[eg])
+: Controller: play b pass
+: = 
+: Controller: play b pass
+: = 
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg];W[ee];W[eg];B[];B[])
+: Controller: play w pass
+: = 
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]RE[B+20.5]AB[cc][gc][cg][gg];W[ee];W[eg];B[];B[];W[]C[result=B+20.5])
+: GPU -1 finishing, processed 306 rows 306 batches
 : All cleaned up, quitting

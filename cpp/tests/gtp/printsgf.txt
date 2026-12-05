@@ -19,3 +19,8 @@ fixed_handicap 4
 play w e5
 play w e3
 printsgf
+play b pass
+play b pass
+printsgf
+play w pass
+printsgf

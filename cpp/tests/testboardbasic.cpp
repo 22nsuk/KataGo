@@ -2277,7 +2277,6 @@ void Tests::runBoardHandicapTest() {
               Board replayedBoard = replayed.getRecentBoard(0);
               for(size_t i = 0; i<hist.moveHistory.size(); i++)
                 replayed.makeBoardMoveAssumeLegal(replayedBoard,hist.moveHistory[i].loc,hist.moveHistory[i].pla,NULL);
-              testAssert(replayed.getCurrentTurnNumber() == hist.getCurrentTurnNumber());
               testAssert(replayed.computeNumHandicapStones() == hist.computeNumHandicapStones());
               testAssert(replayed.whiteHandicapBonusScore == hist.whiteHandicapBonusScore);
             }

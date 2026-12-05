@@ -2099,14 +2099,10 @@ void WriteSgf::writeSgf(
     out << "HA[" << gameData->handicapForSgf << "]";
   }
   else {
-    //The handicap of the record written here, which is the history's initial board and its moves. A history
-    //restarted mid-game (BoardHistory::restartKeepingGameState) goes on counting the handicap of the whole game,
-    //but its record starts from the position it restarted on.
+    BoardHistory histCopy(endHist);
     //Always use true for computing the handicap value that goes into an sgf
-    int numHandicapStones =
-      endHist.overrideNumHandicapStones >= 0 ? endHist.overrideNumHandicapStones :
-      BoardHistory::computeNumHandicapStones(endHist.initialBoard,endHist.moveHistory,true);
-    out << "HA[" << numHandicapStones << "]";
+    histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    out << "HA[" << histCopy.computeNumHandicapStones() << "]";
   }
 
   out << "KM[" << rules.komi << "]";

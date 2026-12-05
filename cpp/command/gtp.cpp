@@ -382,7 +382,7 @@ struct GTPEngine {
   TimeControls wTimeControls;
 
   //This move history doesn't get cleared upon consecutive moves by the same side, and is used
-  //for undo, whereas the one in search does. The search's history then starts from the turn number
+  //for undo and printsgf, whereas the one in search does. The search's history then starts from the turn number
   //it had reached, so replaying the game from initialBoard needs the turn number of initialBoard.
   Board initialBoard;
   Player initialPla;
@@ -753,6 +753,31 @@ struct GTPEngine {
       bool suc = play(moveHistoryCopy[i].loc,moveHistoryCopy[i].pla);
       testAssert(suc);
     }
+  }
+
+  //The game as one history from initialBoard, for writing its record. The search's history starts over when a
+  //player moves out of turn, so it holds only the moves since then. It is the history the engine plays by,
+  //though, so whether and how the game has ended is taken from it: one history through all the moves can
+  //disagree, e.g. it counts two passes in a row by the same player as ending the game.
+  //Returns false if the moves cannot be replayed from initialBoard as one history.
+  bool getGameRecordHist(BoardHistory& gameHist) const {
+    Board board = initialBoard;
+    BoardHistory hist(board,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    hist.setInitialTurnNumber(initialTurnNumber);
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
+    for(const Move& move: moveHistory) {
+      if(!hist.makeBoardMoveTolerant(board,move.loc,move.pla,preventEncore))
+        return false;
+    }
+    const BoardHistory& rootHist = bot->getRootHist();
+    hist.isGameFinished = rootHist.isGameFinished;
+    hist.winner = rootHist.winner;
+    hist.finalWhiteMinusBlackScore = rootHist.finalWhiteMinusBlackScore;
+    hist.isScored = rootHist.isScored;
+    hist.isNoResult = rootHist.isNoResult;
+    hist.isResignation = rootHist.isResignation;
+    gameHist = hist;
+    return true;
   }
 
   void ponder() {
@@ -3691,20 +3716,25 @@ int MainCmds::gtp(const vector<string>& args) {
     }
 
     else if(command == "printsgf") {
+      BoardHistory gameHist;
       if(pieces.size() != 0 && pieces.size() != 1) {
         responseIsError = true;
         response = "Expected zero or one argument for print but got '" + Global::concat(pieces," ") + "'";
       }
+      else if(!engine->getGameRecordHist(gameHist)) {
+        responseIsError = true;
+        response = "Could not replay the moves of the game from its starting position";
+      }
       else {
         auto writeSgfToStream = [&](ostream& out) {
           double overrideFinalScore = std::numeric_limits<double>::quiet_NaN();
-          if(engine->bot->getRootHist().isGameFinished) {
+          if(gameHist.isGameFinished) {
             Player winner = C_EMPTY;
             double finalWhiteMinusBlackScore = 0.0;
             engine->computeAnticipatedWinnerAndScore(winner,finalWhiteMinusBlackScore);
             overrideFinalScore = finalWhiteMinusBlackScore;
           }
-          WriteSgf::writeSgf(out,"","",engine->bot->getRootHist(),NULL,true,false,overrideFinalScore);
+          WriteSgf::writeSgf(out,"","",gameHist,NULL,true,false,overrideFinalScore);
         };
 
         if(pieces.size() == 0 || pieces[0] == "-") {

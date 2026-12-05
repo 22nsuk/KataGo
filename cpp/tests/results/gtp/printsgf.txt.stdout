@@ -38,5 +38,15 @@
 
 = 
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg]AW[ee];W[eg])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg];W[ee];W[eg])
+
+= 
+
+= 
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg];W[ee];W[eg];B[];B[])
+
+= 
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]RE[B+20.5]AB[cc][gc][cg][gg];W[ee];W[eg];B[];B[];W[]C[result=B+20.5])
 
