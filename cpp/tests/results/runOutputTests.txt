@@ -25887,6 +25887,7 @@ SgfFileTests ok
 Collecting sgfs from tests
 tests/data/cornermoves.sgf
 tests/data/foxlike.sgf
+tests/data/handicapbyblackmoves.sgf
 tests/data/humanslbigdiff.sgf
 tests/data/sampletest/sampletest7x7.sgf
 tests/data/sampletest/sampletest9x9.sgf

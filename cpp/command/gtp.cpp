@@ -755,29 +755,37 @@ struct GTPEngine {
     }
   }
 
-  //The game as one history from initialBoard, for writing its record. The search's history starts over when a
-  //player moves out of turn, so it holds only the moves since then. It is the history the engine plays by,
-  //though, so whether and how the game has ended is taken from it: one history through all the moves can
-  //disagree, e.g. it counts two passes in a row by the same player as ending the game.
-  //Returns false if the moves cannot be replayed from initialBoard as one history.
-  bool getGameRecordHist(BoardHistory& gameHist) const {
+  //The history to write as the record of this game: the game as one history from initialBoard where that gives
+  //the position the engine is in, and else the search's history.
+  //The search's history starts over when a player moves out of turn or a search runs for the player not to
+  //move, so it holds only the moves since then, with the earlier ones as stones on its initial board. But it is
+  //the history the engine plays by, and one history through all the moves does not always agree with it,
+  //because it counts passes in a row across the points where the search's history started over. So:
+  //* Whether and how the game has ended is taken from the search's history.
+  //* If preventEncore is false, passes can move the one history into the encore, or further into it, when the
+  //  engine is not there. Ko captures then replay differently and the boards part. In that case, which shows as
+  //  a move that cannot be replayed, a different board or a different encore phase, the record is the search's
+  //  history.
+  BoardHistory getGameRecordHist() const {
+    const BoardHistory& rootHist = bot->getRootHist();
     Board board = initialBoard;
     BoardHistory hist(board,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(initialTurnNumber);
     hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
     for(const Move& move: moveHistory) {
       if(!hist.makeBoardMoveTolerant(board,move.loc,move.pla,preventEncore))
-        return false;
+        return rootHist;
     }
-    const BoardHistory& rootHist = bot->getRootHist();
+    if(board.pos_hash != bot->getRootBoard().pos_hash || hist.encorePhase != rootHist.encorePhase)
+      return rootHist;
+
     hist.isGameFinished = rootHist.isGameFinished;
     hist.winner = rootHist.winner;
     hist.finalWhiteMinusBlackScore = rootHist.finalWhiteMinusBlackScore;
     hist.isScored = rootHist.isScored;
     hist.isNoResult = rootHist.isNoResult;
     hist.isResignation = rootHist.isResignation;
-    gameHist = hist;
-    return true;
+    return hist;
   }
 
   void ponder() {
@@ -3680,6 +3688,9 @@ int MainCmds::gtp(const vector<string>& args) {
               Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval)
             );
             sgfInitialHist.setInitialTurnNumber(sgfInitialBoard.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
+            //Also before replaying the moves, so that the score of a game that ends in the replay has the bonus for
+            //a handicap given by black moves at the start.
+            sgfInitialHist.setAssumeMultipleStartingBlackMovesAreHandicap(engine->assumeMultipleStartingBlackMovesAreHandicap);
             sgfBoard = sgfInitialBoard;
             sgfNextPla = sgfInitialNextPla;
             sgfHist = sgfInitialHist;
@@ -3716,16 +3727,12 @@ int MainCmds::gtp(const vector<string>& args) {
     }
 
     else if(command == "printsgf") {
-      BoardHistory gameHist;
       if(pieces.size() != 0 && pieces.size() != 1) {
         responseIsError = true;
         response = "Expected zero or one argument for print but got '" + Global::concat(pieces," ") + "'";
       }
-      else if(!engine->getGameRecordHist(gameHist)) {
-        responseIsError = true;
-        response = "Could not replay the moves of the game from its starting position";
-      }
       else {
+        const BoardHistory gameHist = engine->getGameRecordHist();
         auto writeSgfToStream = [&](ostream& out) {
           double overrideFinalScore = std::numeric_limits<double>::quiet_NaN();
           if(gameHist.isGameFinished) {

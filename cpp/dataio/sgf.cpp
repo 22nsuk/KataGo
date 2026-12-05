@@ -2198,7 +2198,8 @@ void WriteSgf::writeSgf(
 
   string comment;
   Board board(initialBoard);
-  //Replay faithfully under the same BoardHistoryModes the game was played with.
+  //Replay faithfully under the same BoardHistoryModes the game was played with, and for each move the same
+  //preventEncore, so that passes that did not start the encore in the game do not start it here.
   BoardHistory hist(board,endHist.initialPla,endHist.rules,endHist.initialEncorePhase,endHist.modes);
   for(size_t i = 0; i<endHist.moveHistory.size(); i++) {
     comment.clear();
@@ -2298,7 +2299,7 @@ void WriteSgf::writeSgf(
     if(comment.length() > 0)
       out << "C[" << comment << "]";
 
-    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL);
+    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL,endHist.preventEncoreHistory[i]);
 
   }
   out << ")";
