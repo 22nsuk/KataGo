@@ -146,5 +146,27 @@ F3  : T -81.41c W -78.12c S  -3.65c (-10.0 L -10.3) LCB  -91.77c P  4.73% WF  13
 : = 
 : Controller: printsgf
 : = (;FF[4]GM[1]SZ[9:13]PB[]PW[]HA[3]KM[7.5]RU[koSIMPLEscoreAREAtaxSEKIsui0whbNfpok1]AB[cd][ed][dj];W[fj])
+: Controller: boardsize 9
 : GPU -1 finishing, processed 103 rows 103 batches
+: Cleaned up old neural net and bot
+: nnRandSeed0 = forTesting
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 auto
+: Initializing neural net buffer to be size 9 * 9 exactly
+: Eigen (CPU) backend thread 0: Model version 8
+: Eigen (CPU) backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded neural net with nnXLen 9 nnYLen 9
+: Initializing board with boardXSize 9 boardYSize 9
+: = 
+: Controller: kata-set-rules chinese
+: Changed rules to Chinese
+: = 
+: Controller: fixed_handicap 4
+: = C7 G7 C3 G3
+: Controller: play w e5
+: = 
+: Controller: play w e3
+: = 
+: Controller: printsgf
+: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg]AW[ee];W[eg])
+: GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting

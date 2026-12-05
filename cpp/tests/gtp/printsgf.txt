@@ -13,3 +13,9 @@ genmove w
 printsgf
 kata-set-rule tax seki
 printsgf
+boardsize 9
+kata-set-rules chinese
+fixed_handicap 4
+play w e5
+play w e3
+printsgf

@@ -235,7 +235,8 @@ void Search::setPlayerAndClearHistory(Player pla) {
   plaThatSearchIsFor = C_EMPTY;
   rootBoard.clearSimpleKoLoc();
   //The same game goes on, whether we get multiple moves in a row by some player or search for the player not
-  //to move, so keep its handicap, bonus points and button rather than counting them again from the board.
+  //to move, so keep its turn number, and its handicap, bonus points and button rather than counting them again
+  //from the board.
   rootHistory.restartKeepingGameState(rootBoard,rootPla);
   applyHistoryModesToRootHistory();
 

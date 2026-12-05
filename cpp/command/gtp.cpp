@@ -382,9 +382,11 @@ struct GTPEngine {
   TimeControls wTimeControls;
 
   //This move history doesn't get cleared upon consecutive moves by the same side, and is used
-  //for undo, whereas the one in search does.
+  //for undo, whereas the one in search does. The search's history then starts from the turn number
+  //it had reached, so replaying the game from initialBoard needs the turn number of initialBoard.
   Board initialBoard;
   Player initialPla;
+  int64_t initialTurnNumber;
   vector<Move> moveHistory;
 
   //Root winLoss values from white's perspective of the genmove-style searches done since the position was last set,
@@ -443,6 +445,7 @@ struct GTPEngine {
      wTimeControls(),
      initialBoard(),
      initialPla(P_BLACK),
+     initialTurnNumber(0),
      moveHistory(),
      recentWinLossValues(),
      recentWinLossValuePlas(),
@@ -601,6 +604,7 @@ struct GTPEngine {
     bot->setPosition(pla,board,hist);
     initialBoard = newInitialBoard;
     initialPla = newInitialPla;
+    initialTurnNumber = hist.initialTurnNumber;
     moveHistory = newMoveHistory;
     recentWinLossValues.clear();
     recentWinLossValuePlas.clear();
@@ -678,7 +682,7 @@ struct GTPEngine {
 
     Board undoneBoard = initialBoard;
     BoardHistory undoneHist(undoneBoard,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    undoneHist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
+    undoneHist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,undoneBoard,undoneHist,initialBoard,initialPla,emptyMoveHistory);
 
@@ -707,7 +711,7 @@ struct GTPEngine {
 
     Board board = initialBoard;
     BoardHistory hist(board,initialPla,newRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
+    hist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
 
@@ -740,7 +744,7 @@ struct GTPEngine {
 
     Board board = initialBoard;
     BoardHistory hist(board,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
+    hist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
 
