@@ -14,6 +14,12 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
       * It is NOT recommended to use this command to place the starting stones for handicap games. Use the standard GTP commands `fixed_handicap`, `place_free_handicap`, and/or `set_free_handicap` instead.
       * Calling `set_position` with zero arguments is equivalent to calling `clear_board`.
       * Fails, reports a normal GTP error message, and leaves the board state unchanged if any vertex is specified more than once or if the final configuration would contain stones with zero liberties.
+      * Black is to move in the newly-set position. To have White to move, follow it with `kg-set-player-to-move w`.
+   * `kg-set-player-to-move COLOR`
+      * This fork's extension. Names the player to move in a position that no move has been played in yet, such as one from `set_position`. `COLOR` is `b`/`black` or `w`/`white`.
+      * The color becomes the game's starting player to move, like the `PL` property of an SGF file. `undo`, rule changes and `printsgf` keep it, and commands that take an optional color, such as `kata-raw-nn` and `kata-analyze`, use it when the color is omitted. Naming the player who is already to move changes nothing and keeps the search tree.
+      * Fails, reports a normal GTP error message, and changes nothing once a move has been played, whether by `play`, `genmove` or the moves of a file loaded by `loadsgf`. The player to move then follows from the moves. After `undo` back to no moves, the command works again.
+      * Clients can detect it with `list_commands` or `known_command kg-set-player-to-move`. A search for the player to move can reuse its tree, and a search for the other player cannot (see [KG_ROOT_REUSE.md](KG_ROOT_REUSE.md)), so a client that restores a White-to-move position from stones alone should name White with this command.
    * `clear_cache`
       * Clears the search tree and the NN cache. Can be used to force KataGo to re-search a position freshly, re-randomizing the search on that position, or to free up memory.
    * `stop`
@@ -279,6 +285,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
      * Will halt any ongoing search, may have the side effect of clearing the nn cache.
   * `printsgf [FILENAME]`
      * Dumps the current position as a static sgf file to FILENAME, or as output if FILENAME missing or "-".
+     * The root node gives the starting player to move as `PL`, so `loadsgf` of a file without moves restores the same player to move.
 
 ----
 

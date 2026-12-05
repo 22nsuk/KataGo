@@ -16,5 +16,5 @@
 
 ? Could not load sgf: Illegal move in tests/data/outofturnkorecapture.sgf turn 4 move E5
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[];W[];B[ee];W[ai])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B];B[];W[];B[ee];W[ai])
 

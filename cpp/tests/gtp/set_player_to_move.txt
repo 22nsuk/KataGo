@@ -1,0 +1,44 @@
+# kg-set-player-to-move names the player to move in a position that no move has been played in, such as one
+# from set_position, which always leaves Black to move.
+boardsize 9
+known_command kg-set-player-to-move
+set_position b c3 b g7 w e5 w c7
+showboard
+kg-set-player-to-move w
+showboard
+# Commands without a color are for the player to move, so these two give the same evaluation.
+kata-raw-nn 0
+kata-raw-nn w 0
+# White to move is the game's own: printsgf writes it as PL, and a change of rules and undo replay from it.
+printsgf
+kata-set-rules japanese
+showboard
+play w d5
+play b f5
+undo
+showboard
+# Once a move has been played, the player to move follows from the moves.
+kg-set-player-to-move b
+undo
+showboard
+# With no moves again, the player to move can be named again. Naming the one already to move changes nothing.
+kg-set-player-to-move b
+showboard
+kg-set-player-to-move b
+kg-set-player-to-move
+kg-set-player-to-move x
+kg-set-player-to-move w b
+# A position with no moves comes back from printsgf and loadsgf with the same player to move. Without PL, a
+# reader takes Black among only black stones to be a handicap with White to move, and the reverse for mixed stones.
+# The files do not end in .sgf, which would make runoutputtests list them among the test SGFs.
+set_position b c3 b g7
+printsgf tests/results/gtp/set_player_to_move_black.printsgf
+clear_board
+loadsgf tests/results/gtp/set_player_to_move_black.printsgf
+showboard
+set_position b c3 w g7
+kg-set-player-to-move w
+printsgf tests/results/gtp/set_player_to_move_white.printsgf
+clear_board
+loadsgf tests/results/gtp/set_player_to_move_white.printsgf
+showboard

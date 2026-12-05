@@ -2080,6 +2080,7 @@ static void writeSgfOfMoves(
   ostream& out, const string& bName, const string& wName,
   const Board& initialBoard, Player initialPla, int initialEncorePhase,
   const std::vector<Move>& moves, const std::vector<bool>& preventEncoreByMove, bool restartIfOutOfTurn,
+  bool writeInitialPla,
   const BoardHistory& endHist,
   const FinishedGameData* gameData,
   bool tryNicerRulesString,
@@ -2145,6 +2146,10 @@ static void writeSgfOfMoves(
       }
     }
   }
+
+  //Without PL, a reader guesses the player to move from the stones, and with no moves to go by can guess wrong.
+  if(writeInitialPla)
+    out << "PL[" << (initialPla == P_WHITE ? "W" : "B") << "]";
 
   size_t startTurnIdx = 0;
   ostringstream commentOut;
@@ -2322,6 +2327,7 @@ void WriteSgf::writeSgf(
   const std::vector<std::string>& extraComments
 ) {
   const bool restartIfOutOfTurn = false;
+  const bool writeInitialPla = false;
   writeSgfOfMoves(
     out,
     bName,
@@ -2332,6 +2338,7 @@ void WriteSgf::writeSgf(
     endHist.moveHistory,
     endHist.preventEncoreHistory,
     restartIfOutOfTurn,
+    writeInitialPla,
     endHist,
     gameData,
     tryNicerRulesString,
@@ -2351,6 +2358,7 @@ void WriteSgf::writeSgfOfEngineGame(
 ) {
   const int initialEncorePhase = 0;
   const bool restartIfOutOfTurn = true;
+  const bool writeInitialPla = true;
   const FinishedGameData* gameData = NULL;
   const bool omitResignPlayerMove = false;
   writeSgfOfMoves(
@@ -2363,6 +2371,7 @@ void WriteSgf::writeSgfOfEngineGame(
     moves,
     std::vector<bool>(moves.size(),preventEncore),
     restartIfOutOfTurn,
+    writeInitialPla,
     endHist,
     gameData,
     tryNicerRulesString,

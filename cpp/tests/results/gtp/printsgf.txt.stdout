@@ -1,4 +1,4 @@
-= (;FF[4]GM[1]SZ[19]PB[]PW[]HA[0]KM[7.5]RU[TrompTaylor])
+= (;FF[4]GM[1]SZ[19]PB[]PW[]HA[0]KM[7.5]RU[TrompTaylor]PL[B])
 
 = 
 
@@ -10,7 +10,7 @@
 
 = 
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese];B[cg];W[cd];B[ca])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]PL[B];B[cg];W[cd];B[ca])
 
 = 
 
@@ -22,11 +22,11 @@
 
 = F4
 
-= (;FF[4]GM[1]SZ[9:13]PB[]PW[]HA[3]KM[7.5]RU[Chinese]AB[cd][ed][dj];W[fj])
+= (;FF[4]GM[1]SZ[9:13]PB[]PW[]HA[3]KM[7.5]RU[Chinese]AB[cd][ed][dj]PL[W];W[fj])
 
 = 
 
-= (;FF[4]GM[1]SZ[9:13]PB[]PW[]HA[3]KM[7.5]RU[koSIMPLEscoreAREAtaxSEKIsui0whbNfpok1]AB[cd][ed][dj];W[fj])
+= (;FF[4]GM[1]SZ[9:13]PB[]PW[]HA[3]KM[7.5]RU[koSIMPLEscoreAREAtaxSEKIsui0whbNfpok1]AB[cd][ed][dj]PL[W];W[fj])
 
 = 
 
@@ -38,23 +38,17 @@
 
 = 
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg];W[ee];W[eg])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg]PL[W];W[ee];W[eg])
 
 = 
 
 = 
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg];W[ee];W[eg];B[];B[])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg]PL[W];W[ee];W[eg];B[];B[])
 
 = 
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]RE[B+20.5]AB[cc][gc][cg][gg];W[ee];W[eg];B[];B[];W[]C[result=B+20.5])
-
-= 
-
-= 
-
-= 
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]RE[B+20.5]AB[cc][gc][cg][gg]PL[W];W[ee];W[eg];B[];B[];W[]C[result=B+20.5])
 
 = 
 
@@ -68,5 +62,11 @@
 
 = 
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[];B[];W[ia];B[ee];W[ai];B[ah];W[de])
+= 
+
+= 
+
+= 
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B];B[];B[];W[ia];B[ee];W[ai];B[ah];W[de])
 

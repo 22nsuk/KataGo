@@ -308,6 +308,39 @@ class Probe:
         return clean_exit and self.process.returncode == 0 and readers_stopped
 
 
+def set_up_game(probe: Probe, player: str) -> None:
+    """Put the engine on the game that the reuse checks run on, with `player` to move."""
+    # The engine keeps a tree only for the player to move; a search for the other
+    # player starts over from the game (checked near the end of run). Black moves first
+    # on the empty board, so White is searched after a black stone on the center point,
+    # which keeps every board symmetry and leaves the points that the checks use empty.
+    if player == 'W':
+        probe.command('play b E5')
+
+
+# Stones as after five moves, of a position that a GUI restores without its moves.
+STONE_SETUP = 'b C3 b G7 b E5 w C7 w G3'
+
+
+def check_stone_setup_reuse(probe: Probe, player: str, minimum: int) -> dict:
+    """Check that a position set up from stones alone keeps the tree for the player named to move.
+
+    set_position always leaves Black to move, so on its own it makes every White search
+    one for the player not to move, which starts from an empty tree. kg-set-player-to-move
+    names the player to move instead, and that player's searches then reuse the tree.
+    """
+    assert probe.command('known_command kg-set-player-to-move').strip() == 'true'
+    probe.command(f'set_position {STONE_SETUP}')
+    # Naming the other player first makes the last request a change for either color.
+    probe.command('kg-set-player-to-move ' + ('B' if player == 'W' else 'W'))
+    probe.command(f'kg-set-player-to-move {player}')
+    board = probe.command('showboard')
+    assert 'Next player: ' + ('White' if player == 'W' else 'Black') in board.splitlines(), board
+    # Every repeat must hold the previous request's visits plus new playouts.
+    result = probe.warm_bounded('', minimum)
+    return {**result, 'positionSetUp': f'set_position {STONE_SETUP}; kg-set-player-to-move {player}'}
+
+
 def file_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open('rb') as stream:
@@ -342,12 +375,7 @@ def run(executable: Path, model: Path, output: Path, player: str = "B", threads:
             assert probe.command('kg-reuse-root-tree').strip() == 'root-only-v1'
             version = probe.command('version')
             probe.command('boardsize 9')
-            # The engine keeps a tree only for the player to move; a search for the other
-            # player starts over from the game (checked near the end). Black moves first on
-            # the empty board, so White is searched after a black stone on the center point,
-            # which keeps every board symmetry and leaves the points used below empty.
-            if player == 'W':
-                probe.command('play b E5')
+            set_up_game(probe, player)
             # A first restricted analysis has no tree to preserve. Avoiding pass leaves
             # board symmetries intact, so analysis must still report symmetric copies.
             fresh_restricted = probe.search('avoid b pass 1 avoid w pass 1', 300, forbidden={'pass'})
@@ -516,6 +544,11 @@ def run(executable: Path, model: Path, output: Path, player: str = "B", threads:
                 out_of_turn = repeated
             probe.player = player
             probe.command('kata-set-rules chinese')
+            # A position restored from stones alone keeps the tree for the player named to
+            # move, White included. The game above then comes back for the checks below.
+            results.append(check_stone_setup_reuse(probe, player, warm_minimum))
+            probe.command('clear_board')
+            set_up_game(probe, player)
             # Continuous kata-analyze above ignores configured move limits. Bounded
             # warmups obeyed maxPlayouts' new-work limit. Only now change parameters
             # and clear the tree to check maxVisits' lifetime-counting semantics.

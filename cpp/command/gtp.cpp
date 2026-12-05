@@ -35,6 +35,7 @@ static const vector<string> knownCommands = {
 
   "clear_board",
   "set_position",
+  "kg-set-player-to-move", // Names the player to move in a position that no move has been played in yet.
   "komi",
   //GTP extension - get KataGo's current komi setting
   "get_komi",
@@ -674,6 +675,25 @@ struct GTPEngine {
     hist.setInitialTurnNumber(board.numStonesOnBoard()); //Heuristic to guess at what turn this is
     vector<Move> newMoveHistory;
     setPositionAndRules(pla,board,hist,board,pla,newMoveHistory);
+    return true;
+  }
+
+  //Name the player to move in a game that no move has been played in yet, such as a position from set_position,
+  //which always has Black to move. This is the game's initialPla, so undo, a change of rules and printsgf keep it.
+  //Once a move has been played, the player to move follows from the moves, and there is no initialPla that
+  //would replay to a different one, so this fails.
+  bool setPlayerToMove(Player pla) {
+    if(moveHistory.size() > 0)
+      return false;
+    testAssert(bot->getRootHist().rules == currentRules);
+    if(pla == initialPla)
+      return true;
+
+    Board board = initialBoard;
+    BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    hist.setInitialTurnNumber(initialTurnNumber);
+    vector<Move> emptyMoveHistory;
+    setPositionAndRules(pla,board,hist,initialBoard,pla,emptyMoveHistory);
     return true;
   }
 
@@ -3316,6 +3336,18 @@ int MainCmds::gtp(const vector<string>& args) {
           }
           maybeStartPondering = false;
         }
+      }
+    }
+
+    else if(command == "kg-set-player-to-move") {
+      Player pla;
+      if(pieces.size() != 1 || !PlayerIO::tryParsePlayer(pieces[0],pla)) {
+        responseIsError = true;
+        response = "Expected one argument, the color to move, but got '" + Global::concat(pieces," ") + "'";
+      }
+      else if(!engine->setPlayerToMove(pla)) {
+        responseIsError = true;
+        response = "cannot set the player to move after a move has been played";
       }
     }
 
