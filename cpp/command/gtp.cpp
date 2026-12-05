@@ -492,8 +492,10 @@ struct GTPEngine {
     restoreGameAfterSearchOutOfTurn();
   }
 
-  //Call right before starting a search for pla. Puts the game back first if a search before this one left it
-  //held, so that every search starts from the game.
+  //Call first when setting up a search for pla, before anything else reads the bot's position or sets up the
+  //search. Puts the game back first if a search before this one left it held, so that every search starts from
+  //the game. Putting it back sets the bot's position, which clears the avoid moves and focus (Search::setPosition),
+  //so these have to be set after this.
   void keepGameIfSearchingOutOfTurn(Player pla) {
     restoreGameAfterSearchOutOfTurn();
     if(pla != bot->getRootPla()) {
@@ -1212,6 +1214,9 @@ struct GTPEngine {
     const AnalyzeArgs& args,
     const std::function<void(Loc, int, Search*)>& onMove
   ) {
+    //First, so that everything below reads the game's position and sets up the search on it (see
+    //keepGameIfSearchingOutOfTurn).
+    keepGameIfSearchingOutOfTurn(pla);
     genmoveTimer.reset();
 
     nnEval->clearStats();
@@ -1266,7 +1271,6 @@ struct GTPEngine {
     int expectedSearchId = (genmoveExpectedId.load() + 1) & 0x3FFFFFFF;
     genmoveExpectedId.store(expectedSearchId);
 
-    keepGameIfSearchingOutOfTurn(pla);
     if(args.analyzing) {
       std::function<void(const Search* search)> callback = getAnalyzeCallback(pla,args);
       if(args.showOwnership || args.showOwnershipStdev || args.showMovesOwnership || args.showMovesOwnershipStdev)
@@ -1589,6 +1593,8 @@ struct GTPEngine {
 
   void analyze(Player pla, const AnalyzeArgs& args) {
     testAssert(args.analyzing);
+    //First, as in launchGenMove.
+    keepGameIfSearchingOutOfTurn(pla);
     if(isGenmoveParams) {
       bot->setParams(analysisParams);
       isGenmoveParams = false;
@@ -1603,7 +1609,6 @@ struct GTPEngine {
       bot->setAlwaysIncludeOwnerMap(false);
 
     double searchFactor = 1e40; //go basically forever
-    keepGameIfSearchingOutOfTurn(pla);
     bot->analyzeAsync(pla, searchFactor, args.secondsPerReport, args.secondsPerReport, callback);
   }
 
