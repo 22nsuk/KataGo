@@ -1,0 +1,4 @@
+loadsgf tests/data/outofturnpasses.sgf
+printsgf
+play w pass
+printsgf

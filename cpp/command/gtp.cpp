@@ -3632,9 +3632,7 @@ int MainCmds::gtp(const vector<string>& args) {
           Player sgfInitialNextPla;
           BoardHistory sgfInitialHist;
           Rules sgfRules;
-          Board sgfBoard;
-          Player sgfNextPla;
-          BoardHistory sgfHist;
+          vector<Move> sgfMoves;
 
           bool sgfParseSuccess = false;
           std::unique_ptr<CompactSgf> sgf = nullptr;
@@ -3680,21 +3678,35 @@ int MainCmds::gtp(const vector<string>& args) {
               }
             }
 
-            //Set up with the BoardHistoryModes the bot will be using BEFORE replaying the
-            //moves, so that any game-end adjudication happening during the replay matches what the
-            //same moves would give if entered via play commands on the bot's own history.
+            //Set up with the BoardHistoryModes the bot will be using. The engine then makes the moves itself, below,
+            //so that the game is in the state that the same moves give if entered via play commands. The engine's
+            //history starts over at a move out of turn, and one history through all the moves would not: it counts
+            //passes in a row across such a move, and so can end a game that the engine has still going.
             sgf->setupInitialBoardAndHist(
               sgfRules, sgfInitialBoard, sgfInitialNextPla, sgfInitialHist,
               Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval)
             );
             sgfInitialHist.setInitialTurnNumber(sgfInitialBoard.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
-            //Also before replaying the moves, so that the score of a game that ends in the replay has the bonus for
-            //a handicap given by black moves at the start.
-            sgfInitialHist.setAssumeMultipleStartingBlackMovesAreHandicap(engine->assumeMultipleStartingBlackMovesAreHandicap);
-            sgfBoard = sgfInitialBoard;
-            sgfNextPla = sgfInitialNextPla;
-            sgfHist = sgfInitialHist;
-            sgf->playMovesTolerant(sgfBoard,sgfNextPla,sgfHist,moveNumber,preventEncore);
+
+            //Check that the engine can make every move before anything of the engine's changes, so that a file with
+            //an illegal move leaves the engine as it is. This makes the moves as Search::makeMove does.
+            {
+              Board board = sgfInitialBoard;
+              BoardHistory hist = sgfInitialHist;
+              Player nextPla = sgfInitialNextPla;
+              for(int i = 0; i<moveNumber; i++) {
+                const Move& move = sgf->moves[i];
+                if(!hist.isLegalTolerant(board,move.loc,move.pla))
+                  throw StringError("Illegal move in " + sgf->fileName + " turn " + Global::intToString(i) + " move " + Location::toString(move.loc, board.x_size, board.y_size));
+                if(move.pla != nextPla) {
+                  board.clearSimpleKoLoc();
+                  hist.restartKeepingGameState(board,move.pla);
+                }
+                hist.makeBoardMoveAssumeLegal(board,move.loc,move.pla,NULL,preventEncore);
+                nextPla = getOpp(move.pla);
+              }
+            }
+            sgfMoves.assign(sgf->moves.begin(),sgf->moves.begin()+moveNumber);
 
             sgf = nullptr;
             sgfParseSuccess = true;
@@ -3719,8 +3731,12 @@ int MainCmds::gtp(const vector<string>& args) {
                 cerr << out.str() << endl;
             }
             maybeSaveAvoidPatterns(false);
-            engine->setOrResetBoardSize(cfg,logger,seedRand,sgfBoard.x_size,sgfBoard.y_size,logger.isLoggingToStderr());
-            engine->setPositionAndRules(sgfNextPla, sgfBoard, sgfHist, sgfInitialBoard, sgfInitialNextPla, sgfHist.moveHistory);
+            engine->setOrResetBoardSize(cfg,logger,seedRand,sgfInitialBoard.x_size,sgfInitialBoard.y_size,logger.isLoggingToStderr());
+            engine->setPositionAndRules(sgfInitialNextPla, sgfInitialBoard, sgfInitialHist, sgfInitialBoard, sgfInitialNextPla, vector<Move>());
+            for(const Move& move: sgfMoves) {
+              bool suc = engine->play(move.loc,move.pla);
+              testAssert(suc);
+            }
           }
         }
       }

@@ -25889,6 +25889,7 @@ tests/data/cornermoves.sgf
 tests/data/foxlike.sgf
 tests/data/handicapbyblackmoves.sgf
 tests/data/humanslbigdiff.sgf
+tests/data/outofturnpasses.sgf
 tests/data/sampletest/sampletest7x7.sgf
 tests/data/sampletest/sampletest9x9.sgf
 tests/data/sampletest2/messy.sgf
