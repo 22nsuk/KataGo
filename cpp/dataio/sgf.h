@@ -316,7 +316,8 @@ namespace WriteSgf {
   //Write a game played by an engine whose history starts over at a move out of turn (see
   //BoardHistory::restartIfOutOfTurn), and so does not have all the moves of the game. The game is initialBoard
   //in the main phase with initialPla to move, followed by moves, each made with preventEncore. endHist is the
-  //engine's history at the end of the game, and gives the rules, the handicap and the result.
+  //engine's history at the end of the game, and gives the rules, the handicap and the result. initialPla is
+  //written as PL, so that a game with no moves loads back with the same player to move.
   void writeSgfOfEngineGame(
     std::ostream& out, const std::string& bName, const std::string& wName,
     const Board& initialBoard, Player initialPla,

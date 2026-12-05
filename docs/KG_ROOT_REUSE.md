@@ -32,8 +32,11 @@ Reuse is available only to a search for the player to move. A GTP analysis reque
 for the other player, such as `kata-analyze W` while Black is to move, discards the
 existing tree and searches from an empty tree. The engine then goes back to the game,
 so an identical repeat starts from an empty tree again, and so does the next search
-for the player to move. `set_position` always leaves Black to move, so White's analysis
-in a position set up that way gets no reuse.
+for the player to move. `set_position` leaves Black to move, so in a position set up that
+way White's analysis gets no reuse unless White is first named as the player to move with
+`kg-set-player-to-move w`. Clients detect that command in `list_commands`, as they do
+`kg-reuse-root-tree`. It works only before any move has been played; after a move, the
+player to move follows from the moves.
 
 With the position, player, and search configuration unchanged, a changed restriction
 can retain the tree only when both the previous and next black/white restriction
@@ -168,6 +171,8 @@ fresh counted visits, unchanged-mask restarts, per-request playout budgets, the 
 9:1 distribution with a hidden 10000-visit child, and Japanese dame-filling pass selection. The CI
 workflow tests both colors with one and four threads and additional capped searches. Each
 color is searched as the player to move: White after a black stone on the center point.
+Each run also sets up a position from stones alone with `set_position`, names its color
+with `kg-set-player-to-move`, and checks that repeated searches for it keep the tree.
 Equivalent-mask cap regressions cover both colors, one/four threads, tree search,
 graph search with eval cache, preserved snapshots, in-progress cap intervals, and
 legacy/deeper invalidation. Cache regressions also consume a restricted position's

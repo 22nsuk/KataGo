@@ -1,0 +1,242 @@
+= 
+
+= true
+
+= 
+
+= MoveNum: 0 HASH: 50A23FB17AC7189E69E09DF98EAD65D0
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . O . . . X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"scoring":"AREA","suicide":true,"tax":"NONE","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= MoveNum: 0 HASH: 50A23FB17AC7189E69E09DF98EAD65D0
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . O . . . X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"POSITIONAL","komi":7.5,"scoring":"AREA","suicide":true,"tax":"NONE","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= symmetry 0
+whiteWin 0.985333
+whiteLoss 0.014667
+noResult 0.000000
+whiteLead 15.007
+whiteScoreSelfplay 14.456
+whiteScoreSelfplaySq 336.760
+varTimeLeft -1.000
+shorttermWinlossError -1.000
+shorttermScoreError -1.000
+policy
+0.000006 0.000010 0.000016 0.000017 0.000017 0.000014 0.000012 0.000011 0.000008 
+0.000010 0.000014 0.000015 0.000046 0.000540 0.000586 0.000045 0.000012 0.000011 
+0.000017 0.000013     NAN 0.000052 0.067571 0.003085     NAN 0.000035 0.000012 
+0.000016 0.000037 0.000048 0.000129 0.000093 0.043069 0.008317 0.000206 0.000015 
+0.000017 0.000369 0.049706 0.000094     NAN 0.000340 0.276862 0.000708 0.000015 
+0.000015 0.000549 0.008082 0.027554 0.000214 0.006755 0.092465 0.000166 0.000015 
+0.000013 0.000054     NAN 0.011591 0.283694 0.114752 0.000417 0.000020 0.000012 
+0.000011 0.000019 0.000040 0.000170 0.000867 0.000144 0.000021 0.000018 0.000012 
+0.000009 0.000012 0.000009 0.000015 0.000016 0.000016 0.000011 0.000014 0.000010 
+policyPass 0.000002 
+whiteOwnership
+0.3908525 0.4357654 0.2953570 0.2113247 0.0121537 -0.1498176 -0.2829664 -0.4443104 -0.4500507 
+0.4852001 0.4585215 0.4779093 0.1691249 0.0017952 -0.1350328 -0.3322522 -0.4161792 -0.4989829 
+0.3171956 0.4608771 0.7509786 0.3037205 0.2150900 -0.0716587 -0.4231338 -0.3185535 -0.3831678 
+0.1963933 0.1514447 0.3228185 0.3337499 0.2685550 0.1272412 -0.0536376 -0.1888425 -0.1815743 
+0.0359395 -0.0471673 0.2087399 0.2689319 0.9089180 0.2724793 0.3780075 0.0385378 -0.0858660 
+-0.2189166 -0.1718111 -0.0451464 0.1838538 0.3701095 0.4473675 0.4638116 0.1486515 -0.0304379 
+-0.3592741 -0.3357756 -0.4781042 0.0366997 0.3316483 0.4371991 0.1228060 0.1645706 0.0521780 
+-0.4818268 -0.4377055 -0.3431299 -0.1927853 -0.0351337 0.1164698 0.1081197 0.0972736 0.0014441 
+-0.4379582 -0.5087438 -0.3980236 -0.2339536 -0.0909472 -0.0348059 0.0303070 -0.0074671 -0.0226019
+
+= symmetry 0
+whiteWin 0.985333
+whiteLoss 0.014667
+noResult 0.000000
+whiteLead 15.007
+whiteScoreSelfplay 14.456
+whiteScoreSelfplaySq 336.760
+varTimeLeft -1.000
+shorttermWinlossError -1.000
+shorttermScoreError -1.000
+policy
+0.000006 0.000010 0.000016 0.000017 0.000017 0.000014 0.000012 0.000011 0.000008 
+0.000010 0.000014 0.000015 0.000046 0.000540 0.000586 0.000045 0.000012 0.000011 
+0.000017 0.000013     NAN 0.000052 0.067571 0.003085     NAN 0.000035 0.000012 
+0.000016 0.000037 0.000048 0.000129 0.000093 0.043069 0.008317 0.000206 0.000015 
+0.000017 0.000369 0.049706 0.000094     NAN 0.000340 0.276862 0.000708 0.000015 
+0.000015 0.000549 0.008082 0.027554 0.000214 0.006755 0.092465 0.000166 0.000015 
+0.000013 0.000054     NAN 0.011591 0.283694 0.114752 0.000417 0.000020 0.000012 
+0.000011 0.000019 0.000040 0.000170 0.000867 0.000144 0.000021 0.000018 0.000012 
+0.000009 0.000012 0.000009 0.000015 0.000016 0.000016 0.000011 0.000014 0.000010 
+policyPass 0.000002 
+whiteOwnership
+0.3908525 0.4357654 0.2953570 0.2113247 0.0121537 -0.1498176 -0.2829664 -0.4443104 -0.4500507 
+0.4852001 0.4585215 0.4779093 0.1691249 0.0017952 -0.1350328 -0.3322522 -0.4161792 -0.4989829 
+0.3171956 0.4608771 0.7509786 0.3037205 0.2150900 -0.0716587 -0.4231338 -0.3185535 -0.3831678 
+0.1963933 0.1514447 0.3228185 0.3337499 0.2685550 0.1272412 -0.0536376 -0.1888425 -0.1815743 
+0.0359395 -0.0471673 0.2087399 0.2689319 0.9089180 0.2724793 0.3780075 0.0385378 -0.0858660 
+-0.2189166 -0.1718111 -0.0451464 0.1838538 0.3701095 0.4473675 0.4638116 0.1486515 -0.0304379 
+-0.3592741 -0.3357756 -0.4781042 0.0366997 0.3316483 0.4371991 0.1228060 0.1645706 0.0521780 
+-0.4818268 -0.4377055 -0.3431299 -0.1927853 -0.0351337 0.1164698 0.1081197 0.0972736 0.0014441 
+-0.4379582 -0.5087438 -0.3980236 -0.2339536 -0.0909472 -0.0348059 0.0303070 -0.0074671 -0.0226019
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[TrompTaylor]AB[gc][cg]AW[cc][ee]PL[W])
+
+= 
+
+= MoveNum: 0 HASH: 50A23FB17AC7189E69E09DF98EAD65D0
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . O . . . X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= 
+
+= 
+
+= MoveNum: 1 HASH: 6A8F9330EBFCFA4193635E9F21AD6AFA
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . O . . . X . .
+ 6 . . . . . . . . .
+ 5 . . . O1O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+? cannot set the player to move after a move has been played
+
+= 
+
+= MoveNum: 0 HASH: 50A23FB17AC7189E69E09DF98EAD65D0
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . O . . . X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= MoveNum: 0 HASH: 50A23FB17AC7189E69E09DF98EAD65D0
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . O . . . X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+? Expected one argument, the color to move, but got ''
+
+? Expected one argument, the color to move, but got 'x'
+
+? Expected one argument, the color to move, but got 'w b'
+
+= 
+
+= 
+
+= 
+
+= 
+
+= MoveNum: 0 HASH: B7760937ABCCDDEB7806FB3350688799
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . X . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+
+= 
+
+= 
+
+= 
+
+= 
+
+= 
+
+= MoveNum: 0 HASH: 24B06A19BE6BE4E0C8C047AD6534FE13
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . . . . . O . .
+ 6 . . . . . . . . .
+ 5 . . . . . . . . .
+ 4 . . . . . . . . .
+ 3 . . X . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 0
+

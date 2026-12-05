@@ -122,6 +122,37 @@ class PositionSetupTests(unittest.TestCase):
                                   'boardsize 9', *setup])
                 instance.search.assert_called_once()
 
+    @staticmethod
+    def stone_setup_probe(next_player: str, known: str = 'true'):
+        instance = Mock()
+        replies = {'known_command kg-set-player-to-move': known,
+                   'showboard': f'MoveNum: 0 HASH: 0\nNext player: {next_player}\nRules: {{}}'}
+        instance.command.side_effect = lambda text, *args, **kwargs: replies.get(text, '')
+        instance.warm_bounded.return_value = {'visits': 1000}
+        return instance
+
+    def test_stone_setup_names_the_player_to_move_before_searching(self):
+        # set_position alone leaves Black to move, which would make every White search start empty.
+        for player, other, name in (('B', 'W', 'Black'), ('W', 'B', 'White')):
+            with self.subTest(player=player):
+                instance = self.stone_setup_probe(name)
+                result = probe_module.check_stone_setup_reuse(instance, player, 1000)
+                self.assertEqual([call.args[0] for call in instance.command.call_args_list],
+                                 ['known_command kg-set-player-to-move',
+                                  f'set_position {probe_module.STONE_SETUP}',
+                                  f'kg-set-player-to-move {other}', f'kg-set-player-to-move {player}',
+                                  'showboard'])
+                instance.warm_bounded.assert_called_once_with('', 1000)
+                self.assertEqual(result['visits'], 1000)
+
+    def test_stone_setup_fails_before_searching_unless_the_engine_takes_the_player(self):
+        for known, next_player in (('false', 'White'), ('true', 'Black')):
+            with self.subTest(known=known, next_player=next_player):
+                instance = self.stone_setup_probe(next_player, known)
+                with self.assertRaises(AssertionError):
+                    probe_module.check_stone_setup_reuse(instance, 'W', 1000)
+                instance.warm_bounded.assert_not_called()
+
 
 class OptimizationTests(unittest.TestCase):
     def test_optimized_cli_and_import_fail_before_side_effects(self):
