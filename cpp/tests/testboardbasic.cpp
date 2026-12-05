@@ -2184,6 +2184,106 @@ void Tests::runBoardHandicapTest() {
     testAssert(hist.computeWhiteHandicapBonus() == 0);
   }
 
+  {
+    //The handicap is a function of the starting board and all the moves of the game. Check every short sequence of
+    //moves and passes against that function written out directly, and check that a history restarted with
+    //restartKeepingGameState anywhere in the sequence, as for a player moving twice in a row, counts the same.
+    auto referenceNumHandicapStones = [](
+      int startBoardNumBlackStones, int startBoardNumWhiteStones, const vector<Move>& moves, bool assumeMultipleStartingBlackMovesAreHandicap
+    ) {
+      if(startBoardNumWhiteStones != 0)
+        return 0;
+      int blackNonPassTurnsToStart = 0;
+      if(assumeMultipleStartingBlackMovesAreHandicap) {
+        for(size_t i = 0; i<moves.size(); i++) {
+          if(moves[i].pla != P_BLACK) {
+            if(i+1 < moves.size() && moves[i+1].pla != P_BLACK) {
+              blackNonPassTurnsToStart = 0;
+              break;
+            }
+            if(moves[i].loc == Board::PASS_LOC)
+              continue;
+            break;
+          }
+          if(moves[i].loc != Board::PASS_LOC)
+            blackNonPassTurnsToStart += 1;
+        }
+      }
+      int blackTurnAdvantage = startBoardNumBlackStones + blackNonPassTurnsToStart;
+      return blackTurnAdvantage <= 1 ? 0 : blackTurnAdvantage;
+    };
+
+    const Rules rules = Rules::parseRules("chinese");
+    testAssert(rules.whiteHandicapBonusRule == Rules::WHB_N);
+    const int numMoves = 5;
+    const int numSequences = 1 << (2*numMoves);
+    int numChecked = 0;
+    //0-2 black stones on the starting board, and a white stone as well only alongside 2 black stones.
+    for(int startBoardNumBlackStones = 0; startBoardNumBlackStones <= 2; startBoardNumBlackStones++) {
+      for(int startBoardNumWhiteStones = 0; startBoardNumWhiteStones <= (startBoardNumBlackStones == 2 ? 1 : 0); startBoardNumWhiteStones++) {
+        Board startBoard(9,9);
+        for(int i = 0; i<startBoardNumBlackStones; i++)
+          testAssert(startBoard.setStone(Location::getLoc(1+2*i,7,startBoard.x_size),P_BLACK));
+        for(int i = 0; i<startBoardNumWhiteStones; i++)
+          testAssert(startBoard.setStone(Location::getLoc(7,7,startBoard.x_size),P_WHITE));
+
+        for(int sequence = 0; sequence < numSequences; sequence++) {
+          //Two bits per move: who moves and whether it is a pass. The moves are far enough apart that nothing is captured.
+          vector<Move> moves;
+          for(int i = 0; i<numMoves; i++) {
+            const int bits = (sequence >> (2*i)) & 3;
+            const Player movePla = (bits & 1) ? P_WHITE : P_BLACK;
+            const Loc moveLoc = (bits & 2) ? Board::PASS_LOC : Location::getLoc(1+2*(i%4),1+2*(i/4),startBoard.x_size);
+            moves.push_back(Move(moveLoc,movePla));
+          }
+
+          for(int assume = 0; assume <= 1; assume++) {
+            //Restart before the move with this index, or after the last move, or before every move, or never.
+            for(int restartIdx = 0; restartIdx <= numMoves+2; restartIdx++) {
+              const bool restartBeforeEveryMove = restartIdx == numMoves+1;
+              const bool neverRestart = restartIdx == numMoves+2;
+              Board board = startBoard;
+              BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
+              hist.setAssumeMultipleStartingBlackMovesAreHandicap(assume != 0);
+              vector<Move> movesSoFar;
+              auto check = [&]() {
+                const int expected = referenceNumHandicapStones(startBoardNumBlackStones,startBoardNumWhiteStones,movesSoFar,assume != 0);
+                testAssert(hist.computeNumHandicapStones() == expected);
+                testAssert(hist.whiteHandicapBonusScore == (float)expected);
+                testAssert(BoardHistory::computeNumHandicapStones(startBoard,movesSoFar,assume != 0) == expected);
+                numChecked++;
+              };
+              check();
+              for(int i = 0; i<numMoves; i++) {
+                if(!neverRestart && (restartBeforeEveryMove || restartIdx == i)) {
+                  board.clearSimpleKoLoc();
+                  hist.restartKeepingGameState(board,moves[i].pla);
+                  check();
+                }
+                hist.makeBoardMoveAssumeLegal(board,moves[i].loc,moves[i].pla,NULL);
+                movesSoFar.push_back(moves[i]);
+                check();
+              }
+              if(restartIdx == numMoves) {
+                board.clearSimpleKoLoc();
+                hist.restartKeepingGameState(board,getOpp(moves[numMoves-1].pla));
+                check();
+              }
+              //Replaying from the initial state, as the search does for its graph hash, counts the same too.
+              BoardHistory replayed = hist.copyToInitial();
+              Board replayedBoard = replayed.getRecentBoard(0);
+              for(size_t i = 0; i<hist.moveHistory.size(); i++)
+                replayed.makeBoardMoveAssumeLegal(replayedBoard,hist.moveHistory[i].loc,hist.moveHistory[i].pla,NULL);
+              testAssert(replayed.computeNumHandicapStones() == hist.computeNumHandicapStones());
+              testAssert(replayed.whiteHandicapBonusScore == hist.whiteHandicapBonusScore);
+            }
+          }
+        }
+      }
+    }
+    testAssert(numChecked > 0);
+  }
+
 }
 
 void Tests::runBoardStressTest() {

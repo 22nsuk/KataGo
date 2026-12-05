@@ -2077,32 +2077,24 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       // that was basically finished.
       bool gameIsNearEnd = false;
       {
-        auto searchWithFirstPlayer = [&](Player pla) {
-          if(pla == hist.presumedNextMovePla)
-            search->setPosition(pla,board,hist);
-          else {
-            // The other player needs a fresh ko history, but the handicap belongs to the original game.
-            Board otherBoard = board;
-            otherBoard.clearSimpleKoLoc();
-            Rules otherRules = hist.rules;
-            otherRules.hasButton = hist.hasButton;
-            BoardHistory otherHist(otherBoard,pla,otherRules,hist.encorePhase,hist.modes);
-            // Carry points already awarded (including a claimed button) into the new starting komi.
-            // The fresh history may already account for some points from stones and captures.
-            otherHist.setKomi(otherRules.komi + (hist.whiteBonusScore - otherHist.whiteBonusScore));
-            otherHist.setOverrideNumHandicapStones(hist.computeNumHandicapStones());
-            search->setPosition(pla,otherBoard,otherHist);
-          }
-          search->runWholeSearchAndGetMove(pla);
-          testAssert(search->getRootHist().whiteHandicapBonusScore == hist.whiteHandicapBonusScore);
-        };
-        searchWithFirstPlayer(P_BLACK);
-        ReportedSearchValues valuesIfBlackFirst = search->getRootValuesRequireSuccess();
-        vector<double> ownershipIfBlackFirst = search->getAverageTreeOwnership();
-
-        searchWithFirstPlayer(P_WHITE);
-        ReportedSearchValues valuesIfWhiteFirst = search->getRootValuesRequireSuccess();
-        vector<double> ownershipIfWhiteFirst = search->getAverageTreeOwnership();
+        // Search with each player to move. The history only allows moves by hist.presumedNextMovePla, so for the other
+        // player, runWholeSearchAndGetMove keeps the board but clears the history.
+        ReportedSearchValues valuesIfBlackFirst;
+        vector<double> ownershipIfBlackFirst;
+        {
+          search->setPosition(hist.presumedNextMovePla,board,hist);
+          search->runWholeSearchAndGetMove(P_BLACK);
+          valuesIfBlackFirst = search->getRootValuesRequireSuccess();
+          ownershipIfBlackFirst = search->getAverageTreeOwnership();
+        }
+        ReportedSearchValues valuesIfWhiteFirst;
+        vector<double> ownershipIfWhiteFirst;
+        {
+          search->setPosition(hist.presumedNextMovePla,board,hist);
+          search->runWholeSearchAndGetMove(P_WHITE);
+          valuesIfWhiteFirst = search->getRootValuesRequireSuccess();
+          ownershipIfWhiteFirst = search->getAverageTreeOwnership();
+        }
 
         double absAvgLead = abs(0.5 * (valuesIfBlackFirst.lead + valuesIfWhiteFirst.lead));
         double leadDiff = abs(valuesIfBlackFirst.lead - valuesIfWhiteFirst.lead);

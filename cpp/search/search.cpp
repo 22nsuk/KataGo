@@ -234,11 +234,9 @@ void Search::setPlayerAndClearHistory(Player pla) {
   rootPla = pla;
   plaThatSearchIsFor = C_EMPTY;
   rootBoard.clearSimpleKoLoc();
-  Rules rules = rootHistory.rules;
-  //Preserve this value even when we get multiple moves in a row by some player
-  bool assumeMultipleStartingBlackMovesAreHandicap = rootHistory.assumeMultipleStartingBlackMovesAreHandicap;
-  rootHistory.clear(rootBoard,rootPla,rules,rootHistory.encorePhase);
-  rootHistory.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
+  //The same game goes on, whether we get multiple moves in a row by some player or search for the player not
+  //to move, so keep its handicap, bonus points and button rather than counting them again from the board.
+  rootHistory.restartKeepingGameState(rootBoard,rootPla);
   applyHistoryModesToRootHistory();
 
   rootKoHashTable->recompute(rootHistory);

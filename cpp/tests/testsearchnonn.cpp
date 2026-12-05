@@ -1332,6 +1332,193 @@ oooo.o.oo
   testAssert(numExcluded >= 1);
 }
 
+//A change of player clears the root history. The handicap, bonus points and button state belong to the game.
+static void runPlayerSwitchScoringTests(const string& modelFile) {
+  Logger logger(nullptr,false,false,false);
+  std::unique_ptr<NNEvaluator> nnEval(startNNEval(modelFile,logger,"player-switch-scoring",9,9,0,true,false,false,true,false));
+  const SearchParams params = SearchParams::forTestsV1();
+  const BoardHistoryModes modes = Search::resolveHistoryModes(params,nnEval.get());
+  auto loc = [](const char* s) { return Location::ofString(s,9,9); };
+  //Chinese rules give white one point per handicap stone.
+  const Rules chinese = Rules::parseRules("Chinese");
+  testAssert(chinese.whiteHandicapBonusRule == Rules::WHB_N);
+
+  {
+    //Four handicap stones played as black moves, then the game goes on.
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,chinese,0,modes);
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    for(const char* s : {"C3","G7","C7","G3"})
+      hist.makeBoardMoveAssumeLegal(board,loc(s),P_BLACK,NULL);
+    hist.makeBoardMoveAssumeLegal(board,loc("E5"),P_WHITE,NULL);
+    hist.makeBoardMoveAssumeLegal(board,loc("E3"),P_BLACK,NULL);
+    testAssert(hist.presumedNextMovePla == P_WHITE);
+    testAssert(hist.whiteHandicapBonusScore == 4.0f);
+
+    //A search for black on white's turn, as kata-analyze B does. The cleared history has white stones on its
+    //board, so it cannot count the handicap from there. The search rebuilds the root graph hash by replaying the
+    //history from its initial state, which must therefore carry the count.
+    SearchParams searchParams = params;
+    searchParams.maxVisits = 20;
+    Search search(searchParams,nnEval.get(),&logger,"player-switch-handicap");
+    search.setPosition(P_WHITE,board,hist);
+    search.runWholeSearch(P_BLACK);
+    testAssert(search.getRootHist().moveHistory.size() == 0);
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 4.0f);
+    testAssert(search.getRootHist().copyToInitial().whiteHandicapBonusScore == 4.0f);
+    //White's next move is out of turn for the search, so it clears the history again.
+    testAssert(search.makeMove(loc("D5"),P_WHITE));
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 4.0f);
+    testAssert(search.getRootHist().computeNumHandicapStones() == 4);
+    search.runWholeSearch(P_WHITE);
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 4.0f);
+  }
+
+  {
+    //GTP places free handicap as black moves in a row. Each one after the first is out of turn.
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,chinese,0,modes);
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    Search search(params,nnEval.get(),&logger,"player-switch-free-placement");
+    search.setPosition(P_BLACK,board,hist);
+    testAssert(search.makeMove(loc("C3"),P_BLACK));
+    testAssert(search.makeMove(loc("G7"),P_BLACK));
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 2.0f);
+    //A search for black between placements does not fix the count.
+    search.setPlayerAndClearHistory(P_BLACK);
+    testAssert(search.makeMove(loc("C7"),P_BLACK));
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 3.0f);
+    testAssert(search.makeMove(loc("E5"),P_WHITE));
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 3.0f);
+    //Two white moves in a row set up a position, which is not a handicap game, and no less so if a search for
+    //white comes between the two.
+    search.setPlayerAndClearHistory(P_WHITE);
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 3.0f);
+    testAssert(search.makeMove(loc("E3"),P_WHITE));
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 0.0f);
+    testAssert(search.getRootHist().computeNumHandicapStones() == 0);
+    testAssert(search.makeMove(loc("E7"),P_BLACK));
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 0.0f);
+  }
+
+  {
+    //Handicap stones on the starting board stay a handicap when white moves twice in a row, with or without a
+    //search for white between the two, so replaying the moves, as GTP does to undo one, counts the same.
+    Board startBoard(9,9);
+    for(const char* s : {"C3","G7","C7","G3"})
+      testAssert(startBoard.setStone(loc(s),P_BLACK));
+    BoardHistory startHist(startBoard,P_WHITE,chinese,0,modes);
+    startHist.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    testAssert(startHist.whiteHandicapBonusScore == 4.0f);
+    Search search(params,nnEval.get(),&logger,"player-switch-start-board");
+    for(int withSearchForWhite = 0; withSearchForWhite <= 1; withSearchForWhite++) {
+      search.setPosition(P_WHITE,startBoard,startHist);
+      testAssert(search.makeMove(loc("E5"),P_WHITE));
+      if(withSearchForWhite)
+        search.setPlayerAndClearHistory(P_WHITE);
+      testAssert(search.makeMove(loc("E3"),P_WHITE));
+      testAssert(search.getRootHist().whiteHandicapBonusScore == 4.0f);
+      testAssert(search.getRootHist().computeNumHandicapStones() == 4);
+    }
+  }
+
+  {
+    //Without assumeMultipleStartingBlackMovesAreHandicap, black moves in a row are not a handicap, and clearing
+    //the history between them does not make them one.
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,chinese,0,modes);
+    Search search(params,nnEval.get(),&logger,"player-switch-no-assume");
+    search.setPosition(P_BLACK,board,hist);
+    for(const char* s : {"C3","G7","C7"})
+      testAssert(search.makeMove(loc(s),P_BLACK));
+    search.setPlayerAndClearHistory(P_BLACK);
+    testAssert(search.getRootHist().computeNumHandicapStones() == 0);
+    testAssert(search.makeMove(loc("G3"),P_BLACK));
+    testAssert(search.makeMove(loc("E5"),P_WHITE));
+    testAssert(search.getRootHist().computeNumHandicapStones() == 0);
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 0.0f);
+  }
+
+  {
+    //A handicap given explicitly, as an SGF's HA property does, survives a move out of turn.
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,chinese,0,modes);
+    hist.setOverrideNumHandicapStones(2);
+    hist.makeBoardMoveAssumeLegal(board,loc("E5"),P_BLACK,NULL);
+    hist.makeBoardMoveAssumeLegal(board,loc("C3"),P_WHITE,NULL);
+    testAssert(hist.whiteHandicapBonusScore == 2.0f);
+    Search search(params,nnEval.get(),&logger,"player-switch-override");
+    search.setPosition(P_BLACK,board,hist);
+    testAssert(search.makeMove(loc("G7"),P_WHITE));
+    testAssert(search.getRootHist().whiteHandicapBonusScore == 2.0f);
+  }
+
+  {
+    //Territory scoring takes a point per move made, except for moves in the second encore phase, and scores a
+    //stone only if it was there when that phase began. A cleared history takes the stones now on the board as
+    //the ones that were there, and counts the points to match, so the game is scored the same as without the clear.
+    const Rules japanese = Rules::parseRules("Japanese");
+    testAssert(japanese.scoringRule == Rules::SCORING_TERRITORY);
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,japanese,0,modes);
+    hist.makeBoardMoveAssumeLegal(board,loc("E5"),P_BLACK,NULL);
+    hist.makeBoardMoveAssumeLegal(board,loc("C3"),P_WHITE,NULL);
+    for(int i = 0; i<2; i++) {
+      hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+      hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_WHITE,NULL);
+    }
+    testAssert(hist.encorePhase == 2);
+    hist.makeBoardMoveAssumeLegal(board,loc("G7"),P_BLACK,NULL);
+    testAssert(hist.whiteBonusScore == 0.0f);
+
+    Board boardWithoutClear = board;
+    BoardHistory histWithoutClear = hist;
+    histWithoutClear.makeBoardMoveAssumeLegal(boardWithoutClear,Board::PASS_LOC,P_WHITE,NULL);
+    histWithoutClear.makeBoardMoveAssumeLegal(boardWithoutClear,Board::PASS_LOC,P_BLACK,NULL);
+    testAssert(histWithoutClear.isGameFinished && histWithoutClear.isScored);
+
+    Search search(params,nnEval.get(),&logger,"player-switch-territory");
+    search.setPosition(P_WHITE,board,hist);
+    search.setPlayerAndClearHistory(P_BLACK);
+    testAssert(search.getRootHist().encorePhase == 2);
+    testAssert(search.getRootHist().whiteBonusScore == 1.0f);
+    testAssert(search.makeMove(Board::PASS_LOC,P_BLACK));
+    testAssert(search.makeMove(Board::PASS_LOC,P_WHITE));
+    testAssert(search.getRootHist().isGameFinished && search.getRootHist().isScored);
+    testAssert(search.getRootHist().finalWhiteMinusBlackScore == histWithoutClear.finalWhiteMinusBlackScore);
+  }
+
+  {
+    //Under button rules, the first pass takes the button for half a point.
+    const Rules agaButton = Rules::parseRules("AGA-Button");
+    testAssert(agaButton.hasButton);
+    Board board(9,9);
+    BoardHistory hist(board,P_BLACK,agaButton,0,modes);
+    hist.makeBoardMoveAssumeLegal(board,loc("E5"),P_BLACK,NULL);
+    hist.makeBoardMoveAssumeLegal(board,loc("C3"),P_WHITE,NULL);
+    hist.makeBoardMoveAssumeLegal(board,Board::PASS_LOC,P_BLACK,NULL);
+    testAssert(!hist.hasButton);
+    testAssert(hist.whiteBonusScore == -0.5f);
+
+    //A search rebuilds the root graph hash by replaying the history from its initial state, which must therefore
+    //carry the bonus and the taken button.
+    SearchParams searchParams = params;
+    searchParams.maxVisits = 20;
+    Search search(searchParams,nnEval.get(),&logger,"player-switch-button");
+    search.setPosition(P_WHITE,board,hist);
+    search.runWholeSearch(P_BLACK);
+    testAssert(!search.getRootHist().hasButton);
+    testAssert(search.getRootHist().whiteBonusScore == -0.5f);
+    testAssert(!search.getRootHist().copyToInitial().hasButton);
+    testAssert(search.getRootHist().copyToInitial().whiteBonusScore == -0.5f);
+    testAssert(search.makeMove(loc("G7"),P_WHITE));
+    testAssert(!search.getRootHist().hasButton);
+    testAssert(search.getRootHist().whiteBonusScore == -0.5f);
+    search.runWholeSearch(P_BLACK);
+    testAssert(search.getRootHist().whiteBonusScore == -0.5f);
+  }
+}
+
 void Tests::runNNLessSearchTests() {
   cout << "Running neuralnetless search tests" << endl;
   NeuralNet::globalInitialize();
@@ -1352,6 +1539,7 @@ void Tests::runNNLessSearchTests() {
   runEvalCachePDAContextTests(modelFile);
   runFriendlyPassInterruptionTests(modelFile);
   runCleanupBeforePassRestrictionTests(modelFile);
+  runPlayerSwitchScoringTests(modelFile);
 
   {
     cout << "===================================================================" << endl;
