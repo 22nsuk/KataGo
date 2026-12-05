@@ -217,6 +217,7 @@ void Search::applyHistoryModesToRootHistory() {
 }
 
 void Search::setPosition(Player pla, const Board& board, const BoardHistory& history) {
+  testAssert(pla == history.presumedNextMovePla);
   clearSearch();
   rootPla = pla;
   plaThatSearchIsFor = C_EMPTY;

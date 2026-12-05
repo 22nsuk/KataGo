@@ -85,6 +85,10 @@ struct Search {
   // Constant/immutable during search
   //================================================================================================================
 
+  //rootPla is always rootHistory.presumedNextMovePla. setPosition, the one place where both come from outside,
+  //requires it, and makeMove and setPlayerAndClearHistory keep it. So a move is out of turn for this search
+  //(movePla != rootPla) exactly when BoardHistory::restartIfOutOfTurn takes it to be, which is what replays the
+  //engine's moves elsewhere, such as GTP loadsgf and printsgf. The NN evaluator requires the same of what it is given.
   Player rootPla;
   Board rootBoard;
   BoardHistory rootHistory;
@@ -275,6 +279,8 @@ struct Search {
   inline int getPos(Loc moveLoc) const { return NNPos::locToPos(moveLoc,rootBoard.x_size,nnXLen,nnYLen); }
 
   //Clear all results of search and sets a new position or something else
+  //pla must be history.presumedNextMovePla (see rootPla). To search for the other player, call
+  //setPlayerAndClearHistory afterwards, or pass that player to the search.
   void setPosition(Player pla, const Board& board, const BoardHistory& history);
 
   void setPlayerAndClearHistory(Player pla);
