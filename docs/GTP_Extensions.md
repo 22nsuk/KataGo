@@ -17,7 +17,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
       * Black is to move in the newly-set position. To have White to move, follow it with `kg-set-player-to-move w`.
    * `kg-set-player-to-move COLOR`
       * This fork's extension. Names the player to move in a position that no move has been played in yet, such as one from `set_position`. `COLOR` is `b`/`black` or `w`/`white`.
-      * The color becomes the game's starting player to move, like the `PL` property of an SGF file. `undo`, rule changes and `printsgf` keep it, and commands that take an optional color, such as `kata-raw-nn` and `kata-analyze`, use it when the color is omitted. Naming the player who is already to move changes nothing and keeps the search tree.
+      * The color becomes the game's starting player to move, like the `PL` property of an SGF file. `undo`, rule changes and `printsgf` keep it, and commands that take an optional color, such as `kata-raw-nn` and `kata-analyze`, use it when the color is omitted. In a position without moves, naming the player who is already to move changes nothing and keeps the search tree.
       * Fails, reports a normal GTP error message, and changes nothing once a move has been played, whether by `play`, `genmove` or the moves of a file loaded by `loadsgf`. The player to move then follows from the moves. After `undo` back to no moves, the command works again.
       * Clients can detect it with `list_commands` or `known_command kg-set-player-to-move`. A search for the player to move can reuse its tree, and a search for the other player cannot (see [KG_ROOT_REUSE.md](KG_ROOT_REUSE.md)), so a client that restores a White-to-move position from stones alone should name White with this command.
    * `clear_cache`
