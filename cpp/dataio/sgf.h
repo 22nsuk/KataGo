@@ -313,6 +313,18 @@ namespace WriteSgf {
     double overrideFinishedWhiteScore,
     const std::vector<std::string>& extraComments
   );
+  //Write a game played by an engine whose history starts over at a move out of turn (see
+  //BoardHistory::restartIfOutOfTurn), and so does not have all the moves of the game. The game is initialBoard
+  //in the main phase with initialPla to move, followed by moves, each made with preventEncore. endHist is the
+  //engine's history at the end of the game, and gives the rules, the handicap and the result.
+  void writeSgfOfEngineGame(
+    std::ostream& out, const std::string& bName, const std::string& wName,
+    const Board& initialBoard, Player initialPla,
+    const std::vector<Move>& moves, bool preventEncore,
+    const BoardHistory& endHist,
+    bool tryNicerRulesString,
+    double overrideFinishedWhiteScore
+  );
 
   //If hist is a finished game, print the result to out along with SGF tag, else do nothing
   void printGameResult(std::ostream& out, const BoardHistory& hist);

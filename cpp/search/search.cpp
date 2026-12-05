@@ -457,6 +457,17 @@ void Search::clearSearch() {
 }
 
 bool Search::isLegalTolerant(Loc moveLoc, Player movePla) const {
+  if(movePla != rootPla && (movePla == P_BLACK || movePla == P_WHITE)) {
+    //makeMove starts the history over before a move out of turn, so that is the history to ask. The root's own
+    //history can answer differently: in the encore it takes a move onto a stone whose capture is blocked for ko
+    //as a pass for ko, and once the history has started over nothing is blocked and the move would land on the
+    //stone.
+    Board board = rootBoard;
+    BoardHistory hist = rootHistory;
+    board.clearSimpleKoLoc();
+    hist.restartKeepingGameState(board,movePla);
+    return hist.isLegalTolerant(board,moveLoc,movePla);
+  }
   return rootHistory.isLegalTolerant(rootBoard,moveLoc,movePla);
 }
 

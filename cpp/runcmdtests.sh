@@ -19,9 +19,17 @@ echo -e 'boardsize 7\nkata-set-rules {"ko":"SIMPLE","scoring":"TERRITORY","tax":
 # With preventCleanupPhase=false, two black passes in a row would start the cleanup phase if the game were
 # one history, where black's ko capture at E5 would block white from retaking at D5. The engine starts its
 # history over at the second pass, so it stays in the main phase and white does retake. printsgf must then
-# write the engine's own history, from the second pass on, with white's D5 as a move.
+# write the whole game with white's D5 as a move and not as a pass for ko, which takes replaying the moves on
+# a history that starts over at the second pass too.
 echo tests/results/gtp/printsgfcleanup
 echo -e 'boardsize 9\nkata-set-rules japanese\nset_position b c5 b d6 b d4 w f5 w e6 w e4 w d5\nplay b pass\nplay b pass\nplay w j9\nplay b e5\nplay w a1\nplay b a2\nplay w d5\nprintsgf\nplay b j1\nplay w j2\nplay b e5\nprintsgf' | ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/printsgfcleanup.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, preventCleanupPhase=false, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false" 1> tests/results/gtp/printsgfcleanup.stdout 2> tests/results/gtp/printsgfcleanup.stderr
+
+# With preventCleanupPhase=false, the two passes start the cleanup phase, where black's ko capture at E5 blocks
+# white from retaking, and a white move at E5 in turn is a pass for ko. White moves out of turn here, and the
+# engine starts its history over at such a move, after which nothing is blocked and E5 is just black's stone.
+# So the move is illegal, for play and for an SGF with the same moves, and neither changes the game.
+echo tests/results/gtp/outofturnkorecapture
+echo -e 'boardsize 9\nkata-set-rules japanese\nset_position b c5 b d6 b d4 w f5 w e6 w e4 w d5\nplay b pass\nplay w pass\nplay b e5\nplay w a1\nplay w e5\nloadsgf tests/data/outofturnkorecapture.sgf\nprintsgf' | ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/outofturnkorecapture.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, preventCleanupPhase=false, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false" 1> tests/results/gtp/outofturnkorecapture.stdout 2> tests/results/gtp/outofturnkorecapture.stderr
 
 echo tests/results/gtp/defaultkomitt
 echo 'genmove_debug b' | ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/defaultkomitt.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false, rules=, scoringRule=AREA,koRule=POSITIONAL,multiStoneSuicideLegal=false,taxRule=NONE,hasButton=false" 1> tests/results/gtp/defaultkomitt.stdout 2> tests/results/gtp/defaultkomitt.stderr

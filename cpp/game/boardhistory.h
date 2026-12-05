@@ -203,6 +203,12 @@ struct BoardHistory {
   //handicap (see HandicapCount::addMove). A search for white from there therefore scores the positions after
   //white's move without the handicap bonus, the same as making that move would.
   void restartKeepingGameState(const Board& board, Player pla);
+  //If pla is not the player to move, start the history over for pla as restartKeepingGameState does, on the board
+  //without its simple ko. Otherwise do nothing.
+  //This is how the engines take a move by a player out of turn, and it comes before anything about that move is
+  //decided: whether it is legal, and whether it is a pass for ko, are questions about the history started over.
+  //Whatever replays a game that an engine played, to read it or to write it, has to start over at the same moves.
+  void restartIfOutOfTurn(Board& board, Player pla);
   //Set only the komi field of the rules, does not clear history, does recompute game score if game is over.
   void setKomi(float newKomi);
   //Set the initial turn number. Affects nothing else.

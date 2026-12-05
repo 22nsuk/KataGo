@@ -421,6 +421,13 @@ void BoardHistory::restartKeepingGameState(const Board& board, Player pla) {
     setInitialGameState(gameHandicapCount,whiteBonusScore,hasButton);
 }
 
+void BoardHistory::restartIfOutOfTurn(Board& board, Player pla) {
+  if(pla == presumedNextMovePla)
+    return;
+  board.clearSimpleKoLoc();
+  restartKeepingGameState(board,pla);
+}
+
 BoardHistory BoardHistory::copyToInitial() const {
   BoardHistory hist(initialBoard, initialPla, rules, initialEncorePhase, modes);
   hist.setInitialTurnNumber(initialTurnNumber);
