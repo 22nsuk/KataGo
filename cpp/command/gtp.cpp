@@ -382,10 +382,24 @@ struct GTPEngine {
   TimeControls wTimeControls;
 
   //This move history doesn't get cleared upon consecutive moves by the same side, and is used
-  //for undo, whereas the one in search does.
+  //for undo and printsgf, whereas the one in search does. The search's history then starts from the turn number
+  //it had reached, so replaying the game from initialBoard needs the turn number of initialBoard.
+  //undo, a change of rules and printsgf all take the game to be these moves made by play() from initialBoard, so
+  //that is the state the bot has to be in whenever a command starts.
   Board initialBoard;
   Player initialPla;
+  int64_t initialTurnNumber;
   vector<Move> moveHistory;
+
+  //A search for the player not to move starts the bot's history over, as a move by that player does. moveHistory
+  //has nothing for a search, so unless the searched move is then played, the bot has to go back to the game as
+  //it was. This holds the game's position from the start of such a search until then.
+  struct GamePosition {
+    Player pla;
+    Board board;
+    BoardHistory hist;
+  };
+  std::unique_ptr<GamePosition> gameBeforeSearchOutOfTurn;
 
   //Root winLoss values from white's perspective of the genmove-style searches done since the position was last set,
   //and the player that each search was for. There is at most one entry per position.
@@ -443,6 +457,7 @@ struct GTPEngine {
      wTimeControls(),
      initialBoard(),
      initialPla(P_BLACK),
+     initialTurnNumber(0),
      moveHistory(),
      recentWinLossValues(),
      recentWinLossValuePlas(),
@@ -473,6 +488,26 @@ struct GTPEngine {
     int expectedSearchId = (genmoveExpectedId.load() + 1) & 0x3FFFFFFF;
     genmoveExpectedId.store(expectedSearchId);
     bot->stopAndWait();
+    restoreGameAfterSearchOutOfTurn();
+  }
+
+  //Call right before starting a search for pla. Puts the game back first if a search before this one left it
+  //held, so that every search starts from the game.
+  void keepGameIfSearchingOutOfTurn(Player pla) {
+    restoreGameAfterSearchOutOfTurn();
+    if(pla != bot->getRootPla()) {
+      gameBeforeSearchOutOfTurn = std::make_unique<GamePosition>(
+        GamePosition{bot->getRootPla(),bot->getRootBoard(),bot->getRootHist()}
+      );
+    }
+  }
+
+  //Call once a search is over and its move, if any, was not played.
+  void restoreGameAfterSearchOutOfTurn() {
+    if(gameBeforeSearchOutOfTurn == nullptr)
+      return;
+    std::unique_ptr<GamePosition> game = std::move(gameBeforeSearchOutOfTurn);
+    bot->setPosition(game->pla,game->board,game->hist);
   }
 
   Rules getCurrentRules() {
@@ -601,6 +636,7 @@ struct GTPEngine {
     bot->setPosition(pla,board,hist);
     initialBoard = newInitialBoard;
     initialPla = newInitialPla;
+    initialTurnNumber = hist.initialTurnNumber;
     moveHistory = newMoveHistory;
     recentWinLossValues.clear();
     recentWinLossValuePlas.clear();
@@ -678,7 +714,7 @@ struct GTPEngine {
 
     Board undoneBoard = initialBoard;
     BoardHistory undoneHist(undoneBoard,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    undoneHist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
+    undoneHist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,undoneBoard,undoneHist,initialBoard,initialPla,emptyMoveHistory);
 
@@ -707,7 +743,7 @@ struct GTPEngine {
 
     Board board = initialBoard;
     BoardHistory hist(board,initialPla,newRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
+    hist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
 
@@ -740,7 +776,7 @@ struct GTPEngine {
 
     Board board = initialBoard;
     BoardHistory hist(board,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
-    hist.setInitialTurnNumber(bot->getRootHist().initialTurnNumber);
+    hist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
 
@@ -749,6 +785,16 @@ struct GTPEngine {
       bool suc = play(moveHistoryCopy[i].loc,moveHistoryCopy[i].pla);
       testAssert(suc);
     }
+  }
+
+  //Write the game as SGF: initialBoard and every move made since, with the rules, handicap and result that the
+  //bot's history has. The bot's history itself starts over at a move out of turn and so may hold only the last
+  //moves; replaying moveHistory the way play() makes them is what gives the game.
+  void writeSgfOfGame(ostream& out, double overrideFinishedWhiteScore) const {
+    const bool tryNicerRulesString = true;
+    WriteSgf::writeSgfOfEngineGame(
+      out,"","",initialBoard,initialPla,moveHistory,preventEncore,bot->getRootHist(),tryNicerRulesString,overrideFinishedWhiteScore
+    );
   }
 
   void ponder() {
@@ -1088,6 +1134,9 @@ struct GTPEngine {
     handleGenMoveResult(pla,bot->getSearchStopAndWait(),genmoveSearchId,logger,gargs,args,genmoveMoveLoc,response,responseIsError,moveLocToPlay);
     printGTPResponse(response,responseIsError);
     if(moveLocToPlay != Board::NULL_LOC && playChosenMove) {
+      //The move follows on the history that the search started over if pla was out of turn, which is where play()
+      //makes it too. So that history is the game's now.
+      gameBeforeSearchOutOfTurn = nullptr;
       bool suc = bot->makeMove(moveLocToPlay,pla,preventEncore);
       if(suc)
         moveHistory.emplace_back(moveLocToPlay,pla);
@@ -1102,6 +1151,9 @@ struct GTPEngine {
       }
 
       maybeStartPondering = true;
+    }
+    else {
+      restoreGameAfterSearchOutOfTurn();
     }
   }
 
@@ -1194,6 +1246,7 @@ struct GTPEngine {
     int expectedSearchId = (genmoveExpectedId.load() + 1) & 0x3FFFFFFF;
     genmoveExpectedId.store(expectedSearchId);
 
+    keepGameIfSearchingOutOfTurn(pla);
     if(args.analyzing) {
       std::function<void(const Search* search)> callback = getAnalyzeCallback(pla,args);
       if(args.showOwnership || args.showOwnershipStdev || args.showMovesOwnership || args.showMovesOwnershipStdev)
@@ -1530,6 +1583,7 @@ struct GTPEngine {
       bot->setAlwaysIncludeOwnerMap(false);
 
     double searchFactor = 1e40; //go basically forever
+    keepGameIfSearchingOutOfTurn(pla);
     bot->analyzeAsync(pla, searchFactor, args.secondsPerReport, args.secondsPerReport, callback);
   }
 
@@ -1711,10 +1765,7 @@ struct GTPEngine {
         //is to move (mirrors how the analysis engine handles a player switch). The NN evaluator asserts that
         //nextPla matches the history's presumed next mover. This resets ko/pass history for the position, but
         //keeps the game's handicap, bonus points and button.
-        if(nextPla != hist.presumedNextMovePla) {
-          board.clearSimpleKoLoc();
-          hist.restartKeepingGameState(board,nextPla);
-        }
+        hist.restartIfOutOfTurn(board,nextPla);
 
         MiscNNInputParams nnInputParams;
         nnInputParams.playoutDoublingAdvantage =
@@ -3595,9 +3646,7 @@ int MainCmds::gtp(const vector<string>& args) {
           Player sgfInitialNextPla;
           BoardHistory sgfInitialHist;
           Rules sgfRules;
-          Board sgfBoard;
-          Player sgfNextPla;
-          BoardHistory sgfHist;
+          vector<Move> sgfMoves;
 
           bool sgfParseSuccess = false;
           std::unique_ptr<CompactSgf> sgf = nullptr;
@@ -3643,18 +3692,30 @@ int MainCmds::gtp(const vector<string>& args) {
               }
             }
 
-            //Set up with the BoardHistoryModes the bot will be using BEFORE replaying the
-            //moves, so that any game-end adjudication happening during the replay matches what the
-            //same moves would give if entered via play commands on the bot's own history.
+            //Set up with the BoardHistoryModes the bot will be using. The engine then makes the moves itself, below,
+            //so that the game is in the state that the same moves give if entered via play commands. The engine's
+            //history starts over at a move out of turn, and one history through all the moves would not: it counts
+            //passes in a row across such a move, and so can end a game that the engine has still going.
             sgf->setupInitialBoardAndHist(
               sgfRules, sgfInitialBoard, sgfInitialNextPla, sgfInitialHist,
               Search::resolveHistoryModes(engine->getGenmoveParams(), engine->nnEval)
             );
             sgfInitialHist.setInitialTurnNumber(sgfInitialBoard.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
-            sgfBoard = sgfInitialBoard;
-            sgfNextPla = sgfInitialNextPla;
-            sgfHist = sgfInitialHist;
-            sgf->playMovesTolerant(sgfBoard,sgfNextPla,sgfHist,moveNumber,preventEncore);
+
+            //Check that the engine can make every move before anything of the engine's changes, so that a file with
+            //an illegal move leaves the engine as it is. The engine starts its history over at a move out of turn
+            //before it judges the move, so the same is done here.
+            {
+              Board board = sgfInitialBoard;
+              BoardHistory hist = sgfInitialHist;
+              for(int i = 0; i<moveNumber; i++) {
+                const Move& move = sgf->moves[i];
+                hist.restartIfOutOfTurn(board,move.pla);
+                if(!hist.makeBoardMoveTolerant(board,move.loc,move.pla,preventEncore))
+                  throw StringError("Illegal move in " + sgf->fileName + " turn " + Global::intToString(i) + " move " + Location::toString(move.loc, board.x_size, board.y_size));
+              }
+            }
+            sgfMoves.assign(sgf->moves.begin(),sgf->moves.begin()+moveNumber);
 
             sgf = nullptr;
             sgfParseSuccess = true;
@@ -3679,8 +3740,12 @@ int MainCmds::gtp(const vector<string>& args) {
                 cerr << out.str() << endl;
             }
             maybeSaveAvoidPatterns(false);
-            engine->setOrResetBoardSize(cfg,logger,seedRand,sgfBoard.x_size,sgfBoard.y_size,logger.isLoggingToStderr());
-            engine->setPositionAndRules(sgfNextPla, sgfBoard, sgfHist, sgfInitialBoard, sgfInitialNextPla, sgfHist.moveHistory);
+            engine->setOrResetBoardSize(cfg,logger,seedRand,sgfInitialBoard.x_size,sgfInitialBoard.y_size,logger.isLoggingToStderr());
+            engine->setPositionAndRules(sgfInitialNextPla, sgfInitialBoard, sgfInitialHist, sgfInitialBoard, sgfInitialNextPla, vector<Move>());
+            for(const Move& move: sgfMoves) {
+              bool suc = engine->play(move.loc,move.pla);
+              testAssert(suc);
+            }
           }
         }
       }
@@ -3700,7 +3765,7 @@ int MainCmds::gtp(const vector<string>& args) {
             engine->computeAnticipatedWinnerAndScore(winner,finalWhiteMinusBlackScore);
             overrideFinalScore = finalWhiteMinusBlackScore;
           }
-          WriteSgf::writeSgf(out,"","",engine->bot->getRootHist(),NULL,true,false,overrideFinalScore);
+          engine->writeSgfOfGame(out,overrideFinalScore);
         };
 
         if(pieces.size() == 0 || pieces[0] == "-") {

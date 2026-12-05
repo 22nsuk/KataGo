@@ -28,6 +28,13 @@ the capability query.
 
 ## Contract
 
+Reuse is available only to a search for the player to move. A GTP analysis request
+for the other player, such as `kata-analyze W` while Black is to move, discards the
+existing tree and searches from an empty tree. The engine then goes back to the game,
+so an identical repeat starts from an empty tree again, and so does the next search
+for the player to move. `set_position` always leaves Black to move, so White's analysis
+in a position set up that way gets no reuse.
+
 With the position, player, and search configuration unchanged, a changed restriction
 can retain the tree only when both the previous and next black/white restriction
 arrays contain depths zero or one, or are empty. Excluded root children retain
@@ -159,7 +166,8 @@ clearing, ownership shape/range, root aggregate weight, and continuous versus bo
 search limits. Native NN-less search tests additionally verify cap reformation after
 fresh counted visits, unchanged-mask restarts, per-request playout budgets, the allowed
 9:1 distribution with a hidden 10000-visit child, and Japanese dame-filling pass selection. The CI
-workflow tests both colors with one and four threads and additional capped searches.
+workflow tests both colors with one and four threads and additional capped searches. Each
+color is searched as the player to move: White after a black stone on the center point.
 Equivalent-mask cap regressions cover both colors, one/four threads, tree search,
 graph search with eval cache, preserved snapshots, in-progress cap intervals, and
 legacy/deeper invalidation. Cache regressions also consume a restricted position's
@@ -169,7 +177,8 @@ Deep-restriction regressions check cache read/write isolation, preservation of p
 shared entries, and resumption after clearing masks or playing a move. Ordinary and
 first-ply searches continue to exercise compatible cache reuse and child promotion.
 GTP checks exercise empty-list and inactive-color requests
-as well as komi, rule, and player invalidation of a warmed tree.
+as well as komi, rule, and player invalidation of a warmed tree. They also check that
+repeated searches for the player not to move each start from an empty tree.
 Symmetry regressions cover pass-only and inactive-color restrictions, excluding a
 nonrepresentative, equivalent empty/all-zero masks, retained children and visits,
 representative changes, sticky pruning disablement, and resets on clearing or playing

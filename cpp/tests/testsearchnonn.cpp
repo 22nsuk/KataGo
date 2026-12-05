@@ -1366,10 +1366,13 @@ static void runPlayerSwitchScoringTests(const string& modelFile) {
     testAssert(search.getRootHist().moveHistory.size() == 0);
     testAssert(search.getRootHist().whiteHandicapBonusScore == 4.0f);
     testAssert(search.getRootHist().copyToInitial().whiteHandicapBonusScore == 4.0f);
+    //The turn number, which the move temperature and the time allocation go by, stays that of the game.
+    testAssert(search.getRootHist().getCurrentTurnNumber() == 6);
     //White's next move is out of turn for the search, so it clears the history again.
     testAssert(search.makeMove(loc("D5"),P_WHITE));
     testAssert(search.getRootHist().whiteHandicapBonusScore == 4.0f);
     testAssert(search.getRootHist().computeNumHandicapStones() == 4);
+    testAssert(search.getRootHist().getCurrentTurnNumber() == 7);
     search.runWholeSearch(P_WHITE);
     testAssert(search.getRootHist().whiteHandicapBonusScore == 4.0f);
   }

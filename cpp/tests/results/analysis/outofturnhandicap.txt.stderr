@@ -1,0 +1,133 @@
+: Running with following config:
+cudaUseFP16 = false
+cudaUseNHWC = false
+forDeterministicTesting = true
+logAllRequests = true
+logAllResponses = true
+logFile = tests/results/analysis/outofturnhandicap.txt.log
+logSearchInfo = true
+logTimeStamp = false
+maxPlayouts = 10000
+maxVisits = 100
+nnCacheSizePowerOfTwo = 23
+nnMaxBatchSize = 64
+nnMutexPoolSizePowerOfTwo = 17
+nnRandSeed = analysisTest
+nnRandomize = false
+numAnalysisThreads = 1
+numSearchThreads = 1
+openclUseFP16 = false
+reportAnalysisWinratesAs = BLACK
+rootSymmetryPruning = false
+trtUseFP16 = false
+
+: Analysis Engine starting...
+: KataGo v1.18.2
+: nnRandSeed0 = analysisTest
+: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 auto
+: Initializing neural net buffer to be size 19 * 19 allowing smaller boards
+: Eigen (CPU) backend thread 0: Model version 8
+: Eigen (CPU) backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
+: Loaded config configs/analysis_example.cfg and/or command-line and query overrides
+: Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: Config override: cudaUseFP16 = false
+: Config override: cudaUseNHWC = false
+: Config override: forDeterministicTesting = true
+: Config override: logAllRequests = true
+: Config override: logAllResponses = true
+: Config override: logDir = 
+: Config override: logFile = tests/results/analysis/outofturnhandicap.txt.log
+: Config override: logSearchInfo = true
+: Config override: logTimeStamp = false
+: Config override: maxPlayouts = 10000
+: Config override: maxVisits = 100
+: Config override: nnRandSeed = analysisTest
+: Config override: nnRandomize = false
+: Config override: numAnalysisThreads = 1
+: Config override: numSearchThreadsPerAnalysisThread = 1
+: Config override: openclUseFP16 = false
+: Config override: rootSymmetryPruning = false
+: Config override: trtUseFP16 = false
+: Analyzing up to 1 positions at a time in parallel
+: Started, ready to begin handling requests
+: Request: {"id":"bonusN","initialStones":[["B","C3"],["B","G7"],["B","C7"],["B","G3"]],"moves":[["W","E5"],["B","E3"],["B","E7"]],"rules":"chinese","komi":7.5,"boardXSize":9,"boardYSize":9,"overrideSettings":{"maxVisits":1}}
+: Request: {"id":"bonus0","initialStones":[["B","C3"],["B","G7"],["B","C7"],["B","G3"]],"moves":[["W","E5"],["B","E3"],["B","E7"]],"rules":"chinese","whiteHandicapBonus":"0","komi":7.5,"boardXSize":9,"boardYSize":9,"overrideSettings":{"maxVisits":1}}
+: Request: {"id":"bonus0komi11.5","initialStones":[["B","C3"],["B","G7"],["B","C7"],["B","G3"]],"moves":[["W","E5"],["B","E3"],["B","E7"]],"rules":"chinese","whiteHandicapBonus":"0","komi":11.5,"boardXSize":9,"boardYSize":9,"overrideSettings":{"maxVisits":1}}
+: MoveNum: 1 HASH: CA406612E04D0E735535B64033CDF4F5
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . X . X1. X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . X . X . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0whbNfpok1komi7.5
+Root visits: 1
+New playouts: 1
+NN rows: 1
+NN batches: 1
+NN avg batch size: 1
+PV: G6
+Tree:
+: T 113.68c W  96.09c S  17.60c (+43.7 L +39.5) N       1  --  G6
+---White(v)---
+
+: Response: {"id":"bonusN","isDuringSearch":false,"moveInfos":[],"rootInfo":{"currentPlayer":"W","rawLead":39.499527,"rawNoResultProb":1.84059871e-07,"rawScoreSelfplay":43.6791687,"rawScoreSelfplayStdev":9.1094472,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.980430573,"scoreLead":39.499527,"scoreSelfplay":43.6791687,"scoreStdev":9.1094472,"symHash":"1981A7200079D2C36C15F3A5FB144986","thisHash":"1981A7200079D2C36C15F3A5FB144986","utility":1.13684037,"visits":1,"weight":1.0,"winrate":0.980430582},"turnNumber":3}
+: MoveNum: 1 HASH: CA406612E04D0E735535B64033CDF4F5
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . X . X1. X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . X . X . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0fpok1komi7.5
+Root visits: 1
+New playouts: 1
+NN rows: 2
+NN batches: 2
+NN avg batch size: 1
+PV: G6
+Tree:
+: T 113.15c W  96.21c S  16.93c (+45.6 L +41.2) N       1  --  G6
+---White(v)---
+
+: Response: {"id":"bonus0","isDuringSearch":false,"moveInfos":[],"rootInfo":{"currentPlayer":"W","rawLead":41.2187004,"rawNoResultProb":2.2579114e-07,"rawScoreSelfplay":45.5981903,"rawScoreSelfplayStdev":10.5144461,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.981064081,"scoreLead":41.2187004,"scoreSelfplay":45.5981903,"scoreStdev":10.5144461,"symHash":"1981A7200079D2C36C15F3A5FB144986","thisHash":"1981A7200079D2C36C15F3A5FB144986","utility":1.13147793,"visits":1,"weight":1.0,"winrate":0.981064079},"turnNumber":3}
+: MoveNum: 1 HASH: CA406612E04D0E735535B64033CDF4F5
+   A B C D E F G H J
+ 9 . . . . . . . . .
+ 8 . . . . . . . . .
+ 7 . . X . X1. X . .
+ 6 . . . . . . . . .
+ 5 . . . . O . . . .
+ 4 . . . . . . . . .
+ 3 . . X . X . X . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+
+koSIMPLEscoreAREAtaxNONEsui0fpok1komi11.5
+Root visits: 1
+New playouts: 1
+NN rows: 2
+NN batches: 2
+NN avg batch size: 1
+PV: G6
+Tree:
+: T 113.68c W  96.09c S  17.60c (+43.7 L +39.5) N       1  --  G6
+---White(v)---
+
+: Response: {"id":"bonus0komi11.5","isDuringSearch":false,"moveInfos":[],"rootInfo":{"currentPlayer":"W","rawLead":39.499527,"rawNoResultProb":1.84059871e-07,"rawScoreSelfplay":43.6791687,"rawScoreSelfplayStdev":9.1094472,"rawStScoreError":-1.0,"rawStWrError":-0.5,"rawVarTimeLeft":-1.0,"rawWinrate":0.980430573,"scoreLead":39.499527,"scoreSelfplay":43.6791687,"scoreStdev":9.1094472,"symHash":"1981A7200079D2C36C15F3A5FB144986","thisHash":"1981A7200079D2C36C15F3A5FB144986","utility":1.13684037,"visits":1,"weight":1.0,"winrate":0.980430582},"turnNumber":3}
+: tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+: NN rows: 2
+: NN batches: 2
+: NN avg batch size: 1
+: GPU -1 finishing, processed 2 rows 2 batches
+: All cleaned up, quitting

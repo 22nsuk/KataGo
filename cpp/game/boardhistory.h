@@ -192,14 +192,23 @@ struct BoardHistory {
   //Like clear() with this history's own rules and encore phase, but for when the same game goes on from the given
   //board with pla to move, e.g. to search for the player not to move, or when a player moves twice in a row.
   //Clears the moves and the ko and pass history, and keeps what belongs to the game rather than to its moves:
-  //assumeMultipleStartingBlackMovesAreHandicap, overrideNumHandicapStones, the handicap stones counted so far, so
-  //that computeNumHandicapStones stays what it would be had the history not been cleared, and under area scoring
-  //the bonus points (whiteBonusScore) and whether the button is still available.
+  //the turn number (getCurrentTurnNumber), assumeMultipleStartingBlackMovesAreHandicap, overrideNumHandicapStones,
+  //the handicap stones counted so far, so that computeNumHandicapStones stays what it would be had the history not
+  //been cleared, and under area scoring the bonus points (whiteBonusScore) and whether the button is still available.
   //Under territory scoring the bonus points are counted from the board as in clear(). They are a point per move
   //made, which that count reproduces, and it agrees with the stones that clear() takes as present at the start of
   //the second encore phase.
-  //Like clear(), does not keep the turn number.
+  //The handicap count goes on from where it stands, so the next move counts as it would without the restart. Right
+  //after white's first move in a game whose handicap came from black moves, a second white move in a row ends the
+  //handicap (see HandicapCount::addMove). A search for white from there therefore scores the positions after
+  //white's move without the handicap bonus, the same as making that move would.
   void restartKeepingGameState(const Board& board, Player pla);
+  //If pla is not the player to move, start the history over for pla as restartKeepingGameState does, on the board
+  //without its simple ko. Otherwise do nothing.
+  //This is how the engines take a move by a player out of turn, and it comes before anything about that move is
+  //decided: whether it is legal, and whether it is a pass for ko, are questions about the history started over.
+  //Whatever replays a game that an engine played, to read it or to write it, has to start over at the same moves.
+  void restartIfOutOfTurn(Board& board, Player pla);
   //Set only the komi field of the rules, does not clear history, does recompute game score if game is over.
   void setKomi(float newKomi);
   //Set the initial turn number. Affects nothing else.

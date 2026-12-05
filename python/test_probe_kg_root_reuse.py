@@ -98,6 +98,31 @@ class ProbeLifecycleTests(unittest.TestCase):
         probe.process.kill.assert_called_once_with()
 
 
+class PositionSetupTests(unittest.TestCase):
+    def test_each_color_is_searched_as_the_player_to_move(self):
+        # The engine keeps a tree only for the player to move, so White needs a black move first.
+        replies = {'known_command kg-reuse-root-tree': 'true', 'kg-reuse-root-tree': 'root-only-v1'}
+        for player, setup in (('B', []), ('W', ['play b E5'])):
+            with self.subTest(player=player), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                engine = root / 'engine'
+                engine.write_bytes(b'identity only; process is stubbed in this setup unit test')
+                model = root / 'model'
+                model.write_bytes(b'model')
+                instance = Mock()
+                instance.command.side_effect = lambda text, *args, **kwargs: replies.get(text, '')
+                instance.search.side_effect = AssertionError('first search')
+                instance.close.return_value = True
+                with patch.object(probe_module, 'Probe', return_value=instance) as create_probe:
+                    with self.assertRaisesRegex(AssertionError, 'first search'):
+                        probe_module.run(engine, model, root / 'proof', player)
+                self.assertEqual(create_probe.call_args.args[3], player)
+                self.assertEqual([call.args[0] for call in instance.command.call_args_list],
+                                 ['known_command kg-reuse-root-tree', 'kg-reuse-root-tree', 'version',
+                                  'boardsize 9', *setup])
+                instance.search.assert_called_once()
+
+
 class OptimizationTests(unittest.TestCase):
     def test_optimized_cli_and_import_fail_before_side_effects(self):
         script = Path(probe_module.__file__).resolve()

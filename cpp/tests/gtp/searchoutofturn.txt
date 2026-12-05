@@ -1,0 +1,16 @@
+boardsize 3
+kata-set-rules tromp-taylor
+kata-set-rule suicide false
+set_position b a1 b b1 b c1 b a2 b c2 b a3 b b3 b c3
+genmove w
+stop
+showboard
+undo
+play b pass
+kata-analyze b 100000
+play w pass
+printsgf
+undo
+kata-search b
+play w pass
+printsgf

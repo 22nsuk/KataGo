@@ -1,0 +1,4 @@
+boardsize 9
+loadsgf tests/data/handicapbyblackmoves.sgf
+final_score
+printsgf

@@ -1,0 +1,3 @@
+{"id":"bonusN","initialStones":[["B","C3"],["B","G7"],["B","C7"],["B","G3"]],"moves":[["W","E5"],["B","E3"],["B","E7"]],"rules":"chinese","komi":7.5,"boardXSize":9,"boardYSize":9,"overrideSettings":{"maxVisits":1}}
+{"id":"bonus0","initialStones":[["B","C3"],["B","G7"],["B","C7"],["B","G3"]],"moves":[["W","E5"],["B","E3"],["B","E7"]],"rules":"chinese","whiteHandicapBonus":"0","komi":7.5,"boardXSize":9,"boardYSize":9,"overrideSettings":{"maxVisits":1}}
+{"id":"bonus0komi11.5","initialStones":[["B","C3"],["B","G7"],["B","C7"],["B","G3"]],"moves":[["W","E5"],["B","E3"],["B","E7"]],"rules":"chinese","whiteHandicapBonus":"0","komi":11.5,"boardXSize":9,"boardYSize":9,"overrideSettings":{"maxVisits":1}}

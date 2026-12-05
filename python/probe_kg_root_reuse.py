@@ -342,6 +342,12 @@ def run(executable: Path, model: Path, output: Path, player: str = "B", threads:
             assert probe.command('kg-reuse-root-tree').strip() == 'root-only-v1'
             version = probe.command('version')
             probe.command('boardsize 9')
+            # The engine keeps a tree only for the player to move; a search for the other
+            # player starts over from the game (checked near the end). Black moves first on
+            # the empty board, so White is searched after a black stone on the center point,
+            # which keeps every board symmetry and leaves the points used below empty.
+            if player == 'W':
+                probe.command('play b E5')
             # A first restricted analysis has no tree to preserve. Avoiding pass leaves
             # board symmetries intact, so analysis must still report symmetric copies.
             fresh_restricted = probe.search('avoid b pass 1 avoid w pass 1', 300, forbidden={'pass'})
@@ -493,9 +499,21 @@ def run(executable: Path, model: Path, output: Path, player: str = "B", threads:
                 previous = probe.warm_bounded(restrictions, warm_minimum)
                 probe.command(command)
                 bounded_reset(restrictions, previous, command)
+            # Reuse is promised only for the player to move. A search for the other player
+            # starts from an empty tree, and so does each identical repeat of it, because the
+            # engine goes back to the game after every such search. The first request is also
+            # a player change away from the warm tree; a repeat would instead hold the
+            # previous request's visits plus new playouts if the engine kept that tree.
             previous = probe.warm_bounded('', warm_minimum)
             probe.player = 'W' if player == 'B' else 'B'
-            bounded_reset('', previous, 'Changed analysis player')
+            out_of_turn = bounded_reset('', previous, 'Changed analysis player')
+            for _ in range(2):
+                repeated = probe.bounded_search('')
+                assert VISIT_BUDGET <= repeated['visits'] <= reset_upper_bound, (
+                    'A search for the player not to move must start from an empty tree', out_of_turn, repeated)
+                results.append({**repeated, 'resetFromVisits': out_of_turn['visits'],
+                                'resetReason': 'Repeated search for the player not to move'})
+                out_of_turn = repeated
             probe.player = player
             probe.command('kata-set-rules chinese')
             # Continuous kata-analyze above ignores configured move limits. Bounded

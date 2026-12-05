@@ -2073,8 +2073,13 @@ void WriteSgf::writeSgf(
   );
 }
 
-void WriteSgf::writeSgf(
+//Write the game that is initialBoard followed by moves, with the rules, handicap and result of endHist.
+//If restartIfOutOfTurn, the moves were made on a history that starts over at a move out of turn, and are replayed
+//on one here, to find the moves that were passes for ko in the game.
+static void writeSgfOfMoves(
   ostream& out, const string& bName, const string& wName,
+  const Board& initialBoard, Player initialPla, int initialEncorePhase,
+  const std::vector<Move>& moves, const std::vector<bool>& preventEncoreByMove, bool restartIfOutOfTurn,
   const BoardHistory& endHist,
   const FinishedGameData* gameData,
   bool tryNicerRulesString,
@@ -2082,7 +2087,7 @@ void WriteSgf::writeSgf(
   double overrideFinishedWhiteScore,
   const std::vector<std::string>& extraComments
 ) {
-  const Board& initialBoard = endHist.initialBoard;
+  testAssert(preventEncoreByMove.size() == moves.size());
   const Rules& rules = endHist.rules;
 
   int xSize = initialBoard.x_size;
@@ -2107,7 +2112,7 @@ void WriteSgf::writeSgf(
 
   out << "KM[" << rules.komi << "]";
   out << "RU[" << (tryNicerRulesString ? rules.toStringNoKomiMaybeNice() : rules.toStringNoKomi()) << "]";
-  printGameResult(out,endHist,overrideFinishedWhiteScore);
+  WriteSgf::printGameResult(out,endHist,overrideFinishedWhiteScore);
 
   bool hasAB = false;
   for(int y = 0; y<ySize; y++) {
@@ -2184,7 +2189,7 @@ void WriteSgf::writeSgf(
       commentOut << "," << "bTimeUsed=" << gameData->bTimeUsed;
       commentOut << "," << "wTimeUsed=" << gameData->wTimeUsed;
     }
-    testAssert(endHist.moveHistory.size() <= startTurnIdx + gameData->whiteValueTargetsByTurn.size());
+    testAssert(moves.size() <= startTurnIdx + gameData->whiteValueTargetsByTurn.size());
   }
 
   if(extraComments.size() > 0) {
@@ -2198,16 +2203,19 @@ void WriteSgf::writeSgf(
 
   string comment;
   Board board(initialBoard);
-  //Replay faithfully under the same BoardHistoryModes the game was played with.
-  BoardHistory hist(board,endHist.initialPla,endHist.rules,endHist.initialEncorePhase,endHist.modes);
-  for(size_t i = 0; i<endHist.moveHistory.size(); i++) {
+  //Replay faithfully under the same BoardHistoryModes the game was played with, and for each move the same
+  //preventEncore, so that passes that did not start the encore in the game do not start it here.
+  BoardHistory hist(board,initialPla,endHist.rules,initialEncorePhase,endHist.modes);
+  for(size_t i = 0; i<moves.size(); i++) {
     comment.clear();
     out << ";";
 
-    Loc loc = endHist.moveHistory[i].loc;
-    Player pla = endHist.moveHistory[i].pla;
+    Loc loc = moves[i].loc;
+    Player pla = moves[i].pla;
+    if(restartIfOutOfTurn)
+      hist.restartIfOutOfTurn(board,pla);
 
-    bool isResignMove = endHist.isGameFinished && endHist.isResignation && endHist.winner == getOpp(pla) && i+1 == endHist.moveHistory.size();
+    bool isResignMove = endHist.isGameFinished && endHist.isResignation && endHist.winner == getOpp(pla) && i+1 == moves.size();
     if(!(omitResignPlayerMove && isResignMove)) {
       if(pla == P_BLACK)
         out << "B[";
@@ -2283,7 +2291,7 @@ void WriteSgf::writeSgf(
       }
     }
 
-    if(endHist.isGameFinished && i+1 == endHist.moveHistory.size()) {
+    if(endHist.isGameFinished && i+1 == moves.size()) {
       if(comment.length() > 0)
         comment += " ";
       comment += "result=" + WriteSgf::gameResultNoSgfTag(endHist,overrideFinishedWhiteScore);
@@ -2298,8 +2306,68 @@ void WriteSgf::writeSgf(
     if(comment.length() > 0)
       out << "C[" << comment << "]";
 
-    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL);
+    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL,preventEncoreByMove[i]);
 
   }
   out << ")";
+}
+
+void WriteSgf::writeSgf(
+  ostream& out, const string& bName, const string& wName,
+  const BoardHistory& endHist,
+  const FinishedGameData* gameData,
+  bool tryNicerRulesString,
+  bool omitResignPlayerMove,
+  double overrideFinishedWhiteScore,
+  const std::vector<std::string>& extraComments
+) {
+  const bool restartIfOutOfTurn = false;
+  writeSgfOfMoves(
+    out,
+    bName,
+    wName,
+    endHist.initialBoard,
+    endHist.initialPla,
+    endHist.initialEncorePhase,
+    endHist.moveHistory,
+    endHist.preventEncoreHistory,
+    restartIfOutOfTurn,
+    endHist,
+    gameData,
+    tryNicerRulesString,
+    omitResignPlayerMove,
+    overrideFinishedWhiteScore,
+    extraComments
+  );
+}
+
+void WriteSgf::writeSgfOfEngineGame(
+  ostream& out, const string& bName, const string& wName,
+  const Board& initialBoard, Player initialPla,
+  const std::vector<Move>& moves, bool preventEncore,
+  const BoardHistory& endHist,
+  bool tryNicerRulesString,
+  double overrideFinishedWhiteScore
+) {
+  const int initialEncorePhase = 0;
+  const bool restartIfOutOfTurn = true;
+  const FinishedGameData* gameData = NULL;
+  const bool omitResignPlayerMove = false;
+  writeSgfOfMoves(
+    out,
+    bName,
+    wName,
+    initialBoard,
+    initialPla,
+    initialEncorePhase,
+    moves,
+    std::vector<bool>(moves.size(),preventEncore),
+    restartIfOutOfTurn,
+    endHist,
+    gameData,
+    tryNicerRulesString,
+    omitResignPlayerMove,
+    overrideFinishedWhiteScore,
+    std::vector<std::string>()
+  );
 }

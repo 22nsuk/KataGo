@@ -404,6 +404,7 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
 void BoardHistory::restartKeepingGameState(const Board& board, Player pla) {
   //clear() assigns the rules it is given to this history's own.
   const Rules gameRules = rules;
+  const int64_t gameTurnNumber = initialTurnNumber + (int64_t)moveHistory.size();
   const bool gameAssumeMultipleStartingBlackMovesAreHandicap = assumeMultipleStartingBlackMovesAreHandicap;
   const int gameOverrideNumHandicapStones = overrideNumHandicapStones;
   const HandicapCount gameHandicapCount = handicapCount;
@@ -411,12 +412,20 @@ void BoardHistory::restartKeepingGameState(const Board& board, Player pla) {
   const bool gameHasButton = hasButton;
 
   clear(board,pla,gameRules,encorePhase);
+  initialTurnNumber = gameTurnNumber;
   assumeMultipleStartingBlackMovesAreHandicap = gameAssumeMultipleStartingBlackMovesAreHandicap;
   overrideNumHandicapStones = gameOverrideNumHandicapStones;
   if(rules.scoringRule == Rules::SCORING_AREA)
     setInitialGameState(gameHandicapCount,gameWhiteBonusScore,gameHasButton);
   else
     setInitialGameState(gameHandicapCount,whiteBonusScore,hasButton);
+}
+
+void BoardHistory::restartIfOutOfTurn(Board& board, Player pla) {
+  if(pla == presumedNextMovePla)
+    return;
+  board.clearSimpleKoLoc();
+  restartKeepingGameState(board,pla);
 }
 
 BoardHistory BoardHistory::copyToInitial() const {

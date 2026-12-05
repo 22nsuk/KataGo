@@ -2187,7 +2187,8 @@ void Tests::runBoardHandicapTest() {
   {
     //The handicap is a function of the starting board and all the moves of the game. Check every short sequence of
     //moves and passes against that function written out directly, and check that a history restarted with
-    //restartKeepingGameState anywhere in the sequence, as for a player moving twice in a row, counts the same.
+    //restartKeepingGameState anywhere in the sequence, as for a player moving twice in a row, counts the same
+    //and stays on the same turn number.
     auto referenceNumHandicapStones = [](
       int startBoardNumBlackStones, int startBoardNumWhiteStones, const vector<Move>& moves, bool assumeMultipleStartingBlackMovesAreHandicap
     ) {
@@ -2245,8 +2246,10 @@ void Tests::runBoardHandicapTest() {
               Board board = startBoard;
               BoardHistory hist(board,P_BLACK,rules,0,BoardHistoryModes(false,false));
               hist.setAssumeMultipleStartingBlackMovesAreHandicap(assume != 0);
+              hist.setInitialTurnNumber(startBoard.numStonesOnBoard());
               vector<Move> movesSoFar;
               auto check = [&]() {
+                testAssert(hist.getCurrentTurnNumber() == startBoard.numStonesOnBoard() + (int64_t)movesSoFar.size());
                 const int expected = referenceNumHandicapStones(startBoardNumBlackStones,startBoardNumWhiteStones,movesSoFar,assume != 0);
                 testAssert(hist.computeNumHandicapStones() == expected);
                 testAssert(hist.whiteHandicapBonusScore == (float)expected);
