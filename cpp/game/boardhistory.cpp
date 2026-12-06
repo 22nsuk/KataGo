@@ -357,7 +357,7 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   koCapturesInEncore.clear();
   whiteBonusScore = 0.0f;
   whiteHandicapBonusScore = 0.0f;
-  hasButton = rules.hasButton && encorePhase == 0;
+  hasButton = rules.hasButton && ePhase == 0;
   isPastNormalPhaseEnd = false;
   isGameFinished = false;
   winner = C_EMPTY;
@@ -1058,7 +1058,7 @@ bool BoardHistory::makeBoardMoveTolerant(Board& board, Loc moveLoc, Player moveP
 }
 bool BoardHistory::makeBoardMoveTolerant(Board& board, Loc moveLoc, Player movePla, bool preventEncore) {
   // Allow either side to move during tolerant play, but still check that a player is specified
-  if(movePla != P_BLACK && movePla == presumedNextMovePla && movePla != P_WHITE)
+  if(movePla != P_BLACK && movePla != P_WHITE)
     return false;
   bool multiStoneSuicideLegal = true; // Tolerate suicide regardless of rules
   if(!isPassForKo(board, moveLoc, movePla) && !board.isLegalIgnoringKo(moveLoc,movePla,multiStoneSuicideLegal))
