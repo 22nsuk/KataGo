@@ -164,8 +164,28 @@ class NumericToleranceTest(unittest.TestCase):
         self.assertTrue(result.detail.startswith('tol; largest difference '), result.detail)
 
     def test_a_rounding_flip_in_the_last_printed_digit_matches(self):
-        self.assertEqual(self.compare('S  17.60c (+43.7 L +39.5)\n', 'S  17.61c (+43.8 L +39.5)\n').status,
+        self.assertEqual(self.compare('S  17.60c (+43.7 L +39.5)\n', 'S  17.61c (+43.7 L +39.5)\n').status,
                          'SAME-WITHIN-TOLERANCE')
+
+    def test_a_number_printed_to_tenths_keeps_its_last_digit(self):
+        for expected, actual in (('"komi":7.5,\n', '"komi":7.6,\n'),
+                                 ('S  17.60c (+43.7 L +39.5)\n', 'S  17.60c (+43.8 L +39.5)\n'),
+                                 ('( +0.7 L  +0.7)\n', '( +0.8 L  +0.7)\n')):
+            with self.subTest(actual=actual):
+                self.assertEqual(self.compare(expected, actual).status, 'DIFFERENT')
+        # A large value printed to tenths still moves within rel_tol.
+        self.assertEqual(self.compare('1234.5\n', '1234.6\n').status, 'SAME-WITHIN-TOLERANCE')
+
+    def test_hex_hashes_are_not_numbers_in_exponent_form(self):
+        # Before: 1e10 against 1.00001e10 within the tolerance, and an OverflowError for 6441E518.
+        for expected, actual in (('HASH: 100000E5F0\n', 'HASH: 100001E5F0\n'),
+                                 ('"thisHash":"6441E518E7F5AB90"\n', '"thisHash":"6441E519E7F5AB90"\n'),
+                                 ('"thisHash":"6441E518E7F5AB90"\n', '"thisHash":"9999E518E7F5AB90"\n'),
+                                 ('"thisHash":"12345678E5"\n', '"thisHash":"12345679E5"\n'),
+                                 ('hash 100000e5f0\n', 'hash 100001e5f0\n')):
+            with self.subTest(actual=actual):
+                self.assertEqual(self.compare(expected, actual).status, 'DIFFERENT')
+        self.assertIsNone(kg.numeric_deviation(['x 1e999'], ['x 7e999'], 1e-4, 1e-5))
 
     def test_larger_differences_fail(self):
         self.assertEqual(self.compare('rawLead 39.499527\n', 'rawLead 41.2187004\n').status, 'DIFFERENT')
