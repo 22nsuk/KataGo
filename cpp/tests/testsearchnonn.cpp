@@ -21,7 +21,8 @@ using namespace TestSearchCommon;
 
 //Exercise selection through public search APIs with controlled retained statistics. These
 //fixtures cover masks in the visit-cap and territory-pass paths independently of a real net.
-static void runRootReuseInvariantTests(const string& modelFile, Logger& logger) {
+static void runRootReuseInvariantTests(const string& modelFile) {
+  Logger logger(nullptr,false,false,false);
   NNEvaluator* nnEval = startNNEval(modelFile,logger,"root-reuse-invariants",9,9,0,true,false,false,true,false);
   Board board(9,9);
   for(Player pla: {P_BLACK,P_WHITE}) {
@@ -613,7 +614,8 @@ static void runRootReuseTimeCreditTests(const string& modelFile) {
   delete nnEval;
 }
 
-static void runRootReuseFutilePruningTests(const string& modelFile, Logger& logger) {
+static void runRootReuseFutilePruningTests(const string& modelFile) {
+  Logger logger(nullptr,false,false,false);
   NNEvaluator* nnEval = startNNEval(modelFile,logger,"root-reuse-futile",9,9,0,true,false,false,true,false);
   Board board(9,9);
   // The last case must still prune: the allowed child itself has too many visits
@@ -707,7 +709,8 @@ static void runRootReuseFutilePruningTests(const string& modelFile, Logger& logg
   delete nnEval;
 }
 
-static void runRootReuseEvalCacheTests(const string& modelFile, Logger& logger) {
+static void runRootReuseEvalCacheTests(const string& modelFile) {
+  Logger logger(nullptr,false,false,false);
   NNEvaluator* nnEval = startNNEval(modelFile,logger,"root-reuse-cache",9,9,0,true,false,false,true,false);
   for(Player pla: {P_BLACK,P_WHITE}) {
     for(bool reuse: {true,false}) {
@@ -1534,10 +1537,12 @@ void Tests::runNNLessSearchTests() {
   const bool logTime = false;
   Logger logger(nullptr, logToStdout, logToStderr, logTime);
   logger.addOStream(cout);
+  //The fork's tests below log to their own silent logger: they check results with asserts, and anything they
+  //logged here would go to stdout and so into tests/results/runOutputTests.txt.
   runRootReuseTimeCreditTests(modelFile);
-  runRootReuseInvariantTests(modelFile,logger);
-  runRootReuseFutilePruningTests(modelFile,logger);
-  runRootReuseEvalCacheTests(modelFile,logger);
+  runRootReuseInvariantTests(modelFile);
+  runRootReuseFutilePruningTests(modelFile);
+  runRootReuseEvalCacheTests(modelFile);
   runDeepRestrictionEvalCacheTests(modelFile);
   runEvalCachePDAContextTests(modelFile);
   runFriendlyPassInterruptionTests(modelFile);
