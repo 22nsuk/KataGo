@@ -212,6 +212,11 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual([command for command in failure_branch if command.startswith('exit')], ['exit 1'])
         for command in ('git diff ', 'git status '):
             self.assertTrue(any(c.startswith(command) for c in commands), command)
+        # runoutputtests starts from an empty bookhtml, so a committed page it stops writing shows as deleted.
+        native = shell_commands(steps[names.index('Check native invariants')]['run'])
+        self.assertIn('rm -r tests/results/bookhtml', native)
+        self.assertLess(native.index('rm -r tests/results/bookhtml'),
+                        min(i for i, command in enumerate(native) if ' runoutputtests ' in command))
         self.assertNotIn('[ -s ', check['run'])
         self.assertIn('test_kg_expected_outputs.py', ' '.join(step.get('run', '') for step in steps))
 
