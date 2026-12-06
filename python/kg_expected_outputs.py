@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -159,26 +160,33 @@ def normalize(lines: list[str], rules: Iterable[dict]) -> list[str]:
 
 
 # A decimal number not glued to a word before it: '0.25', '-1.5e-07', '+43.7', and the '113.68' of '113.68c'.
-# Digits inside a word, such as the coordinate G6 or the inside of a hex hash, are not numbers.
-NUMBER = re.compile(r'(?<![\w.])([-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?)(?![\d.])')
-NUMBER_PARTS = re.compile(r'[-+]?\d*(?:\.(\d*))?(?:[eE]([-+]?\d+))?')
+# Digits inside a word, such as the coordinate G6 or the inside of a hex hash, are not numbers. Nor is an exponent
+# that a word goes on after, or one with an uppercase E: KataGo prints exponents with a lowercase e and hashes in
+# uppercase hex (Global::uint64ToHexString), so the hash 100000E5F0 starts with the integer 100000, not with 1e10.
+NUMBER = re.compile(r'(?<![\w.])([-+]?(?:\d+\.\d*|\.\d+|\d+)(?:e[-+]?\d+(?![\w.]))?)(?![\d.])')
+NUMBER_PARTS = re.compile(r'[-+]?\d*(?:\.(\d*))?(?:e([-+]?\d+))?')
+# The coarsest last printed digit, as a power of ten, that may flip at a rounding boundary: hundredths, as in 17.60c.
+# A number printed to tenths (komi 7.5, the lead +43.7 of a search summary) is printed far coarser than float noise,
+# so a change in its last digit is a real change.
+ROUNDING_FLIP_COARSEST_DIGIT = -2
 
 
-def last_digit_unit(number: str) -> float:
-    """The value of one unit in the last printed digit: 1e-6 for '0.000034', 1e-15 for '1.84059871e-07'."""
+def last_digit_exponent(number: str) -> int:
+    """The power of ten of one unit in the last printed digit: -6 for '0.000034', -15 for '1.84059871e-07'."""
     match = NUMBER_PARTS.fullmatch(number)
-    return 10.0 ** (int(match.group(2) or 0) - len(match.group(1) or ''))
+    return int(match.group(2) or 0) - len(match.group(1) or '')
 
 
 def is_decimal(number: str) -> bool:
-    return '.' in number or 'e' in number or 'E' in number
+    return '.' in number or 'e' in number
 
 
 def numeric_deviation(expected: list[str], actual: list[str], rel_tol: float, abs_tol: float) -> float | None:
     """For two texts that differ only in decimal numbers, the largest |a - b| as a fraction of what is allowed:
-    abs_tol + rel_tol * max(|a|, |b|), plus one unit in the last printed digit so that a value printed either side
-    of a rounding boundary still matches. None when they differ in anything else, including integers, which
-    count things (moves, visits, rows) and must match exactly, or when a number is further apart than allowed."""
+    abs_tol + rel_tol * max(|a|, |b|), plus one unit in the last printed digit where that digit is a hundredth or
+    finer, so that a value printed either side of a rounding boundary still matches. None when they differ in
+    anything else, including integers, which count things (moves, visits, rows) and must match exactly, or when a
+    number is further apart than allowed."""
     if len(expected) != len(actual):
         return None
     worst = 0.0
@@ -196,7 +204,11 @@ def numeric_deviation(expected: list[str], actual: list[str], rel_tol: float, ab
             if i % 2 == 0 or not (is_decimal(a) and is_decimal(b)):
                 return None
             x, y = float(a), float(b)
-            allowed = abs_tol + rel_tol * max(abs(x), abs(y)) + max(last_digit_unit(a), last_digit_unit(b))
+            if not (math.isfinite(x) and math.isfinite(y)):
+                return None
+            digit = max(last_digit_exponent(a), last_digit_exponent(b))
+            flip = 10.0 ** digit if digit <= ROUNDING_FLIP_COARSEST_DIGIT else 0.0
+            allowed = abs_tol + rel_tol * max(abs(x), abs(y)) + flip
             worst = max(worst, abs(x - y) / allowed)
             if worst > 1:
                 return None

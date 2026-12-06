@@ -37,6 +37,10 @@ jobs:
         working-directory: cpp
         run: |
           "$RUNNER_TEMP/kg-build/katago" runtests > "$RUNNER_TEMP/kg-runtests.log"
+          # runoutputtests writes the book pages of tests/results/bookhtml. Starting from none, a committed page it
+          # stops writing shows as deleted to the check below; upstream.orphan-bookhtml-files lists the pages it
+          # already does not write.
+          rm -r tests/results/bookhtml
           "$RUNNER_TEMP/kg-build/katago" runoutputtests > "$RUNNER_TEMP/kg-runoutputtests.log"
       # Only outputs that do not depend on GPU numerics, and the fork fixtures committed from Eigen.
       # The rest of cpp/tests/results is upstream's RTX A5000 output; see docs/KG_EXPECTED_OUTPUTS.md.
@@ -44,7 +48,7 @@ jobs:
         working-directory: cpp
         run: |
           python3 ../python/kg_expected_outputs.py run-fixtures --katago "$RUNNER_TEMP/kg-build/katago"
-          # runtests above rewrote tests/results/bookhtml; run-fixtures rewrote the fork fixtures. The raw
+          # runoutputtests above rewrote tests/results/bookhtml; run-fixtures rewrote the fork fixtures. The raw
           # differences go to the artifact; the comparator judges them with the rules, which let the NN numbers of
           # the Eigen fixtures move in their last digits with the runner's compiler and its target
           # (toolchain.eigen-float-rounding). Anything else changed, new or deleted fails.

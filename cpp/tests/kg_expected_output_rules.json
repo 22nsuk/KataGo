@@ -13,7 +13,7 @@
     "skip-if-missing-models": "when the run could not make the file for want of models, report it as skipped",
     "drop-lines": "delete lines matching line_regex (re.search) on both sides before comparing",
     "mask": "replace every match of line_regex (re.sub) with replacement on both sides before comparing",
-    "numeric-tolerance": "decimal numbers may differ by abs_tol + rel_tol * max(|a|, |b|) plus one unit in their last printed digit; all other text, integers included, must match (vs-committed only: one machine gives the same bits twice)"
+    "numeric-tolerance": "decimal numbers may differ by abs_tol + rel_tol * max(|a|, |b|), plus one unit in their last printed digit where that digit is a hundredth or finer; all other text, integers and hex hashes included, must match (vs-committed only: one machine gives the same bits twice)"
   },
   "conditions": {
     "backend": "the backend that made the actual outputs is this one",
@@ -127,6 +127,9 @@
         "vs-committed",
         "base-vs-head-cross-machine"
       ],
+      "when": {
+        "backend_not": "eigen"
+      },
       "files": [
         "tests/results/**/*.log",
         "tests/results/**/*.stderr"
@@ -134,10 +137,11 @@
       "action": "mask",
       "line_regex": "(NN rows: |NN batches: |NN avg batch size: |finishing, processed )[0-9. ]+(rows [0-9]+ batches)?",
       "replacement": "\\1<N>",
-      "reason": "How many positions the search evaluates follows the GPU numerics and eval-cache hits.",
+      "reason": "How many positions the search evaluates follows the GPU numerics and eval-cache hits. Not on Eigen: the fork fixtures the Eigen CI job compares were committed from Eigen and print these counts exactly (analysis/outofturnhandicap.txt.stderr evaluates one position per request), so a change in them is a signal there.",
       "evidence": [
         "RTX A5000 vs RTX 4090: gtp/printsgffinalscore.txt.log NN rows 268 vs 269, sampletest-hint/log.log 7279 vs 7254",
-        "identical between two runs on one GPU, so same-machine base-vs-head does not mask them"
+        "identical between two runs on one GPU, so same-machine base-vs-head does not mask them",
+        "Eigen: the 13 counter lines of analysis/outofturnhandicap.txt.stderr are the same from the committing build and from a -march=x86-64-v3 build, which reproduces the GitHub runner's outputs of that fixture; no upstream output that Eigen regenerates passes only because of this mask, and no RTX 4090 verdict depends on the condition (2026-12-07, docs/KG_EXPECTED_OUTPUTS.md)"
       ]
     },
     {
@@ -269,6 +273,37 @@
       ]
     },
     {
+      "id": "upstream.orphan-bookhtml-files",
+      "kind": "orphan",
+      "modes": [
+        "vs-committed"
+      ],
+      "files": [
+        "tests/results/bookhtml/00/1914085000B63B9CDFA79D5E46E7F4F0AF083A16D86C2847A66D1D964D580B72.html",
+        "tests/results/bookhtml/01/04DD95D301B0A2F4703B3208D576D815A0970CF1F769483FC5B33E4892A6A2C5.html",
+        "tests/results/bookhtml/01/087A91D601B7AE323571DE219ADFC452E15F44577C11C1F33DD932B7DC3CAC06.html",
+        "tests/results/bookhtml/04/582CE3F7042C68742DB4E536AE45BCFCF181B63082EDE6F387F79462D39983EA.html",
+        "tests/results/bookhtml/18/1348BE2E185C3B383D98A2EB8CA38DEDC314696B68D5E4B733AA3BDFA0D008C2.html",
+        "tests/results/bookhtml/2B/135745CA2B281C44800BA382F7B53922A1C4DFD2636DB69FFF0F3CF6A3B04901.html",
+        "tests/results/bookhtml/84/0CE5340384809D7F51CCF807E4D31450A6A5F134456A479F60F39D8787659861.html",
+        "tests/results/bookhtml/87/115D5BAD87D16F6FC11E5253300E850840FD2E71C1081F012C2A919E4866F25E.html",
+        "tests/results/bookhtml/8A/9A39C91C8A097F7C819FEBDA12CCC51631ABE19FDAAA2F795C0C02D132B84158.html",
+        "tests/results/bookhtml/8D/12F3FFAA8D2F04F609AEB7CAFE2D416FAB96F8B8F5E86F36735B1C9120905272.html",
+        "tests/results/bookhtml/A8/02013E8BA826FB1EA4448D3CC0E5B3234B05DB053AD458076C62CEB810E47B40.html",
+        "tests/results/bookhtml/B7/19AF84A1B7F809E830B722E09E2D8C4FEED975C01BFB235DC77BD1B35CAEF8F8.html",
+        "tests/results/bookhtml/C4/3C66CFA1C4081459EF4C5EDBDCD6FAA44703DF4D2F0AC62BC4E69129598CB631.html",
+        "tests/results/bookhtml/D5/0EBC1635D5BBD265ABAA804F3B8355B65206EAD290AA7A4D5465D426CF538C60.html",
+        "tests/results/bookhtml/E6/5DE5DBB5E626B16C8557A629ECD96A9F20591BD96978322C79B8A3ABAE93DACD.html",
+        "tests/results/bookhtml/F9/1EEE9328F9E906CAB35BBB7225762B54D3BCA5E8CC173C5F1C29CA0E8F647C71.html"
+      ],
+      "action": "ignore-file",
+      "reason": "runoutputtests (runBookTests) no longer writes these 16 of the 63 committed book pages: upstream changed the book test and committed its new pages without removing these. They are upstream's to keep or remove. The CI job empties tests/results/bookhtml before runoutputtests, so these show as deleted there, and a missing page that is not listed here fails.",
+      "evidence": [
+        "added by upstream 95520970 (2023-09-17) and last changed by 63e2c614 (2023-10-29), one also by 6ca00c1f (2024-12-02); upstream 518fa301 (2025-01-04, \"Fix book test bug\") added 24 pages and removed none",
+        "upstream 52df93bf has the same 63 pages and the same book code (cpp/book, cpp/tests/testbook.cpp); from an empty folder, runoutputtests of this tree writes the other 47 byte for byte and none of these (2026-12-07, local Eigen build)"
+      ]
+    },
+    {
       "id": "backend.eigen-canonical-fixtures",
       "kind": "backend",
       "modes": [
@@ -310,7 +345,8 @@
       "reason": "The Eigen build's NN numbers move in their last digits with the compiler and its target: GCC on the GitHub runner's Ubuntu 26.04 image appears to emit AVX2/FMA code by default, which rounds differently from the SSE2 build these files were made with, and compiler or C library updates move them again. The runner image changes without notice, so these files are compared with a tolerance; text, integers and line structure must still match.",
       "evidence": [
         "GitHub Actions run 47639174087 (ubuntu-26.04 20261129.15, GCC 15.2.0): the four files differ from the committed ones by at most 1.5e-5, 11% of this tolerance",
-        "local GCC 13.3 builds: -march=x86-64-v3 reproduces the runner's outofturnhandicap outputs exactly and leaves one-unit differences in the last printed digit elsewhere; pinning Eigen's L1 cache size to 32 KiB changes no bit (docs/KG_EXPECTED_OUTPUTS.md)"
+        "local GCC 13.3 builds: -march=x86-64-v3 reproduces the runner's outofturnhandicap outputs exactly and leaves one-unit differences in the last printed digit elsewhere; pinning Eigen's L1 cache size to 32 KiB changes no bit (docs/KG_EXPECTED_OUTPUTS.md)",
+        "2026-12-07, with no last-digit unit for numbers printed to tenths: the -march=x86-64-v3 build and the runner's differences still reach at most 11% of this tolerance, from numbers printed to six or more decimals; no number printed to tenths or hundredths differed"
       ]
     },
     {
@@ -513,7 +549,7 @@
     }
   ],
   "eigen_ci_fixtures": {
-    "description": "Fork fixtures the Eigen CI job regenerates with the command lines of cpp/runcmdtests.sh and compares byte for byte with the committed files (git diff). gtp_loop and analysis_loop name inputs under tests/gtp and tests/analysis; lines_writing names the stdout file of a single katago line of the script.",
+    "description": "Fork fixtures the Eigen CI job regenerates with the command lines of cpp/runcmdtests.sh and compares with the committed files through compare --git-changes: byte for byte, except the NN numbers of the files toolchain.eigen-float-rounding names, which may move within its tolerance. No other rule may apply to their outputs there (python/test_kg_expected_outputs.py). gtp_loop and analysis_loop name inputs under tests/gtp and tests/analysis; lines_writing names the stdout file of a single katago line of the script.",
     "gtp_loop": [
       "loadsgfhandicap.txt",
       "loadsgfoutofturn.txt",

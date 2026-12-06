@@ -33,14 +33,20 @@ NN 수치가 GPU마다 조금씩 다르면 탐색이 근소한 갈림길에서 �
 | 대상 | 어디서 | 방법 |
 | --- | --- | --- |
 | `runOutputTests.txt` | CI (`Root tree reuse`의 Eigen job) | `katago runoutputtests` stdout을 규칙 파일로 비교합니다. NN이 없는 테스트라 Eigen과 CUDA 출력이 같습니다 |
-| `bookhtml/` | CI (같은 job) | `runtests`가 다시 쓴 파일 가운데 git이 바뀌었다고 보는 것을 규칙 파일로 비교합니다(`--git-changes`) |
-| 포크 fixture (규칙 파일의 `eigen_ci_fixtures`) | CI (같은 job) | `runcmdtests.sh`의 해당 줄을 그대로 돌린 뒤 같은 방식으로 비교합니다. NN 수치를 찍는 4개 파일만 허용 오차를 둡니다(아래 "Eigen 수치의 끝자리") |
+| `bookhtml/` | CI (같은 job) | 폴더를 비운 뒤 `runoutputtests`가 다시 쓰게 하고, git이 바뀌었거나 지워졌다고 보는 파일을 규칙 파일로 비교합니다(`--git-changes`). 더는 쓰지 않는 커밋된 페이지는 지워진 것으로 나와 실패합니다. 이미 쓰지 않는 업스트림 페이지 16개는 규칙 `upstream.orphan-bookhtml-files`가 뺍니다(아래 "알려진 낡은 부분") |
+| 포크 fixture (규칙 파일의 `eigen_ci_fixtures`) | CI (같은 job) | `runcmdtests.sh`의 해당 줄을 그대로 돌린 뒤 같은 방식으로 비교합니다. NN 수치를 찍는 4개 파일만 허용 오차를 둡니다(아래 "Eigen 수치의 끝자리"). 그 밖의 규칙은 CI 환경에서 이 출력들에 걸리지 않아야 하고, `python/test_kg_expected_outputs.py`가 그것을 확인합니다 |
 | NN 값에 좌우되는 업스트림 파일 | 로컬, 같은 장비 | 변경 전(base)과 후(head)를 같은 cmake 설정으로 빌드해 두 출력을 비교합니다. 커밋본과는 비교하지 않습니다 |
 | b18·b28·b40 모델이 필요한 파일 | 모델이 있을 때만 | `cpp/models/`는 저장소에 없습니다. 모델이 없으면 건너뜁니다 |
 
 CI job의 단계는 `.github/workflows/kg-root-reuse.yml`의 "Check committed outputs that do not depend
-on the GPU"이고, `scripts/test_ci_policy.py`가 그 단계가 빠지지 않게 확인합니다. 원본 차이
-(`git diff`, `git status`)는 실패 여부와 상관없이 `root-reuse-proof` 산출물에 남습니다.
+on the GPU"입니다. `scripts/test_ci_policy.py`는 그 단계가 빠지거나 실패해도 job이 통과하게 바뀌지
+않았는지 확인합니다. 주석이 아닌 명령을 읽고, `run-fixtures`와 비교 명령의 인자, 실패 분기의
+`exit 1`, `continue-on-error`·`if`·셸 설정이 없는지, bookhtml을 `runoutputtests` 전에 비우는지를 봅니다.
+
+원본 차이(`git diff`, `git status`)는 `root-reuse-proof` 산출물에 남습니다. 다만 단계는 `bash -e`로
+돌고 `run-fixtures`가 먼저이므로, `run-fixtures`가 실패하면(fixture 명령이 0이 아닌 값으로 끝나거나
+`runcmdtests.sh`·규칙 파일을 읽지 못하면) 두 파일이 만들어지지 않습니다. 그때 근거는 job 로그에
+있습니다. 정상 실행에서도 `git status`에는 bookhtml 페이지 16개가 지워진 것으로 나옵니다(위 표).
 
 ## Eigen 수치의 끝자리
 
@@ -77,13 +83,22 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 실패가 납니다. 그래서 커밋본은 그대로 두고, 이 4개 파일에만 허용 오차를 둡니다(규칙
 `toolchain.eigen-float-rounding`).
 
-- 소수점이나 지수가 있는 수는 `abs_tol + rel_tol × max(|a|, |b|)`에 마지막 자리 1단위를 더한
-  만큼까지 달라도 됩니다. `rel_tol`은 1e-4, `abs_tol`은 1e-5입니다. 마지막 자리 1단위는 반올림
-  경계 양쪽에 찍힌 값(`17.60c`와 `17.61c`)을 같게 봅니다.
+- 소수점이나 지수가 있는 수는 `abs_tol + rel_tol × max(|a|, |b|)`만큼까지 달라도 됩니다. `rel_tol`은
+  1e-4, `abs_tol`은 1e-5입니다. 마지막 자리가 소수 둘째 자리이거나 그보다 작은 수에는 마지막 자리
+  1단위를 더 허용해, 반올림 경계 양쪽에 찍힌 값(`17.60c`와 `17.61c`)을 같게 봅니다.
+- 소수 첫째 자리까지만 찍힌 수(`"komi":7.5`, 탐색 요약의 `(+43.7 L +39.5)`)에는 그 1단위를 주지
+  않습니다. 부동소수 오차보다 훨씬 거칠게 찍힌 수라 마지막 자리가 바뀌면 실제 변화로 봅니다. 러너에서
+  본 오차(최대 1.5e-5)로 이런 수가 반올림 경계를 넘을 확률은 수 하나에 대략 3e-4입니다(추정).
 - 정수(수 번호, 방문 수, NN 행 수), 좌표, 해시, `NAN`, 줄 수와 그 밖의 글자는 그대로 같아야 합니다.
-- 러너의 차이와 위 네 빌드의 차이는 모두 허용 오차의 11%를 넘지 않았습니다. 이 fixture가 지키는
-  변화, 예를 들어 `whiteHandicapBonus`를 바꿀 때 `rawLead`가 39.4995에서 41.2187로 움직이는
-  차이는 허용 오차의 약 400배입니다.
+  지수는 소문자 `e`만, 그리고 뒤에 글자나 `.`가 이어지지 않을 때만 지수로 봅니다. KataGo는 지수를
+  소문자로, 해시를 대문자 16진(`Global::uint64ToHexString`)으로 찍으므로, 해시 `100000E5F0`의
+  앞부분은 1e10이 아니라 정수 100000으로 읽혀 그대로 비교됩니다. 표기만 바뀐 같은 값(`0.5`와
+  `5e-1`)은 같게 봅니다.
+- 러너의 차이와 위 네 빌드의 차이는 모두 허용 오차의 11%를 넘지 않았습니다. 2026-12-07에 소수 첫째
+  자리 규칙을 넣고 `-march=x86-64-v3` 빌드와 러너 차이로 다시 재도 같았습니다. 차이는 모두 소수
+  여섯째 자리 이상까지 찍힌 수에 있었습니다. 이 fixture가 지키는 변화, 예를 들어
+  `whiteHandicapBonus`를 바꿀 때 `rawLead`가 39.4995에서 41.2187로 움직이는 차이는 허용 오차의 약
+  400배입니다.
 - 같은 장비의 두 빌드를 비교하는 `base-vs-head`에서는 같은 비트가 나와야 하므로 허용 오차를 둘 수
   없습니다. 규칙 파일에 그렇게 쓰면 비교 도구가 규칙 파일을 거부합니다.
 
@@ -98,17 +113,17 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 
 - `vs-committed`: 다시 만든 출력과 커밋본을 비교합니다.
 - `base-vs-head`: 같은 장비·같은 설정에서 변경 전후 출력을 비교합니다.
-- `base-vs-head-cross-machine`: 변경 전 출력을 다른 장비나 드라이버에서 가져온 경우입니다. GPU 이름과 NN 카운터를 가립니다.
+- `base-vs-head-cross-machine`: 변경 전 출력을 다른 장비나 드라이버에서 가져온 경우입니다. GPU 이름과, Eigen이 아닌 백엔드에서는 NN 카운터를 가립니다.
 
 | 규칙 | 하는 일 |
 | --- | --- |
 | `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, batched NN 오차, 무작위 시드, 다중 스레드 배치 수)을 빼거나 지웁니다 |
-| `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다 |
+| `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다. NN 평가 횟수는 Eigen에서는 가리지 않습니다. 포크 fixture가 Eigen 출력이고 Eigen에서는 이 횟수가 그대로 나오기 때문입니다(`analysis/outofturnhandicap.txt.stderr`의 13줄). Eigen으로 다시 만든 업스트림 출력 가운데 이 마스크 덕에 통과하던 것은 없었습니다 |
 | `stale.cuda-graph-log-wording` | 업스트림이 문구를 바꾼 뒤 다시 만들지 않은 CUDA 그래프 로그 줄 15개 파일을 가립니다 |
 | `build.distributed-*` | `BUILD_DISTRIBUTED=0` 빌드에서 안 나오는 1줄(`runOutputTests.txt`)과 `cmd/contribute_help.stdout`을 다룹니다 |
 | `stale.gtp-basic-search-debug` | 포크 탓으로 낡은 `gtp/basic.txt.{stderr,log}`를 커밋본 비교에서 뺍니다 |
 | `models.require-big-models` | 모델이 없어 못 만든 파일을 건너뜁니다 |
-| `upstream.orphan-v100-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개를 비교하지 않습니다 |
+| `upstream.orphan-v100-files`, `upstream.orphan-bookhtml-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개와, `runoutputtests`가 더는 쓰지 않는 업스트림 book 페이지 16개를 비교하지 않습니다 |
 | `backend.eigen-canonical-fixtures` | Eigen이 아닌 백엔드에서는 포크 fixture를 커밋본과 비교하지 않습니다 |
 | `toolchain.eigen-float-rounding` | Eigen으로 다시 만든 포크 fixture 4개의 NN 수치가 끝자리에서 달라도 되게 합니다(위 "Eigen 수치의 끝자리") |
 | `gpu.nn-dependent-files-rtx4090`, `gpu.nn-dependent-files-eigen` | 그 백엔드에서 커밋본과 다른 업스트림 파일을 커밋본 비교에서 뺍니다(측정한 목록) |
@@ -152,7 +167,9 @@ CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 1
    커밋합니다. `.log`는 `.gitignore`의 `*.log`에 걸리므로 포크 fixture에서는 커밋하지 않습니다.
 3. 입력 이름을 규칙 파일의 `eigen_ci_fixtures`에 넣습니다. 그러면 CI가 비교합니다. 결과에 NN
    수치(정책, 소유권, 승률, 점수 등)가 찍히면 그 결과 파일을 `toolchain.eigen-float-rounding`의
-   `files`에도 넣습니다. NN 수치가 없는 결과는 넣지 않고 바이트까지 비교되게 둡니다.
+   `files`에도 넣습니다. NN 수치가 없는 결과는 넣지 않고 바이트까지 비교되게 둡니다. 업스트림
+   출력을 위한 규칙(`gpu.*`, `env.*` 등)이 새 출력에 걸리면 `python/test_kg_expected_outputs.py`가
+   실패합니다. 그때는 그 규칙의 범위를 좁힙니다.
 4. 로컬에서 CI와 같은 비교를 하려면, Eigen으로 빌드한 뒤 저장소 루트에서
    `python3 python/kg_expected_outputs.py run-fixtures --katago <빌드>/katago`를 돌리고 위의
    `compare ... --git-changes cpp/tests/results`로 판정합니다. 원본 차이는
@@ -164,8 +181,10 @@ CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 1
 - 업스트림이 바꾼 결과 파일은 업스트림 것을 받습니다. 충돌은 포크가 줄을 고친 파일
   (`runOutputTests.txt`, `gtp/printsgf.txt.{stdout,log}` 등)에서만 납니다. 업스트림 값을 받은 뒤
   포크의 줄을 다시 적용합니다.
-- 업스트림이 `cpp/runcmdtests.sh`의 루프 줄 모양을 바꾸면 `run-fixtures`가 줄을 찾지 못하고
-  실패합니다. 조용히 다른 명령을 돌리지 않도록 일부러 그렇게 했습니다.
+- 업스트림이 `cpp/runcmdtests.sh`의 루프 줄 모양을 바꾸면 `run-fixtures`가 실패합니다. 줄을 찾지
+  못해 실패하기도 하고, 찾은 줄을 실행하다 실패하기도 합니다. 예를 들어 리다이렉션을 `\` 다음 줄로
+  넘기면 첫 줄만 찾아 돌리므로 katago가 `\`를 인자로 받고 `PARSE ERROR`로 끝납니다. `run-fixtures`는
+  한 줄짜리 명령만 다루며, 조용히 다른 명령을 돌리지 않도록 일부러 그렇게 했습니다.
 - 업스트림이 결과를 통째로 다시 만들었다면 `gpu.*` 목록을 다시 측정합니다. 측정은 규칙 파일에서
   `gpu.*` 목록을 뺀 상태로 `compare --trees`를 돌려 `DIFFERENT`로 나온 파일을 모으는 방식입니다.
 
@@ -177,10 +196,11 @@ CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 1
 | CUDA 그래프 로그 줄(15개 파일) | 업스트림 `932fd6f6`이 문구를 바꾼 뒤 다시 만들지 않음 | 업스트림이 다시 만들 때까지 규칙으로 가립니다 |
 | `cmd/contribute_help.stdout`, `runOutputTests.txt`의 1줄 | 업스트림은 `BUILD_DISTRIBUTED=1`로 만듦 | 지우지 않고 규칙으로 다룹니다(지우면 병합 때 충돌 후보가 됨) |
 | `runSearchTests-*-fp16.txt` 4개 | 2018년 V100 값이고 어느 스크립트도 만들지 않음 | 업스트림 소유라 그대로 둡니다 |
+| `bookhtml/`의 페이지 63개 가운데 16개 | 업스트림 `95520970`(2023-09-17)이 만든 페이지인데, `518fa301`(2025-01-04)이 책 테스트를 바꾸며 새 페이지 24개만 커밋하고 이것들은 지우지 않음. 업스트림 `52df93bf`도 같은 63개와 같은 책 코드를 가짐 | 업스트림 소유라 그대로 둡니다. 규칙 `upstream.orphan-bookhtml-files`. 나머지 47개는 CI가 빈 폴더에서 다시 쓰게 해 바이트까지 비교합니다 |
 
 ## 결정 기록 (2026-12-06)
 
-E3 1단계 조사(`944f4423` 기준) 뒤 사용자가 정했습니다.
+1~8번은 E3 1단계 조사(`944f4423` 기준) 뒤, 9번은 같은 날 PR #62의 첫 CI 실패 뒤 사용자가 정했습니다.
 
 1. 기준: 업스트림 값은 유지하고(A5000), 포크는 백엔드와 무관한 어긋남만 고치며, NN에 좌우되는
    파일은 같은 장비의 base↔head 비교로 검증합니다. RTX 4090으로 전부 다시 만드는 안은 병합
@@ -196,3 +216,8 @@ E3 1단계 조사(`944f4423` 기준) 뒤 사용자가 정했습니다.
 6. V100 파일 4개는 그대로 둡니다.
 7. `gtp/basic.txt`의 낡은 블록은 그대로 두고 커밋본 비교에서 뺍니다.
 8. CUDA 그래프 로그 문구는 규칙으로 가립니다.
+9. 포크 fixture 가운데 NN 수치를 찍는 4개 파일(`analysis/outofturnhandicap.txt.{stdout,stderr}`,
+   `gtp/rawnnrestart.txt.stdout`, `gtp/set_player_to_move.txt.stdout`)은 허용 오차 안에서 비교합니다.
+   `rel_tol` 1e-4, `abs_tol` 1e-5, 마지막 자리 1단위입니다(`c88f545e`). 러너의 컴파일 대상 때문에
+   끝자리가 달라 첫 CI가 실패했기 때문입니다(위 "Eigen 수치의 끝자리"). 마지막 자리 1단위를 받는 수의
+   범위는 그 절에 적었습니다.
