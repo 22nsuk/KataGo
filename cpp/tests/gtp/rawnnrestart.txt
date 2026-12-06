@@ -1,0 +1,14 @@
+# kata-raw-nn for white right after white's first move in a handicap game, so for the player not to move,
+# which starts the history over (b4088055); then with whiteHandicapBonus 0 and with another komi.
+# A fork fixture, kept apart from rawnn.txt so that file stays upstream's. Its expected output comes from the
+# Eigen backend (docs/KG_EXPECTED_OUTPUTS.md).
+boardsize 9
+kata-set-rules chinese
+komi 7.5
+fixed_handicap 4
+play w e5
+kata-raw-nn w 0
+kata-set-rule whiteHandicapBonus 0
+kata-raw-nn w 0
+komi 11.5
+kata-raw-nn w 0

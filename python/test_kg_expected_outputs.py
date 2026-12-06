@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Checks for python/kg_expected_outputs.py and the rules file it reads."""
+from __future__ import annotations
+
+import io
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kg_expected_outputs as kg  # noqa: E402
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def minimal_rules(*rules: dict, fixtures: dict | None = None) -> kg.Rules:
+    data = {
+        'schema': kg.SCHEMA,
+        'modes': {'vs-committed': '', 'base-vs-head': ''},
+        'actions': {a: '' for a in kg.ALL_ACTIONS},
+        'rules': [dict(r, reason=r.get('reason', 'r'), evidence=r.get('evidence', ['e'])) for r in rules],
+    }
+    if fixtures is not None:
+        data['eigen_ci_fixtures'] = fixtures
+    return kg.Rules(data)
+
+
+class TempFiles:
+    def __init__(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+
+    def write(self, name: str, text: str) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode('utf-8'))
+        return path
+
+
+class GlobTest(unittest.TestCase):
+    def test_double_star_spans_folders_and_none(self):
+        regex = kg.glob_to_regex('tests/results/**/*.log')
+        self.assertTrue(regex.match('tests/results/x.log'))
+        self.assertTrue(regex.match('tests/results/gtp/x.txt.log'))
+        self.assertTrue(regex.match('tests/results/a/b/x.log'))
+        self.assertFalse(regex.match('tests/results/gtp/x.txt.stdout'))
+
+    def test_single_star_stays_in_one_folder(self):
+        regex = kg.glob_to_regex('tests/results/run*.txt')
+        self.assertTrue(regex.match('tests/results/runOutputTests.txt'))
+        self.assertFalse(regex.match('tests/results/gtp/run.txt'))
+
+
+class CompareTest(unittest.TestCase):
+    def setUp(self):
+        self.files = TempFiles()
+        self.addCleanup(self.files.dir.cleanup)
+
+    def compare(self, rules, key, expected, actual, mode='vs-committed', env=None):
+        exp = self.files.write('exp/' + key, expected) if expected is not None else None
+        act = self.files.write('act/' + key, actual) if actual is not None else None
+        return kg.compare_one(rules, mode, env or kg.Env(), key, exp, act)
+
+    def test_build_distributed_line_is_dropped_only_for_builds_without_it(self):
+        rules = minimal_rules({'id': 'b', 'kind': 'build-config', 'modes': ['vs-committed'],
+                               'when': {'build_distributed': 0}, 'files': ['tests/results/runOutputTests.txt'],
+                               'action': 'drop-lines', 'line_regex': '^All task parsing tests passed!$'})
+        key = 'tests/results/runOutputTests.txt'
+        committed = 'a\nAll task parsing tests passed!\nb\n'
+        self.assertEqual(self.compare(rules, key, committed, 'a\nb\n', env=kg.Env('eigen', None, 0)).status,
+                         'SAME-AFTER-RULES')
+        self.assertEqual(self.compare(rules, key, committed, 'a\nb\n', env=kg.Env('eigen', None, 1)).status,
+                         'DIFFERENT')
+        result = self.compare(rules, key, committed, 'a\nc\n', env=kg.Env('eigen', None, 0))
+        self.assertEqual(result.status, 'DIFFERENT')
+        self.assertIn('+c', result.diff)
+
+    def test_mask_applies_to_both_sides(self):
+        rules = minimal_rules({'id': 'g', 'kind': 'gpu', 'modes': ['vs-committed'], 'files': ['**/*.log'],
+                               'action': 'mask', 'line_regex': r'Found GPU .* memory \d+', 'replacement': 'GPU'})
+        result = self.compare(rules, 'tests/results/x.log', ': Found GPU A memory 1\nz\n', ': Found GPU B memory 2\nz\n')
+        self.assertEqual(result.status, 'SAME-AFTER-RULES')
+
+    def test_mode_and_conditions_select_rules(self):
+        rules = minimal_rules(
+            {'id': 'eigen-fixture', 'kind': 'backend', 'modes': ['vs-committed'], 'when': {'backend_not': 'eigen'},
+             'files': ['tests/results/gtp/f.stdout'], 'action': 'skip-vs-committed'},
+            {'id': 'other-gpu', 'kind': 'gpu', 'modes': ['vs-committed'],
+             'when': {'backend': 'cuda', 'gpu_not_matching': 'RTX A5000'},
+             'files': ['tests/results/gtp/g.stdout'], 'action': 'skip-vs-committed'})
+        f, g = 'tests/results/gtp/f.stdout', 'tests/results/gtp/g.stdout'
+        self.assertEqual(self.compare(rules, f, '1\n', '2\n', env=kg.Env('cuda', 'X', 0)).status, 'SKIPPED')
+        self.assertEqual(self.compare(rules, f, '1\n', '2\n', env=kg.Env('eigen', None, 0)).status, 'DIFFERENT')
+        self.assertEqual(self.compare(rules, f, '1\n', '2\n', mode='base-vs-head',
+                                      env=kg.Env('cuda', 'X', 0)).status, 'DIFFERENT')
+        self.assertEqual(self.compare(rules, g, '1\n', '2\n', env=kg.Env('cuda', 'NVIDIA GeForce RTX 4090', 0)).status,
+                         'SKIPPED')
+        self.assertEqual(self.compare(rules, g, '1\n', '2\n', env=kg.Env('cuda', 'NVIDIA RTX A5000', 0)).status,
+                         'DIFFERENT')
+        self.assertEqual(self.compare(rules, g, '1\n', '2\n', env=kg.Env('cuda', None, 0)).status, 'DIFFERENT')
+
+    def test_missing_outputs(self):
+        rules = minimal_rules({'id': 'm', 'kind': 'missing-input', 'modes': ['vs-committed'],
+                               'files': ['tests/results/big.txt'], 'action': 'skip-if-missing-models'})
+        self.assertEqual(self.compare(rules, 'tests/results/big.txt', '1\n', None).status, 'SKIPPED')
+        self.assertEqual(self.compare(rules, 'tests/results/big.txt', '1\n', '2\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare(rules, 'tests/results/small.txt', '1\n', None).status, 'MISSING')
+        self.assertEqual(self.compare(rules, 'tests/results/new.log', None, '1\n').status, 'NOT-COMMITTED')
+
+    def test_trailing_newline_counts(self):
+        rules = minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['nothing'],
+                               'action': 'ignore-file'})
+        self.assertEqual(self.compare(rules, 'tests/results/a.txt', 'a\n', 'a').status, 'DIFFERENT')
+
+    def test_report_exit_status(self):
+        out = io.StringIO()
+        ok = [kg.Result('a', 'SAME'), kg.Result('b', 'SKIPPED', 'r'), kg.Result('c', 'NOT-COMMITTED')]
+        self.assertEqual(kg.report(ok, out, 10, False), 0)
+        self.assertEqual(kg.report(ok + [kg.Result('d', 'MISSING')], out, 10, False), 1)
+
+    def test_bad_rules_are_refused(self):
+        with self.assertRaises(kg.RulesError):
+            minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['a'], 'action': 'mask',
+                           'line_regex': 'a'})
+        with self.assertRaises(kg.RulesError):
+            minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['a'],
+                           'action': 'ignore-file', 'when': {'gpu': 'x'}})
+        with self.assertRaises(kg.RulesError):
+            minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['nope'], 'files': ['a'], 'action': 'ignore-file'})
+
+
+def tolerance_rule(**overrides) -> dict:
+    rule = {'id': 'tol', 'kind': 'toolchain', 'modes': ['vs-committed'], 'when': {'backend': 'eigen'},
+            'files': ['tests/results/gtp/*.stdout'], 'action': 'numeric-tolerance', 'rel_tol': 1e-4, 'abs_tol': 1e-5}
+    rule.update(overrides)
+    return rule
+
+
+class NumericToleranceTest(unittest.TestCase):
+    KEY = 'tests/results/gtp/x.txt.stdout'
+
+    def setUp(self):
+        self.files = TempFiles()
+        self.addCleanup(self.files.dir.cleanup)
+
+    def compare(self, expected: str, actual: str, rules=None, env=None) -> kg.Result:
+        rules = rules or minimal_rules(tolerance_rule())
+        return kg.compare_one(rules, 'vs-committed', env or kg.Env('eigen', None, 0), self.KEY,
+                              self.files.write('expected', expected), self.files.write('actual', actual))
+
+    def test_last_digits_of_nn_numbers_may_move(self):
+        # Values from the GitHub runner's Eigen build against the committed ones (E3 stage 2 CI failure).
+        result = self.compare('= {"rawLead":41.2187004,"rawNoResultProb":2.2579114e-07,"visits":1}\n'
+                              '0.3908525 -0.0536376 0.000034\n',
+                              '= {"rawLead":41.2187157,"rawNoResultProb":2.25789762e-07,"visits":1}\n'
+                              '0.3908525 -0.0536382 0.000034\n')
+        self.assertEqual(result.status, 'SAME-WITHIN-TOLERANCE')
+        self.assertTrue(result.detail.startswith('tol; largest difference '), result.detail)
+
+    def test_a_rounding_flip_in_the_last_printed_digit_matches(self):
+        self.assertEqual(self.compare('S  17.60c (+43.7 L +39.5)\n', 'S  17.61c (+43.8 L +39.5)\n').status,
+                         'SAME-WITHIN-TOLERANCE')
+
+    def test_larger_differences_fail(self):
+        self.assertEqual(self.compare('rawLead 39.499527\n', 'rawLead 41.2187004\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.000034\n', '0.000134\n').status, 'DIFFERENT')
+
+    def test_everything_but_decimal_numbers_must_match(self):
+        self.assertEqual(self.compare('"visits":1,"w":0.5\n', '"visits":2,"w":0.5\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('MoveNum: 1 HASH: 1981A72000\n', 'MoveNum: 1 HASH: 1981A72001\n').status,
+                         'DIFFERENT')
+        self.assertEqual(self.compare('-- G6 0.5\n', '-- G7 0.5\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.1 NAN\n', '0.1 0.000001\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.5\n', '0.5\n0.5\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('a 0.5\n', 'b 0.5\n').status, 'DIFFERENT')
+
+    def test_only_where_the_rule_holds(self):
+        self.assertEqual(self.compare('0.3908525\n', '0.3908526\n', env=kg.Env('cuda', None, 0)).status, 'DIFFERENT')
+        rules = minimal_rules(tolerance_rule(files=['tests/results/other.txt']))
+        self.assertEqual(self.compare('0.3908525\n', '0.3908526\n', rules=rules).status, 'DIFFERENT')
+
+    def test_strictest_rule_wins(self):
+        # The loose rule alone allows about 5e-5 here, the strict one about 1.1e-6.
+        rules = minimal_rules(tolerance_rule(), tolerance_rule(id='strict', rel_tol=0, abs_tol=1e-6))
+        self.assertEqual(self.compare('0.3908525\n', '0.3908530\n', rules=rules).status, 'SAME-WITHIN-TOLERANCE')
+        self.assertEqual(self.compare('0.3908525\n', '0.3908545\n', rules=rules).status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.3908525\n', '0.3908545\n').status, 'SAME-WITHIN-TOLERANCE')
+
+    def test_bad_tolerance_rules_are_refused(self):
+        for bad in (tolerance_rule(modes=['vs-committed', 'base-vs-head']), tolerance_rule(rel_tol=None),
+                    tolerance_rule(abs_tol=1), tolerance_rule(rel_tol=True),
+                    {'id': 'm', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['a'], 'action': 'mask',
+                     'line_regex': 'a', 'replacement': 'b', 'rel_tol': 1e-4}):
+            with self.subTest(bad=bad), self.assertRaises(kg.RulesError):
+                minimal_rules(bad)
+
+    def test_report_lists_tolerated_files(self):
+        out = io.StringIO()
+        status = kg.report([kg.Result('a', 'SAME-WITHIN-TOLERANCE', 'tol; largest difference 9% of the tolerance')],
+                           out, 10, False)
+        self.assertEqual(status, 0)
+        self.assertIn('SAME-WITHIN-TOLERANCE a  [tol; largest difference 9% of the tolerance]', out.getvalue())
+
+
+@unittest.skipIf(shutil.which('git') is None, 'needs git')
+class GitChangesTest(unittest.TestCase):
+    def git(self, *args: str) -> None:
+        subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                        '-c', 'commit.gpgsign=false', *args], cwd=self.files.root, check=True, capture_output=True)
+
+    def test_compares_what_git_reports(self):
+        self.files = TempFiles()
+        self.addCleanup(self.files.dir.cleanup)
+        self.git('init', '-q')
+        self.git('config', 'core.autocrlf', 'false')
+        self.files.write('.gitignore', '*.log\n')
+        self.files.write('cpp/tests/results/gtp/near.txt.stdout', '0.3908525\n')
+        self.files.write('cpp/tests/results/gtp/far.txt.stdout', '0.3908525\n')
+        self.files.write('cpp/tests/results/gtp/gone.txt.stdout', 'x\n')
+        self.files.write('cpp/tests/results/gtp/same.txt.stdout', 'x\n')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'outputs')
+        self.files.write('cpp/tests/results/gtp/near.txt.stdout', '0.3908526\n')
+        self.files.write('cpp/tests/results/gtp/far.txt.stdout', '0.4908525\n')
+        (self.files.root / 'cpp/tests/results/gtp/gone.txt.stdout').unlink()
+        self.files.write('cpp/tests/results/gtp/new.txt.stdout', 'x\n')
+        self.files.write('cpp/tests/results/gtp/near.txt.log', 'ignored\n')
+
+        results = kg.compare_git_changes(minimal_rules(tolerance_rule()), 'vs-committed', kg.Env('eigen', None, 0),
+                                         self.files.root / 'cpp' / 'tests' / 'results')
+        self.assertEqual({r.key: r.status for r in results}, {
+            'tests/results/gtp/near.txt.stdout': 'SAME-WITHIN-TOLERANCE',
+            'tests/results/gtp/far.txt.stdout': 'DIFFERENT',
+            'tests/results/gtp/gone.txt.stdout': 'MISSING',
+            'tests/results/gtp/new.txt.stdout': 'UNTRACKED',
+        })
+        self.assertEqual(kg.report(results, io.StringIO(), 10, False), 1)
+
+
+class RepositoryRulesTest(unittest.TestCase):
+    """The committed rules file must load, and every file it names must exist, so renames cannot leave it stale."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.rules = kg.Rules.load(kg.DEFAULT_RULES)
+
+    def test_named_files_exist(self):
+        # Outputs that are never committed (the match games) are named in .gitignore instead.
+        ignored = set((REPO / '.gitignore').read_text(encoding='utf-8').splitlines())
+        missing = []
+        for rule in self.rules.rules:
+            for name in rule['files']:
+                if kg.is_glob(name) or not name.startswith('tests/results/'):
+                    continue
+                if not (kg.CPP_DIR / name).is_file() and f'cpp/{name}' not in ignored:
+                    missing.append(f'{rule["id"]}: {name}')
+        self.assertEqual(missing, [])
+
+    def test_globs_match_something(self):
+        committed = {'tests/results/' + p.relative_to(kg.CPP_DIR / 'tests' / 'results').as_posix()
+                     for p in (kg.CPP_DIR / 'tests' / 'results').rglob('*') if p.is_file()}
+        unmatched = []
+        for rule in self.rules.rules:
+            for name, regex in zip(rule['files'], rule['_files']):
+                if kg.is_glob(name) and name.startswith('tests/results/') and not any(regex.match(c) for c in committed):
+                    unmatched.append(f'{rule["id"]}: {name}')
+        self.assertEqual(unmatched, [])
+
+    def test_eigen_fixtures_come_from_runcmdtests(self):
+        commands = kg.fixture_commands(self.rules, kg.CPP_DIR)
+        self.assertEqual(len(commands), sum(len(self.rules.fixtures.get(k, []))
+                                            for k in ('gtp_loop', 'analysis_loop', 'lines_writing')))
+        for line, _ in commands:
+            self.assertIn('"$KATAGO" ', kg.use_engine(line))
+            self.assertIn('forDeterministicTesting=true', line)
+
+    def test_eigen_fixture_outputs_are_committed(self):
+        for name in self.rules.fixtures.get('gtp_loop', []):
+            for ext in ('stdout', 'stderr'):
+                self.assertTrue((kg.CPP_DIR / 'tests' / 'results' / 'gtp' / f'{name}.{ext}').is_file(), (name, ext))
+        for name in self.rules.fixtures.get('analysis_loop', []):
+            for ext in ('stdout', 'stderr'):
+                self.assertTrue((kg.CPP_DIR / 'tests' / 'results' / 'analysis' / f'{name}.{ext}').is_file(),
+                                (name, ext))
+        for output in self.rules.fixtures.get('lines_writing', []):
+            self.assertTrue((kg.CPP_DIR / output).is_file(), output)
+
+    def test_tolerance_is_only_for_the_regenerated_eigen_fixtures(self):
+        # Numbers may move only in files the Eigen CI job regenerates on whatever CPU the runner has. Everything
+        # else is compared exactly, or skipped by a rule that says why.
+        outputs = set(self.rules.fixtures.get('lines_writing', []))
+        for folder, loop in (('gtp', 'gtp_loop'), ('analysis', 'analysis_loop')):
+            for name in self.rules.fixtures.get(loop, []):
+                outputs |= {f'tests/results/{folder}/{name}.stdout', f'tests/results/{folder}/{name}.stderr'}
+        tolerance_rules = [r for r in self.rules.rules if r['action'] in kg.TOLERANCE_ACTIONS]
+        self.assertTrue(tolerance_rules)
+        for rule in tolerance_rules:
+            self.assertEqual(rule['modes'], ['vs-committed'], rule['id'])
+            self.assertEqual(rule.get('when'), {'backend': 'eigen'}, rule['id'])
+            self.assertLessEqual(set(rule['files']), outputs, rule['id'])
+
+
+class RunFixturesTest(unittest.TestCase):
+    @unittest.skipIf(sys.platform == 'win32', 'runs bash scripts')
+    def test_runs_the_lines_with_the_given_engine(self):
+        files = TempFiles()
+        self.addCleanup(files.dir.cleanup)
+        cpp = files.root / 'cpp'
+        files.write('cpp/runcmdtests.sh', '\n'.join([
+            '#!/bin/bash -eu',
+            'for CMDFILE in tests/gtp/*',
+            'do',
+            '    ./katago gtp -config c 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr < $CMDFILE ',
+            'done',
+            "echo -e 'x' | ./katago gtp -override-config \"logFile=tests/results/gtp/one.log\" 1> tests/results/gtp/one.stdout 2> tests/results/gtp/one.stderr",
+            '']))
+        files.write('cpp/tests/gtp/a.txt', 'input-a\n')
+        engine = files.write('bin/fake-katago', '#!/bin/bash\necho "args: $*"\ncat\n')
+        engine.chmod(0o755)
+        rules = minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['a'],
+                               'action': 'ignore-file'},
+                              fixtures={'gtp_loop': ['a.txt'], 'lines_writing': ['tests/results/gtp/one.stdout']})
+        self.assertEqual(kg.run_fixtures(rules, cpp, engine), 0)
+        self.assertEqual((cpp / 'tests/results/gtp/a.txt.stdout').read_text(), 'args: gtp -config c\ninput-a\n')
+        self.assertTrue((cpp / 'tests/results/gtp/one.stdout').read_text().endswith('x\n'))
+
+    def test_missing_loop_is_an_error(self):
+        with self.assertRaises(kg.RulesError):
+            kg.loop_line(['#!/bin/bash'], 'tests/gtp/*', 'gtp')
+        with self.assertRaises(kg.RulesError):
+            kg.line_writing(['./katago gtp 1> a 2> b', './katago gtp 1> a 2> c'], 'a')
+
+
+if __name__ == '__main__':
+    unittest.main()

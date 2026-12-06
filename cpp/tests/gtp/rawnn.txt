@@ -11,13 +11,3 @@ play b c3
 play w c7
 play b f7
 kata-raw-nn all
-boardsize 9
-kata-set-rules chinese
-komi 7.5
-fixed_handicap 4
-play w e5
-kata-raw-nn w 0
-kata-set-rule whiteHandicapBonus 0
-kata-raw-nn w 0
-komi 11.5
-kata-raw-nn w 0

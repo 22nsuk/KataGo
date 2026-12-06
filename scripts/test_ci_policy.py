@@ -154,6 +154,20 @@ class PolicyTests(unittest.TestCase):
         self.assertIn('runoutputtests', checks[0]['run'])
         self.assertNotIn('if', checks[0])
 
+    def test_root_reuse_compares_the_gpu_independent_expected_outputs(self):
+        steps = load('.github/workflows/kg-root-reuse.yml')['jobs']['native-cpu']['steps']
+        names = [step.get('name') for step in steps]
+        check = steps[names.index('Check committed outputs that do not depend on the GPU')]
+        self.assertGreater(names.index(check['name']), names.index('Check native invariants'))
+        self.assertNotIn('if', check)
+        for token in ('--pair tests/results/runOutputTests.txt', 'run-fixtures', '--git-changes tests/results',
+                      'git diff', 'git status'):
+            self.assertIn(token, check['run'])
+        # The comparator, which applies the rules, decides; the raw git diff only goes to the artifact.
+        self.assertLess(check['run'].index('run-fixtures'), check['run'].index('--git-changes'))
+        self.assertNotIn('[ -s ', check['run'])
+        self.assertIn('test_kg_expected_outputs.py', ' '.join(step.get('run', '') for step in steps))
+
     def test_cuda_cache_is_exact_profile_lock_and_builder_is_unconditional(self):
         workflow = load('.github/workflows/windows-cuda-bundles.yml')
         job = workflow['jobs']['bundle']
