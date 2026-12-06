@@ -2081,6 +2081,35 @@ suicideCount 79
 
 void Tests::runBoardHandicapTest() {
   cout << "Running board handicap test" << endl;
+
+  //The handicap is a function of the starting board and all the moves of the game, written out here directly as
+  //upstream's BoardHistory::computeNumHandicapStones loops over moveHistory. The fork counts it one move at a time
+  //instead (HandicapCount), so the tests below check that count against this.
+  auto referenceNumHandicapStones = [](
+    int startBoardNumBlackStones, int startBoardNumWhiteStones, const vector<Move>& moves, bool assumeMultipleStartingBlackMovesAreHandicap
+  ) {
+    if(startBoardNumWhiteStones != 0)
+      return 0;
+    int blackNonPassTurnsToStart = 0;
+    if(assumeMultipleStartingBlackMovesAreHandicap) {
+      for(size_t i = 0; i<moves.size(); i++) {
+        if(moves[i].pla != P_BLACK) {
+          if(i+1 < moves.size() && moves[i+1].pla != P_BLACK) {
+            blackNonPassTurnsToStart = 0;
+            break;
+          }
+          if(moves[i].loc == Board::PASS_LOC)
+            continue;
+          break;
+        }
+        if(moves[i].loc != Board::PASS_LOC)
+          blackNonPassTurnsToStart += 1;
+      }
+    }
+    int blackTurnAdvantage = startBoardNumBlackStones + blackNonPassTurnsToStart;
+    return blackTurnAdvantage <= 1 ? 0 : blackTurnAdvantage;
+  };
+
   {
     Board board = Board(19,19);
     Player nextPla = P_BLACK;
@@ -2201,35 +2230,9 @@ void Tests::runBoardHandicapTest() {
   }
 
   {
-    //The handicap is a function of the starting board and all the moves of the game. Check every short sequence of
-    //moves and passes against that function written out directly, and check that a history restarted with
-    //restartKeepingGameState anywhere in the sequence, as for a player moving twice in a row, counts the same
-    //and stays on the same turn number.
-    auto referenceNumHandicapStones = [](
-      int startBoardNumBlackStones, int startBoardNumWhiteStones, const vector<Move>& moves, bool assumeMultipleStartingBlackMovesAreHandicap
-    ) {
-      if(startBoardNumWhiteStones != 0)
-        return 0;
-      int blackNonPassTurnsToStart = 0;
-      if(assumeMultipleStartingBlackMovesAreHandicap) {
-        for(size_t i = 0; i<moves.size(); i++) {
-          if(moves[i].pla != P_BLACK) {
-            if(i+1 < moves.size() && moves[i+1].pla != P_BLACK) {
-              blackNonPassTurnsToStart = 0;
-              break;
-            }
-            if(moves[i].loc == Board::PASS_LOC)
-              continue;
-            break;
-          }
-          if(moves[i].loc != Board::PASS_LOC)
-            blackNonPassTurnsToStart += 1;
-        }
-      }
-      int blackTurnAdvantage = startBoardNumBlackStones + blackNonPassTurnsToStart;
-      return blackTurnAdvantage <= 1 ? 0 : blackTurnAdvantage;
-    };
-
+    //Check every short sequence of moves and passes against referenceNumHandicapStones, and check that a history
+    //restarted with restartKeepingGameState anywhere in the sequence, as for a player moving twice in a row, counts
+    //the same and stays on the same turn number.
     const Rules rules = Rules::parseRules("chinese");
     testAssert(rules.whiteHandicapBonusRule == Rules::WHB_N);
     const int numMoves = 5;
@@ -2327,6 +2330,10 @@ void Tests::runBoardHandicapTest() {
           hist.makeBoardMoveAssumeLegal(board, loc, pla, NULL);
           hist2.makeBoardMoveAssumeLegal(board2, loc, pla, NULL);
           testAssert(hist.whiteHandicapBonusScore == (float)hist.computeWhiteHandicapBonus());
+          //Fork: computeWhiteHandicapBonus reads the same running HandicapCount that set the bonus, so the check above
+          //is not against a recomputation here. Check the count against the definition too: the board starts empty,
+          //the assumption is on from the start, and nothing restarts the history, so moveHistory is the whole game.
+          testAssert(hist.computeNumHandicapStones() == referenceNumHandicapStones(0,0,hist.moveHistory,true));
           BoardHistory hist3(hist2);
           hist3.setAssumeMultipleStartingBlackMovesAreHandicap(true);
           testAssert(hist.whiteHandicapBonusScore == hist3.whiteHandicapBonusScore);
