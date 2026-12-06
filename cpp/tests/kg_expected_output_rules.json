@@ -100,6 +100,28 @@
       "note": "Not needed for runcmdtests outputs: their configs use one search thread and the counters repeat exactly."
     },
     {
+      "id": "nondet.eigen-thread-startup-order",
+      "kind": "nondeterministic",
+      "modes": [
+        "base-vs-head",
+        "base-vs-head-cross-machine"
+      ],
+      "when": {
+        "backend": "eigen"
+      },
+      "files": [
+        "tmp/nnreference_results/*.log"
+      ],
+      "action": "drop-lines",
+      "line_regex": "^: Eigen \\(CPU\\) backend thread \\d+: (Model version \\d+|Model name: .*)$",
+      "reason": "Each Eigen server thread logs the model when it starts, so these lines come in the order the threads start, which changes between two runs of the same binary. Which lines there are does not change.",
+      "evidence": [
+        "cpp/neuralnet/eigenbackend.cpp:2238-2239 (createComputeHandle, once per server thread)",
+        "one Eigen binary of 944f4423 run twice alone: all 20 nnreference logs differ, only in the order of these lines (T1 stage 1, 2026-12-06)",
+        "python/kg_local_tests.py pair with one Eigen binary of 3a6563df as base and head (2026-12-07): the 20 logs are DIFFERENT without this rule and the same with it"
+      ]
+    },
+    {
       "id": "env.gpu-name",
       "kind": "gpu",
       "modes": [
@@ -542,9 +564,50 @@
         "tests/results/sampletest2-hint/log.log"
       ],
       "action": "skip-vs-committed",
-      "reason": "The same for the Eigen backend. runsearchtests outputs were not measured on Eigen and are not listed.",
+      "reason": "The same for the Eigen backend's runcmdtests.sh outputs. Its runsearchtests.sh outputs are in gpu.nn-dependent-search-files-eigen.",
       "evidence": [
         "upstream runcmdtests outputs that still differ on the local Eigen build after the masks above (docs/KG_EXPECTED_OUTPUTS.md)"
+      ]
+    },
+    {
+      "id": "gpu.nn-dependent-search-files-eigen",
+      "kind": "backend",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "backend": "eigen"
+      },
+      "files": [
+        "tests/results/runNNCanaryTests.txt",
+        "tests/results/runNNOnTinyBoardTest.txt",
+        "tests/results/runNNSymmetriesTest.txt",
+        "tests/results/runSearchTests-iNCHW-cNCHW.txt",
+        "tests/results/runSearchTests-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTests-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTests-r4-iNCHW-cNCHW.txt",
+        "tests/results/runSearchTests-r4-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTests-r4-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTests-r4-s1.txt",
+        "tests/results/runSearchTests-s1.txt",
+        "tests/results/runSearchTestsV3-g2-iNCHW-cNCHW.txt",
+        "tests/results/runSearchTestsV3-g2-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTestsV3-g2-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTestsV3-g2-s1.txt",
+        "tests/results/runSearchTestsV3-g2-s5.txt",
+        "tests/results/runSearchTestsV8.txt",
+        "tests/results/runSearchTestsV8Bin.txt",
+        "tests/results/runSearchTestsV9.txt",
+        "tests/results/runSekiTrainWriteTests.txt",
+        "tests/results/runSelfplayInitStatTests.txt",
+        "tests/results/runSelfplayInitTests.txt",
+        "tests/results/runTinyNNTests.txt"
+      ],
+      "action": "skip-vs-committed",
+      "reason": "runsearchtests.sh outputs on the Eigen backend: the committed files are upstream's RTX A5000 CUDA outputs, and the backend's log lines, NN values and the searches that follow from them differ. Check them base-vs-head on one machine instead (python/kg_local_tests.py pair).",
+      "evidence": [
+        "the runsearchtests.sh outputs that differ from the committed files after the masks above on a local Eigen build, at 944f4423 (T1 stage 1, 2026-12-06) and at 3a6563df (2026-12-07, python/kg_local_tests.py run); the other three Eigen runs (runNNBatchingTest*) match",
+        "runsearchtestsfp16.sh does not run on Eigen (no FP16), and the lines that need models/ are covered by models.require-big-models"
       ]
     }
   ],
