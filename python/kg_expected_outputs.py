@@ -2,7 +2,8 @@
 """Compare KataGo test outputs with the committed expected outputs, applying the fork's rules for lines and
 files that may differ (cpp/tests/kg_expected_output_rules.json; the policy is docs/KG_EXPECTED_OUTPUTS.md).
 
-  compare       Compare files, or two result trees, in one of the rules' modes.
+  compare       Compare files, two result trees, or the files git reports as changed, in one of the rules'
+                modes.
   run-fixtures  Regenerate the fork's fixtures that the Eigen CI job checks, with the command lines of
                 cpp/runcmdtests.sh itself, so the check cannot drift from the script.
 """
@@ -16,17 +17,20 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Iterable, TextIO
 
 CPP_DIR = Path(__file__).resolve().parent.parent / 'cpp'
 DEFAULT_RULES = CPP_DIR / 'tests' / 'kg_expected_output_rules.json'
 SCHEMA = 'kg-expected-output-rules/v1'
 
-RULE_KEYS = {'id', 'kind', 'modes', 'when', 'files', 'action', 'line_regex', 'replacement', 'reason',
-             'evidence', 'note'}
+RULE_KEYS = {'id', 'kind', 'modes', 'when', 'files', 'action', 'line_regex', 'replacement', 'rel_tol', 'abs_tol',
+             'reason', 'evidence', 'note'}
 WHEN_KEYS = {'backend', 'backend_not', 'gpu_not_matching', 'build_distributed'}
 SKIP_ACTIONS = {'ignore-file', 'skip-vs-committed', 'skip-if-missing-models'}
 LINE_ACTIONS = {'drop-lines', 'mask'}
+TOLERANCE_ACTIONS = {'numeric-tolerance'}
+ALL_ACTIONS = SKIP_ACTIONS | LINE_ACTIONS | TOLERANCE_ACTIONS
 FIXTURE_KEYS = {'description', 'gtp_loop', 'analysis_loop', 'lines_writing'}
 
 
@@ -75,8 +79,8 @@ class Rules:
             raise RulesError(f'schema must be {SCHEMA!r}, not {data.get("schema")!r}')
         self.modes = set(data['modes'])
         self.actions = set(data['actions'])
-        if self.actions != SKIP_ACTIONS | LINE_ACTIONS:
-            raise RulesError(f'actions must be exactly {sorted(SKIP_ACTIONS | LINE_ACTIONS)}')
+        if self.actions != ALL_ACTIONS:
+            raise RulesError(f'actions must be exactly {sorted(ALL_ACTIONS)}')
         self.rules = data['rules']
         self.fixtures = data.get('eigen_ci_fixtures', {})
         seen = set()
@@ -105,6 +109,16 @@ class Rules:
                     raise RulesError(f'{rid}: mask needs a replacement')
             elif 'line_regex' in rule:
                 raise RulesError(f'{rid}: line_regex only goes with {sorted(LINE_ACTIONS)}')
+            if rule['action'] in TOLERANCE_ACTIONS:
+                for name in ('rel_tol', 'abs_tol'):
+                    value = rule.get(name)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1:
+                        raise RulesError(f'{rid}: {name} must be a number from 0 up to, not including, 1')
+                if 'base-vs-head' in rule['modes']:
+                    raise RulesError(f'{rid}: base-vs-head compares two builds on one machine, which give the same '
+                                     'bits; it allows no tolerance')
+            elif 'rel_tol' in rule or 'abs_tol' in rule:
+                raise RulesError(f'{rid}: rel_tol and abs_tol only go with {sorted(TOLERANCE_ACTIONS)}')
             rule['_files'] = [glob_to_regex(f) for f in rule['files']]
         unknown = set(self.fixtures) - FIXTURE_KEYS
         if unknown:
@@ -144,6 +158,51 @@ def normalize(lines: list[str], rules: Iterable[dict]) -> list[str]:
     return lines
 
 
+# A decimal number not glued to a word before it: '0.25', '-1.5e-07', '+43.7', and the '113.68' of '113.68c'.
+# Digits inside a word, such as the coordinate G6 or the inside of a hex hash, are not numbers.
+NUMBER = re.compile(r'(?<![\w.])([-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?)(?![\d.])')
+NUMBER_PARTS = re.compile(r'[-+]?\d*(?:\.(\d*))?(?:[eE]([-+]?\d+))?')
+
+
+def last_digit_unit(number: str) -> float:
+    """The value of one unit in the last printed digit: 1e-6 for '0.000034', 1e-15 for '1.84059871e-07'."""
+    match = NUMBER_PARTS.fullmatch(number)
+    return 10.0 ** (int(match.group(2) or 0) - len(match.group(1) or ''))
+
+
+def is_decimal(number: str) -> bool:
+    return '.' in number or 'e' in number or 'E' in number
+
+
+def numeric_deviation(expected: list[str], actual: list[str], rel_tol: float, abs_tol: float) -> float | None:
+    """For two texts that differ only in decimal numbers, the largest |a - b| as a fraction of what is allowed:
+    abs_tol + rel_tol * max(|a|, |b|), plus one unit in the last printed digit so that a value printed either side
+    of a rounding boundary still matches. None when they differ in anything else, including integers, which
+    count things (moves, visits, rows) and must match exactly, or when a number is further apart than allowed."""
+    if len(expected) != len(actual):
+        return None
+    worst = 0.0
+    for exp_line, act_line in zip(expected, actual):
+        if exp_line == act_line:
+            continue
+        exp_parts = NUMBER.split(exp_line)
+        act_parts = NUMBER.split(act_line)
+        if len(exp_parts) != len(act_parts):
+            return None
+        for i, (a, b) in enumerate(zip(exp_parts, act_parts)):
+            if a == b:
+                continue
+            # split() puts the numbers at the odd indices.
+            if i % 2 == 0 or not (is_decimal(a) and is_decimal(b)):
+                return None
+            x, y = float(a), float(b)
+            allowed = abs_tol + rel_tol * max(abs(x), abs(y)) + max(last_digit_unit(a), last_digit_unit(b))
+            worst = max(worst, abs(x - y) / allowed)
+            if worst > 1:
+                return None
+    return worst
+
+
 def read_lines(path: Path) -> list[str]:
     with open(path, encoding='utf-8', errors='surrogateescape', newline='') as f:
         return f.read().split('\n')
@@ -158,7 +217,7 @@ class Result:
 
     @property
     def failed(self) -> bool:
-        return self.status in ('DIFFERENT', 'MISSING')
+        return self.status in ('DIFFERENT', 'MISSING', 'UNTRACKED')
 
 
 def compare_one(rules: Rules, mode: str, env: Env, key: str, expected: Path | None, actual: Path | None) -> Result:
@@ -184,8 +243,16 @@ def compare_one(rules: Rules, mode: str, env: Env, key: str, expected: Path | No
     act_n = normalize(act, line_rules)
     if exp_n == act_n:
         return Result(key, 'SAME-AFTER-RULES', ','.join(r['id'] for r in line_rules))
+    tolerance_rules = [r for r in applicable if r['action'] in TOLERANCE_ACTIONS]
+    used = ','.join(r['id'] for r in line_rules + tolerance_rules)
+    if tolerance_rules:
+        # Where several apply, the strictest bound holds.
+        worst = numeric_deviation(exp_n, act_n, min(r['rel_tol'] for r in tolerance_rules),
+                                  min(r['abs_tol'] for r in tolerance_rules))
+        if worst is not None:
+            return Result(key, 'SAME-WITHIN-TOLERANCE', f'{used}; largest difference {worst:.0%} of the tolerance')
     diff = list(difflib.unified_diff(exp_n, act_n, f'expected/{key}', f'actual/{key}', lineterm='', n=1))
-    return Result(key, 'DIFFERENT', ','.join(r['id'] for r in line_rules), diff)
+    return Result(key, 'DIFFERENT', used, diff)
 
 
 def tree_keys(root: Path, prefix: str) -> set[str]:
@@ -202,11 +269,49 @@ def compare_trees(rules: Rules, mode: str, env: Env, expected_root: Path, actual
     return results
 
 
+def git(*args: str, cwd: Path) -> bytes:
+    return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True).stdout
+
+
+def compare_git_changes(rules: Rules, mode: str, env: Env, directory: Path) -> list[Result]:
+    """Compare every file under directory that git status reports, against its version at HEAD. Files git ignores
+    (the *.log files the fixture commands write) are not reported; a new file that is neither committed nor ignored
+    is UNTRACKED, which fails, unless a rule skips it."""
+    top = Path(os.fsdecode(git('rev-parse', '--show-toplevel', cwd=directory).strip()))
+    status = git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', '--', '.', cwd=directory)
+    results = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for entry in status.split(b'\0'):
+            if not entry:
+                continue
+            code, top_path = entry[:2].decode(), os.fsdecode(entry[3:])
+            # Porcelain paths are relative to the top of the repository; rule keys are relative to cpp/.
+            key = top_path[len('cpp/'):] if top_path.startswith('cpp/') else top_path
+            actual = top / top_path
+            if code == '??':
+                result = compare_one(rules, mode, env, key, None, actual)
+                if result.status == 'NOT-COMMITTED':
+                    result = Result(key, 'UNTRACKED', 'git sees a new file that is neither committed nor ignored')
+                results.append(result)
+                continue
+            committed = subprocess.run(['git', 'show', f'HEAD:{top_path}'], cwd=top, capture_output=True)
+            expected = None
+            if committed.returncode == 0:
+                expected = Path(tmp) / key
+                expected.parent.mkdir(parents=True, exist_ok=True)
+                expected.write_bytes(committed.stdout)
+            result = compare_one(rules, mode, env, key, expected, actual)
+            if result.status == 'NOT-COMMITTED':
+                result = Result(key, 'UNTRACKED', 'added to the index but not committed')
+            results.append(result)
+    return results
+
+
 def report(results: list[Result], out: TextIO, max_diff_lines: int, verbose: bool) -> int:
     counts: dict[str, int] = {}
     for res in results:
         counts[res.status] = counts.get(res.status, 0) + 1
-        if res.failed or res.status == 'NOT-COMMITTED' or verbose:
+        if res.failed or res.status in ('NOT-COMMITTED', 'SAME-WITHIN-TOLERANCE') or verbose:
             out.write(f'{res.status:<17} {res.key}' + (f'  [{res.detail}]' if res.detail else '') + '\n')
         if res.diff:
             shown = res.diff[:max_diff_lines]
@@ -310,6 +415,8 @@ def main(argv: list[str] | None = None) -> int:
                                  'tests/results/runOutputTests.txt')
     cmp_parser.add_argument('--trees', nargs=2, metavar=('EXPECTED_DIR', 'ACTUAL_DIR'),
                             help='compare every file under two result folders')
+    cmp_parser.add_argument('--git-changes', type=Path, metavar='DIR',
+                            help='compare every file under DIR that git status reports with its version at HEAD')
     cmp_parser.add_argument('--key-prefix', default='tests/results/',
                             help='prefix that turns a path under --trees into a key (default: %(default)s)')
     cmp_parser.add_argument('--max-diff-lines', type=int, default=80)
@@ -324,12 +431,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == 'run-fixtures':
         return run_fixtures(rules, args.cpp, args.katago)
 
-    if not args.pair and not args.trees:
-        parser.error('compare needs --pair or --trees')
+    if not args.pair and not args.trees and not args.git_changes:
+        parser.error('compare needs --pair, --trees or --git-changes')
     env = Env(args.backend, args.gpu, args.build_distributed)
     results = [compare_one(rules, args.mode, env, key, Path(e), Path(a)) for key, e, a in args.pair]
     if args.trees:
         results += compare_trees(rules, args.mode, env, Path(args.trees[0]), Path(args.trees[1]), args.key_prefix)
+    if args.git_changes:
+        results += compare_git_changes(rules, args.mode, env, args.git_changes)
     return report(results, sys.stdout, args.max_diff_lines, args.verbose)
 
 

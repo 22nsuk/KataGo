@@ -43,15 +43,16 @@ jobs:
       - name: Check committed outputs that do not depend on the GPU
         working-directory: cpp
         run: |
-          python3 ../python/kg_expected_outputs.py compare --mode vs-committed --backend eigen --build-distributed 0 \
-            --pair tests/results/runOutputTests.txt tests/results/runOutputTests.txt "$RUNNER_TEMP/kg-runoutputtests.log"
           python3 ../python/kg_expected_outputs.py run-fixtures --katago "$RUNNER_TEMP/kg-build/katago"
-          # runtests above rewrote tests/results/bookhtml; run-fixtures rewrote the fork fixtures.
+          # runtests above rewrote tests/results/bookhtml; run-fixtures rewrote the fork fixtures. The raw
+          # differences go to the artifact; the comparator judges them with the rules, which let the NN numbers of
+          # the Eigen fixtures move in their last digits with the runner's compiler and its target
+          # (toolchain.eigen-float-rounding). Anything else changed, new or deleted fails.
           git diff --output="$RUNNER_TEMP/kg-expected-outputs.diff" -- tests/results
           git status --porcelain --untracked-files=all -- tests/results > "$RUNNER_TEMP/kg-expected-outputs.status"
-          if [ -s "$RUNNER_TEMP/kg-expected-outputs.diff" ] || [ -s "$RUNNER_TEMP/kg-expected-outputs.status" ]; then
-            cat "$RUNNER_TEMP/kg-expected-outputs.status"
-            head -n 200 "$RUNNER_TEMP/kg-expected-outputs.diff"
+          if ! python3 ../python/kg_expected_outputs.py compare --mode vs-committed --backend eigen --build-distributed 0 \
+              --pair tests/results/runOutputTests.txt tests/results/runOutputTests.txt "$RUNNER_TEMP/kg-runoutputtests.log" \
+              --git-changes tests/results; then
             echo "::error::Regenerated outputs differ from cpp/tests/results (docs/KG_EXPECTED_OUTPUTS.md)."
             exit 1
           fi

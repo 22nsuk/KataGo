@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 업스트림이 가진 파일 대부분 | 업스트림 관리자 장비의 RTX A5000 CUDA, `BUILD_DISTRIBUTED=1` 빌드 | 고치지 않습니다. 업스트림 병합 때 업스트림 것을 그대로 받습니다 |
 | 업스트림 파일 가운데 포크 코드가 NN 수치와 무관하게 바꾸는 줄 | 포크 | 그 줄만 고칩니다. 예: `gtp/printsgf.txt.{stdout,log}`의 `PL[...]` 4줄, `runOutputTests.txt`의 포크 테스트 부분 |
-| 포크가 만든 fixture | Eigen 백엔드 | 새 파일로 두고 Eigen 출력을 커밋합니다. CI가 Eigen으로 다시 만들어 바이트까지 비교합니다 |
+| 포크가 만든 fixture | Eigen 백엔드 | 새 파일로 두고 Eigen 출력을 커밋합니다. CI가 Eigen으로 다시 만들어 비교합니다. NN 수치는 러너의 컴파일러와 컴파일 대상에 따라 끝자리가 움직이므로 허용 오차 안에서, 나머지는 바이트까지 같아야 합니다 |
 
 업스트림은 출력을 CI에서 비교하지 않고, 관리자가 장비나 드라이버를 바꿀 때마다 통째로
 다시 만듭니다(`b5677eba` 27개, `83a3dd25` 98개, `fb2680eb` 80개). 포크가 이 값을 다른 GPU로
@@ -33,13 +33,59 @@ NN 수치가 GPU마다 조금씩 다르면 탐색이 근소한 갈림길에서 �
 | 대상 | 어디서 | 방법 |
 | --- | --- | --- |
 | `runOutputTests.txt` | CI (`Root tree reuse`의 Eigen job) | `katago runoutputtests` stdout을 규칙 파일로 비교합니다. NN이 없는 테스트라 Eigen과 CUDA 출력이 같습니다 |
-| `bookhtml/` | CI (같은 job) | `runtests`가 다시 쓴 파일을 `git diff`로 비교합니다 |
-| 포크 fixture (규칙 파일의 `eigen_ci_fixtures`) | CI (같은 job) | `runcmdtests.sh`의 해당 줄을 그대로 돌려 `git diff`로 비교합니다 |
+| `bookhtml/` | CI (같은 job) | `runtests`가 다시 쓴 파일 가운데 git이 바뀌었다고 보는 것을 규칙 파일로 비교합니다(`--git-changes`) |
+| 포크 fixture (규칙 파일의 `eigen_ci_fixtures`) | CI (같은 job) | `runcmdtests.sh`의 해당 줄을 그대로 돌린 뒤 같은 방식으로 비교합니다. NN 수치를 찍는 4개 파일만 허용 오차를 둡니다(아래 "Eigen 수치의 끝자리") |
 | NN 값에 좌우되는 업스트림 파일 | 로컬, 같은 장비 | 변경 전(base)과 후(head)를 같은 cmake 설정으로 빌드해 두 출력을 비교합니다. 커밋본과는 비교하지 않습니다 |
 | b18·b28·b40 모델이 필요한 파일 | 모델이 있을 때만 | `cpp/models/`는 저장소에 없습니다. 모델이 없으면 건너뜁니다 |
 
 CI job의 단계는 `.github/workflows/kg-root-reuse.yml`의 "Check committed outputs that do not depend
-on the GPU"이고, `scripts/test_ci_policy.py`가 그 단계가 빠지지 않게 확인합니다.
+on the GPU"이고, `scripts/test_ci_policy.py`가 그 단계가 빠지지 않게 확인합니다. 원본 차이
+(`git diff`, `git status`)는 실패 여부와 상관없이 `root-reuse-proof` 산출물에 남습니다.
+
+## Eigen 수치의 끝자리
+
+같은 소스를 Eigen으로 빌드해도 NN 출력의 끝자리는 컴파일러와 컴파일 대상에 따라 달라집니다.
+PR #62의 첫 CI 실행(GitHub Actions run 47639174087, 러너 이미지 ubuntu-26.04 20261129.15,
+GCC 15.2.0, Eigen 3.4.0-5)에서 포크 fixture 가운데 NN 수치를 찍는 4개 파일이 커밋본(Ubuntu 24.04,
+GCC 13.3, Eigen 3.4.0-4, i7-14700KF)과 끝자리에서 달랐습니다. 가장 큰 차이는 `rawLead`
+41.2187004와 41.2187157(1.5e-5)이었습니다. NN을 쓰지 않는 fixture와 `runOutputTests.txt`는
+바이트까지 같았습니다.
+
+원인을 가르려고 같은 소스를 로컬에서 컴파일 대상과 Eigen의 L1 캐시 크기만 바꿔 네 번
+빌드했습니다(GCC 13.3).
+
+| 빌드 | 커밋본과 | 러너 값과 |
+| --- | --- | --- |
+| 기본 대상(x86-64, SSE2) | 같음 | 숫자의 약 절반이 다름, 최대 1.5e-5 |
+| 기본 대상, L1 32 KiB로 고정 | 같음(위 빌드와 비트까지 같음) | 위와 같음 |
+| `-march=x86-64-v3`(AVX2, FMA) | 다름 | `outofturnhandicap` 두 파일은 같음. 나머지 두 파일은 숫자의 9%가 마지막 자리 1단위(1e-7)만 다름 |
+| `-march=x86-64-v3`, L1 32 KiB로 고정 | 다름 | 위와 같음(위 빌드와 비트까지 같음) |
+
+- 주된 원인은 컴파일 대상입니다. FMA는 곱셈과 덧셈을 한 번만 반올림하므로 끝자리가 달라집니다.
+  러너의 Ubuntu 26.04는 `amd64v3` 패키지 저장소를 쓰고, 그 GCC가 따로 지정하지 않아도 AVX2·FMA
+  코드를 내는 것으로 보입니다. 러너에서 직접 확인하지는 않았고, v3 빌드가 러너 값을 그대로
+  재현한 데서 추정합니다.
+- Eigen이 실행할 때 CPU에서 읽는 L1 캐시 크기(이 PC 48 KiB, 흔한 서버 CPU 32 KiB)는 이 모델의
+  결과를 바꾸지 않았습니다.
+- 남은 1e-7 차이는 GCC 13과 15의 코드 생성이나 C 라이브러리 수학 함수의 차이로 보입니다. GCC 15를
+  설치하지 않아 확인하지 않았습니다.
+- Eigen 백엔드는 스레드 풀을 쓰지 않으므로(`cpp/neuralnet/eigenbackend.cpp`의 `EIGEN_USE_THREADS`가
+  꺼져 있음) 스레드 수는 원인이 아닙니다.
+
+CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴파일러나 C 라이브러리 판이 바뀌면 끝자리는
+다시 움직이고, 러너 이미지는 GitHub가 바꿉니다. 러너 값을 다시 커밋해도 다음 이미지 변경 때 같은
+실패가 납니다. 그래서 커밋본은 그대로 두고, 이 4개 파일에만 허용 오차를 둡니다(규칙
+`toolchain.eigen-float-rounding`).
+
+- 소수점이나 지수가 있는 수는 `abs_tol + rel_tol × max(|a|, |b|)`에 마지막 자리 1단위를 더한
+  만큼까지 달라도 됩니다. `rel_tol`은 1e-4, `abs_tol`은 1e-5입니다. 마지막 자리 1단위는 반올림
+  경계 양쪽에 찍힌 값(`17.60c`와 `17.61c`)을 같게 봅니다.
+- 정수(수 번호, 방문 수, NN 행 수), 좌표, 해시, `NAN`, 줄 수와 그 밖의 글자는 그대로 같아야 합니다.
+- 러너의 차이와 위 네 빌드의 차이는 모두 허용 오차의 11%를 넘지 않았습니다. 이 fixture가 지키는
+  변화, 예를 들어 `whiteHandicapBonus`를 바꿀 때 `rawLead`가 39.4995에서 41.2187로 움직이는
+  차이는 허용 오차의 약 400배입니다.
+- 같은 장비의 두 빌드를 비교하는 `base-vs-head`에서는 같은 비트가 나와야 하므로 허용 오차를 둘 수
+  없습니다. 규칙 파일에 그렇게 쓰면 비교 도구가 규칙 파일을 거부합니다.
 
 ## 규칙 파일과 비교 도구
 
@@ -64,6 +110,7 @@ on the GPU"이고, `scripts/test_ci_policy.py`가 그 단계가 빠지지 않게
 | `models.require-big-models` | 모델이 없어 못 만든 파일을 건너뜁니다 |
 | `upstream.orphan-v100-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개를 비교하지 않습니다 |
 | `backend.eigen-canonical-fixtures` | Eigen이 아닌 백엔드에서는 포크 fixture를 커밋본과 비교하지 않습니다 |
+| `toolchain.eigen-float-rounding` | Eigen으로 다시 만든 포크 fixture 4개의 NN 수치가 끝자리에서 달라도 되게 합니다(위 "Eigen 수치의 끝자리") |
 | `gpu.nn-dependent-files-rtx4090`, `gpu.nn-dependent-files-eigen` | 그 백엔드에서 커밋본과 다른 업스트림 파일을 커밋본 비교에서 뺍니다(측정한 목록) |
 
 예:
@@ -79,7 +126,16 @@ python3 python/kg_expected_outputs.py compare --mode vs-committed --backend cuda
 
 # 같은 장비에서 변경 전후 결과 폴더
 python3 python/kg_expected_outputs.py compare --mode base-vs-head --backend cuda --trees base/results head/results
+
+# run-fixtures 뒤, git이 바뀌었다고 보는 결과 파일과 HEAD의 커밋본 (CI와 같은 비교)
+python3 python/kg_expected_outputs.py compare --mode vs-committed --backend eigen --build-distributed 0 \
+  --git-changes cpp/tests/results
 ```
+
+결과는 파일마다 `SAME`, `SAME-AFTER-RULES`, `SAME-WITHIN-TOLERANCE`, `SKIPPED`, `NOT-COMMITTED`,
+`DIFFERENT`, `MISSING`, `UNTRACKED` 가운데 하나이고, `DIFFERENT`, `MISSING`, `UNTRACKED`가 실패입니다.
+`--trees`는 커밋본이 없는 파일(`*.log` 등)을 `NOT-COMMITTED`로 알리기만 합니다. `--git-changes`는
+git이 무시하는 파일은 보지 않고, 커밋되지도 무시되지도 않은 새 파일을 `UNTRACKED`로 실패시킵니다.
 
 `gpu.*` 목록은 2026-12-06에 `8f1862b1`과 이 변경을 합친 트리로 한 PC에서 측정했습니다.
 CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 13.3 빌드(AVX2 없음)입니다.
@@ -94,11 +150,14 @@ CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 1
    `rawnnrestart.txt`와 `printsgfrestart.txt`는 그렇게 섞여 있던 것을 떼어 낸 것입니다.
 2. Eigen 빌드로 결과를 만들고 `.stdout`, `.stderr`와 테스트가 쓰는 파일(`*.printsgf` 등)을
    커밋합니다. `.log`는 `.gitignore`의 `*.log`에 걸리므로 포크 fixture에서는 커밋하지 않습니다.
-3. 입력 이름을 규칙 파일의 `eigen_ci_fixtures`에 넣습니다. 그러면 CI가 비교합니다.
+3. 입력 이름을 규칙 파일의 `eigen_ci_fixtures`에 넣습니다. 그러면 CI가 비교합니다. 결과에 NN
+   수치(정책, 소유권, 승률, 점수 등)가 찍히면 그 결과 파일을 `toolchain.eigen-float-rounding`의
+   `files`에도 넣습니다. NN 수치가 없는 결과는 넣지 않고 바이트까지 비교되게 둡니다.
 4. 로컬에서 CI와 같은 비교를 하려면, Eigen으로 빌드한 뒤 저장소 루트에서
-   `python3 python/kg_expected_outputs.py run-fixtures --katago <빌드>/katago`를 돌리고
-   `git diff -- cpp/tests/results`를 봅니다. 이 명령은 추적 파일을 덮어쓰므로 작업 중인 트리가
-   아니라 깨끗한 사본에서 돌립니다.
+   `python3 python/kg_expected_outputs.py run-fixtures --katago <빌드>/katago`를 돌리고 위의
+   `compare ... --git-changes cpp/tests/results`로 판정합니다. 원본 차이는
+   `git diff -- cpp/tests/results`로 봅니다. `run-fixtures`는 추적 파일을 덮어쓰므로 작업 중인
+   트리가 아니라 깨끗한 사본에서 돌립니다.
 
 ## 업스트림을 병합할 때
 

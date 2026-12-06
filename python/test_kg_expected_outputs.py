@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,7 +20,7 @@ def minimal_rules(*rules: dict, fixtures: dict | None = None) -> kg.Rules:
     data = {
         'schema': kg.SCHEMA,
         'modes': {'vs-committed': '', 'base-vs-head': ''},
-        'actions': {a: '' for a in kg.SKIP_ACTIONS | kg.LINE_ACTIONS},
+        'actions': {a: '' for a in kg.ALL_ACTIONS},
         'rules': [dict(r, reason=r.get('reason', 'r'), evidence=r.get('evidence', ['e'])) for r in rules],
     }
     if fixtures is not None:
@@ -130,6 +132,114 @@ class CompareTest(unittest.TestCase):
             minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['nope'], 'files': ['a'], 'action': 'ignore-file'})
 
 
+def tolerance_rule(**overrides) -> dict:
+    rule = {'id': 'tol', 'kind': 'toolchain', 'modes': ['vs-committed'], 'when': {'backend': 'eigen'},
+            'files': ['tests/results/gtp/*.stdout'], 'action': 'numeric-tolerance', 'rel_tol': 1e-4, 'abs_tol': 1e-5}
+    rule.update(overrides)
+    return rule
+
+
+class NumericToleranceTest(unittest.TestCase):
+    KEY = 'tests/results/gtp/x.txt.stdout'
+
+    def setUp(self):
+        self.files = TempFiles()
+        self.addCleanup(self.files.dir.cleanup)
+
+    def compare(self, expected: str, actual: str, rules=None, env=None) -> kg.Result:
+        rules = rules or minimal_rules(tolerance_rule())
+        return kg.compare_one(rules, 'vs-committed', env or kg.Env('eigen', None, 0), self.KEY,
+                              self.files.write('expected', expected), self.files.write('actual', actual))
+
+    def test_last_digits_of_nn_numbers_may_move(self):
+        # Values from the GitHub runner's Eigen build against the committed ones (E3 stage 2 CI failure).
+        result = self.compare('= {"rawLead":41.2187004,"rawNoResultProb":2.2579114e-07,"visits":1}\n'
+                              '0.3908525 -0.0536376 0.000034\n',
+                              '= {"rawLead":41.2187157,"rawNoResultProb":2.25789762e-07,"visits":1}\n'
+                              '0.3908525 -0.0536382 0.000034\n')
+        self.assertEqual(result.status, 'SAME-WITHIN-TOLERANCE')
+        self.assertTrue(result.detail.startswith('tol; largest difference '), result.detail)
+
+    def test_a_rounding_flip_in_the_last_printed_digit_matches(self):
+        self.assertEqual(self.compare('S  17.60c (+43.7 L +39.5)\n', 'S  17.61c (+43.8 L +39.5)\n').status,
+                         'SAME-WITHIN-TOLERANCE')
+
+    def test_larger_differences_fail(self):
+        self.assertEqual(self.compare('rawLead 39.499527\n', 'rawLead 41.2187004\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.000034\n', '0.000134\n').status, 'DIFFERENT')
+
+    def test_everything_but_decimal_numbers_must_match(self):
+        self.assertEqual(self.compare('"visits":1,"w":0.5\n', '"visits":2,"w":0.5\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('MoveNum: 1 HASH: 1981A72000\n', 'MoveNum: 1 HASH: 1981A72001\n').status,
+                         'DIFFERENT')
+        self.assertEqual(self.compare('-- G6 0.5\n', '-- G7 0.5\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.1 NAN\n', '0.1 0.000001\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.5\n', '0.5\n0.5\n').status, 'DIFFERENT')
+        self.assertEqual(self.compare('a 0.5\n', 'b 0.5\n').status, 'DIFFERENT')
+
+    def test_only_where_the_rule_holds(self):
+        self.assertEqual(self.compare('0.3908525\n', '0.3908526\n', env=kg.Env('cuda', None, 0)).status, 'DIFFERENT')
+        rules = minimal_rules(tolerance_rule(files=['tests/results/other.txt']))
+        self.assertEqual(self.compare('0.3908525\n', '0.3908526\n', rules=rules).status, 'DIFFERENT')
+
+    def test_strictest_rule_wins(self):
+        # The loose rule alone allows about 5e-5 here, the strict one about 1.1e-6.
+        rules = minimal_rules(tolerance_rule(), tolerance_rule(id='strict', rel_tol=0, abs_tol=1e-6))
+        self.assertEqual(self.compare('0.3908525\n', '0.3908530\n', rules=rules).status, 'SAME-WITHIN-TOLERANCE')
+        self.assertEqual(self.compare('0.3908525\n', '0.3908545\n', rules=rules).status, 'DIFFERENT')
+        self.assertEqual(self.compare('0.3908525\n', '0.3908545\n').status, 'SAME-WITHIN-TOLERANCE')
+
+    def test_bad_tolerance_rules_are_refused(self):
+        for bad in (tolerance_rule(modes=['vs-committed', 'base-vs-head']), tolerance_rule(rel_tol=None),
+                    tolerance_rule(abs_tol=1), tolerance_rule(rel_tol=True),
+                    {'id': 'm', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['a'], 'action': 'mask',
+                     'line_regex': 'a', 'replacement': 'b', 'rel_tol': 1e-4}):
+            with self.subTest(bad=bad), self.assertRaises(kg.RulesError):
+                minimal_rules(bad)
+
+    def test_report_lists_tolerated_files(self):
+        out = io.StringIO()
+        status = kg.report([kg.Result('a', 'SAME-WITHIN-TOLERANCE', 'tol; largest difference 9% of the tolerance')],
+                           out, 10, False)
+        self.assertEqual(status, 0)
+        self.assertIn('SAME-WITHIN-TOLERANCE a  [tol; largest difference 9% of the tolerance]', out.getvalue())
+
+
+@unittest.skipIf(shutil.which('git') is None, 'needs git')
+class GitChangesTest(unittest.TestCase):
+    def git(self, *args: str) -> None:
+        subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                        '-c', 'commit.gpgsign=false', *args], cwd=self.files.root, check=True, capture_output=True)
+
+    def test_compares_what_git_reports(self):
+        self.files = TempFiles()
+        self.addCleanup(self.files.dir.cleanup)
+        self.git('init', '-q')
+        self.git('config', 'core.autocrlf', 'false')
+        self.files.write('.gitignore', '*.log\n')
+        self.files.write('cpp/tests/results/gtp/near.txt.stdout', '0.3908525\n')
+        self.files.write('cpp/tests/results/gtp/far.txt.stdout', '0.3908525\n')
+        self.files.write('cpp/tests/results/gtp/gone.txt.stdout', 'x\n')
+        self.files.write('cpp/tests/results/gtp/same.txt.stdout', 'x\n')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'outputs')
+        self.files.write('cpp/tests/results/gtp/near.txt.stdout', '0.3908526\n')
+        self.files.write('cpp/tests/results/gtp/far.txt.stdout', '0.4908525\n')
+        (self.files.root / 'cpp/tests/results/gtp/gone.txt.stdout').unlink()
+        self.files.write('cpp/tests/results/gtp/new.txt.stdout', 'x\n')
+        self.files.write('cpp/tests/results/gtp/near.txt.log', 'ignored\n')
+
+        results = kg.compare_git_changes(minimal_rules(tolerance_rule()), 'vs-committed', kg.Env('eigen', None, 0),
+                                         self.files.root / 'cpp' / 'tests' / 'results')
+        self.assertEqual({r.key: r.status for r in results}, {
+            'tests/results/gtp/near.txt.stdout': 'SAME-WITHIN-TOLERANCE',
+            'tests/results/gtp/far.txt.stdout': 'DIFFERENT',
+            'tests/results/gtp/gone.txt.stdout': 'MISSING',
+            'tests/results/gtp/new.txt.stdout': 'UNTRACKED',
+        })
+        self.assertEqual(kg.report(results, io.StringIO(), 10, False), 1)
+
+
 class RepositoryRulesTest(unittest.TestCase):
     """The committed rules file must load, and every file it names must exist, so renames cannot leave it stale."""
 
@@ -177,6 +287,20 @@ class RepositoryRulesTest(unittest.TestCase):
                                 (name, ext))
         for output in self.rules.fixtures.get('lines_writing', []):
             self.assertTrue((kg.CPP_DIR / output).is_file(), output)
+
+    def test_tolerance_is_only_for_the_regenerated_eigen_fixtures(self):
+        # Numbers may move only in files the Eigen CI job regenerates on whatever CPU the runner has. Everything
+        # else is compared exactly, or skipped by a rule that says why.
+        outputs = set(self.rules.fixtures.get('lines_writing', []))
+        for folder, loop in (('gtp', 'gtp_loop'), ('analysis', 'analysis_loop')):
+            for name in self.rules.fixtures.get(loop, []):
+                outputs |= {f'tests/results/{folder}/{name}.stdout', f'tests/results/{folder}/{name}.stderr'}
+        tolerance_rules = [r for r in self.rules.rules if r['action'] in kg.TOLERANCE_ACTIONS]
+        self.assertTrue(tolerance_rules)
+        for rule in tolerance_rules:
+            self.assertEqual(rule['modes'], ['vs-committed'], rule['id'])
+            self.assertEqual(rule.get('when'), {'backend': 'eigen'}, rule['id'])
+            self.assertLessEqual(set(rule['files']), outputs, rule['id'])
 
 
 class RunFixturesTest(unittest.TestCase):

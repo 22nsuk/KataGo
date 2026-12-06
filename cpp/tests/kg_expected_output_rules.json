@@ -12,7 +12,8 @@
     "skip-vs-committed": "do not compare with the committed file under the condition; base-vs-head still does",
     "skip-if-missing-models": "when the run could not make the file for want of models, report it as skipped",
     "drop-lines": "delete lines matching line_regex (re.search) on both sides before comparing",
-    "mask": "replace every match of line_regex (re.sub) with replacement on both sides before comparing"
+    "mask": "replace every match of line_regex (re.sub) with replacement on both sides before comparing",
+    "numeric-tolerance": "decimal numbers may differ by abs_tol + rel_tol * max(|a|, |b|) plus one unit in their last printed digit; all other text, integers included, must match (vs-committed only: one machine gives the same bits twice)"
   },
   "conditions": {
     "backend": "the backend that made the actual outputs is this one",
@@ -283,9 +284,33 @@
         "tests/results/gtp/set_player_to_move.txt.stdout"
       ],
       "action": "skip-vs-committed",
-      "reason": "Fork fixtures are committed from the Eigen backend, which the CI job runs; other backends differ in NN values. The CI job checks them on Eigen (eigen_ci_fixtures).",
+      "reason": "Fork fixtures are committed from the Eigen backend, which the CI job runs; other backends differ in NN values. The CI job checks them on Eigen (eigen_ci_fixtures), within toolchain.eigen-float-rounding.",
       "evidence": [
         "fork fixture outputs that differ from the committed Eigen files on an RTX 4090 build of the same tree (docs/KG_EXPECTED_OUTPUTS.md)"
+      ]
+    },
+    {
+      "id": "toolchain.eigen-float-rounding",
+      "kind": "toolchain",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "backend": "eigen"
+      },
+      "files": [
+        "tests/results/analysis/outofturnhandicap.txt.stderr",
+        "tests/results/analysis/outofturnhandicap.txt.stdout",
+        "tests/results/gtp/rawnnrestart.txt.stdout",
+        "tests/results/gtp/set_player_to_move.txt.stdout"
+      ],
+      "action": "numeric-tolerance",
+      "rel_tol": 0.0001,
+      "abs_tol": 1e-05,
+      "reason": "The Eigen build's NN numbers move in their last digits with the compiler and its target: GCC on the GitHub runner's Ubuntu 26.04 image appears to emit AVX2/FMA code by default, which rounds differently from the SSE2 build these files were made with, and compiler or C library updates move them again. The runner image changes without notice, so these files are compared with a tolerance; text, integers and line structure must still match.",
+      "evidence": [
+        "GitHub Actions run 47639174087 (ubuntu-26.04 20261129.15, GCC 15.2.0): the four files differ from the committed ones by at most 1.5e-5, 11% of this tolerance",
+        "local GCC 13.3 builds: -march=x86-64-v3 reproduces the runner's outofturnhandicap outputs exactly and leaves one-unit differences in the last printed digit elsewhere; pinning Eigen's L1 cache size to 32 KiB changes no bit (docs/KG_EXPECTED_OUTPUTS.md)"
       ]
     },
     {
