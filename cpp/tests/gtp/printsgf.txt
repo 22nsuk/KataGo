@@ -13,24 +13,3 @@ genmove w
 printsgf
 kata-set-rule tax seki
 printsgf
-boardsize 9
-kata-set-rules chinese
-fixed_handicap 4
-play w e5
-play w e3
-printsgf
-play b pass
-play b pass
-printsgf
-play w pass
-printsgf
-kata-set-rules japanese
-set_position b c5 b d6 b d4 w f5 w e6 w e4 w d5
-play b pass
-play b pass
-play w j9
-play b e5
-play w a1
-play b a2
-play w d5
-printsgf

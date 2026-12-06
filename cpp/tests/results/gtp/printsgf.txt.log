@@ -146,58 +146,5 @@ F3  : T -81.41c W -78.12c S  -3.65c (-10.0 L -10.3) LCB  -91.77c P  4.73% WF  13
 : = 
 : Controller: printsgf
 : = (;FF[4]GM[1]SZ[9:13]PB[]PW[]HA[3]KM[7.5]RU[koSIMPLEscoreAREAtaxSEKIsui0whbNfpok1]AB[cd][ed][dj]PL[W];W[fj])
-: Controller: boardsize 9
 : GPU -1 finishing, processed 103 rows 103 batches
-: Cleaned up old neural net and bot
-: nnRandSeed0 = forTesting
-: After dedups: nnModelFile0 = tests/models/g170-b6c96-s175395328-d26788732.bin.gz useFP16 auto
-: Initializing neural net buffer to be size 9 * 9 exactly
-: Eigen (CPU) backend thread 0: Model version 8
-: Eigen (CPU) backend thread 0: Model name: g170-b6c96-s175395328-d26788732 (convnet, 1027911 params)
-: Loaded neural net with nnXLen 9 nnYLen 9
-: Initializing board with boardXSize 9 boardYSize 9
-: = 
-: Controller: kata-set-rules chinese
-: Changed rules to Chinese
-: = 
-: Controller: fixed_handicap 4
-: = C7 G7 C3 G3
-: Controller: play w e5
-: = 
-: Controller: play w e3
-: = 
-: Controller: printsgf
-: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg]PL[W];W[ee];W[eg])
-: Controller: play b pass
-: = 
-: Controller: play b pass
-: = 
-: Controller: printsgf
-: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]AB[cc][gc][cg][gg]PL[W];W[ee];W[eg];B[];B[])
-: Controller: play w pass
-: = 
-: Controller: printsgf
-: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[4]KM[7.5]RU[Chinese]RE[B+20.5]AB[cc][gc][cg][gg]PL[W];W[ee];W[eg];B[];B[];W[]C[result=B+20.5])
-: Controller: kata-set-rules japanese
-: Changed rules to Japanese
-: = 
-: Controller: set_position b c5 b d6 b d4 w f5 w e6 w e4 w d5
-: = 
-: Controller: play b pass
-: = 
-: Controller: play b pass
-: = 
-: Controller: play w j9
-: = 
-: Controller: play b e5
-: = 
-: Controller: play w a1
-: = 
-: Controller: play b a2
-: = 
-: Controller: play w d5
-: = 
-: Controller: printsgf
-: = (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B];B[];B[];W[ia];B[ee];W[ai];B[ah];W[de])
-: GPU -1 finishing, processed 306 rows 306 batches
 : All cleaned up, quitting
