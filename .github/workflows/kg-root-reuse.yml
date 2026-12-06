@@ -19,6 +19,8 @@ jobs:
         run: python3 -m unittest discover -s python -p test_probe_kg_root_reuse.py -v
       - name: Check Fox verifier optimization-mode rejection
         run: python3 -m unittest discover -s python -p test_fox_sgf_filter_validation.py -v
+      - name: Check expected-output comparator and its rules
+        run: python3 -m unittest discover -s python -p test_kg_expected_outputs.py -v
       - name: Install native CPU prerequisites
         run: sudo apt-get update -qq && sudo apt-get install -y libeigen3-dev zlib1g-dev libzip-dev ninja-build ccache
       - name: Cache C++ compilation
@@ -36,6 +38,23 @@ jobs:
         run: |
           "$RUNNER_TEMP/kg-build/katago" runtests > "$RUNNER_TEMP/kg-runtests.log"
           "$RUNNER_TEMP/kg-build/katago" runoutputtests > "$RUNNER_TEMP/kg-runoutputtests.log"
+      # Only outputs that do not depend on GPU numerics, and the fork fixtures committed from Eigen.
+      # The rest of cpp/tests/results is upstream's RTX A5000 output; see docs/KG_EXPECTED_OUTPUTS.md.
+      - name: Check committed outputs that do not depend on the GPU
+        working-directory: cpp
+        run: |
+          python3 ../python/kg_expected_outputs.py compare --mode vs-committed --backend eigen --build-distributed 0 \
+            --pair tests/results/runOutputTests.txt tests/results/runOutputTests.txt "$RUNNER_TEMP/kg-runoutputtests.log"
+          python3 ../python/kg_expected_outputs.py run-fixtures --katago "$RUNNER_TEMP/kg-build/katago"
+          # runtests above rewrote tests/results/bookhtml; run-fixtures rewrote the fork fixtures.
+          git diff --output="$RUNNER_TEMP/kg-expected-outputs.diff" -- tests/results
+          git status --porcelain --untracked-files=all -- tests/results > "$RUNNER_TEMP/kg-expected-outputs.status"
+          if [ -s "$RUNNER_TEMP/kg-expected-outputs.diff" ] || [ -s "$RUNNER_TEMP/kg-expected-outputs.status" ]; then
+            cat "$RUNNER_TEMP/kg-expected-outputs.status"
+            head -n 200 "$RUNNER_TEMP/kg-expected-outputs.diff"
+            echo "::error::Regenerated outputs differ from cpp/tests/results (docs/KG_EXPECTED_OUTPUTS.md)."
+            exit 1
+          fi
       - name: Check GTP parameter error isolation and atomic updates
         working-directory: cpp
         run: |
@@ -95,6 +114,8 @@ jobs:
             ${{ runner.temp }}/nn-startup-proof/
             ${{ runner.temp }}/kg-runtests.log
             ${{ runner.temp }}/kg-runoutputtests.log
+            ${{ runner.temp }}/kg-expected-outputs.diff
+            ${{ runner.temp }}/kg-expected-outputs.status
             ${{ runner.temp }}/gtp-setparamserrors.stdout
             ${{ runner.temp }}/gtp-setparamserrors.stderr
           retention-days: 7

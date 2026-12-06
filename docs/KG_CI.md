@@ -1,6 +1,6 @@
 # 포크 CI와 캐시 운영
 
-[포크 시작 안내](../README.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [Windows CUDA 번들](KG_WINDOWS_CUDA_BUNDLES.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
+[포크 시작 안내](../README.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [기대 출력](KG_EXPECTED_OUTPUTS.md) · [Windows CUDA 번들](KG_WINDOWS_CUDA_BUNDLES.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
 
 ## 실행 범위와 비용 관리
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | CI | 모든 `master` 대상 PR와 `master` push | 변경 범위를 계산하고 아래 재사용 워크플로를 호출한 뒤, 항상 `ci-required`로 결과를 집계합니다. 수동 실행은 모든 기본 검사를 요구하므로 ONNX 중단 중에는 최종 체크가 실패합니다. |
 | Build and Test | CI가 항상 호출합니다. 문서만 바뀐 것이 확인될 때에만 6개 플랫폼 빌드를 건너뜁니다. | 가벼운 정책 검사와 OpenCL·Metal·ROCm 빌드 및 `runtests`를 유지합니다. GPU 실기 승인이 아닙니다. |
-| Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
+| Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, GPU와 무관한 기대 출력(`runOutputTests.txt`, `bookhtml/`)과 포크 fixture의 커밋본 비교([기대 출력](KG_EXPECTED_OUTPUTS.md)), 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
 | Windows CUDA source bundles | C++·번들 스크립트·잠금 파일·CI 설정 변경 PR에서 CI가 호출합니다. | CUDA 12·13 프로필을 모두 빌드·검사합니다. `master` push는 중복 번들을 만들지 않으며, 릴리스 소스 검증은 별도로 수동 실행합니다. |
 | Python board regressions | 바둑판 코드, 국면 생성기와 분석 요청 헬퍼, 관련 테스트, `python/katago/__init__.py`, 상위 conftest, pytest 설정 또는 CI 설정이 바뀐 PR와 `master` push에서 실행합니다. | Python 3.12에서 Board 해시·캡처 undo, 두 생성기의 출력과 분석 요청 좌표, 분석 클라이언트의 EOF·예외 처리와 프로세스 정리를 검사합니다. |

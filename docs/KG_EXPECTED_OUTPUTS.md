@@ -1,0 +1,139 @@
+# 기대 출력(`cpp/tests/results`) 운영 방침
+
+[포크 CI와 캐시 운영](KG_CI.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
+
+`cpp/tests/results`는 테스트 스크립트(`cpp/runcmdtests.sh`, `cpp/runsearchtests*.sh`)와
+`katago runoutputtests`, `katago runtests`가 만드는 출력을 커밋해 둔 것입니다. 이 문서는 포크가
+그 파일들을 누구의 값으로 두고, 무엇을 어디서 비교하는지 정합니다. 결정은 2026-12-06에
+했습니다(맨 아래 "결정 기록").
+
+## 누구의 값인가
+
+| 무엇 | 값의 출처 | 포크가 하는 일 |
+| --- | --- | --- |
+| 업스트림이 가진 파일 대부분 | 업스트림 관리자 장비의 RTX A5000 CUDA, `BUILD_DISTRIBUTED=1` 빌드 | 고치지 않습니다. 업스트림 병합 때 업스트림 것을 그대로 받습니다 |
+| 업스트림 파일 가운데 포크 코드가 NN 수치와 무관하게 바꾸는 줄 | 포크 | 그 줄만 고칩니다. 예: `gtp/printsgf.txt.{stdout,log}`의 `PL[...]` 4줄, `runOutputTests.txt`의 포크 테스트 부분 |
+| 포크가 만든 fixture | Eigen 백엔드 | 새 파일로 두고 Eigen 출력을 커밋합니다. CI가 Eigen으로 다시 만들어 바이트까지 비교합니다 |
+
+업스트림은 출력을 CI에서 비교하지 않고, 관리자가 장비나 드라이버를 바꿀 때마다 통째로
+다시 만듭니다(`b5677eba` 27개, `83a3dd25` 98개, `fb2680eb` 80개). 포크가 이 값을 다른 GPU로
+다시 만들면 병합할 때마다 충돌하고 매번 다시 만들어야 합니다. 그래서 업스트림 파일은
+업스트림 값 그대로 둡니다. **RTX 4090 같은 다른 GPU나 Eigen 출력으로 업스트림 파일을
+덮어쓰지 않습니다.**
+
+NN 수치가 GPU마다 조금씩 다르면 탐색이 근소한 갈림길에서 다른 수를 고르고, 그 뒤 PV와 방문
+수가 달라집니다. 이 차이는 같은 장비에서 몇 번을 돌려도 똑같이 나오는 결정적인 차이이고,
+끝자리 허용 오차로는 흡수되지 않습니다. 업스트림 `52df93bf`를 RTX 4090에서 돌리면
+`runcmdtests.sh` 결과 가운데 71개가 업스트림 자신의 커밋본과 다르고, 그중 38개는 수·PV·방문
+수까지 다릅니다. 업스트림이 그 파일들 대부분을 마지막으로 만든 커밋(`fd0723fd`)을 RTX 4090에서
+돌려도 같은 차이가 나옵니다. 낡은 기대값이 아니라 GPU 차이라는 뜻입니다.
+
+## 무엇을 어디서 비교하는가
+
+| 대상 | 어디서 | 방법 |
+| --- | --- | --- |
+| `runOutputTests.txt` | CI (`Root tree reuse`의 Eigen job) | `katago runoutputtests` stdout을 규칙 파일로 비교합니다. NN이 없는 테스트라 Eigen과 CUDA 출력이 같습니다 |
+| `bookhtml/` | CI (같은 job) | `runtests`가 다시 쓴 파일을 `git diff`로 비교합니다 |
+| 포크 fixture (규칙 파일의 `eigen_ci_fixtures`) | CI (같은 job) | `runcmdtests.sh`의 해당 줄을 그대로 돌려 `git diff`로 비교합니다 |
+| NN 값에 좌우되는 업스트림 파일 | 로컬, 같은 장비 | 변경 전(base)과 후(head)를 같은 cmake 설정으로 빌드해 두 출력을 비교합니다. 커밋본과는 비교하지 않습니다 |
+| b18·b28·b40 모델이 필요한 파일 | 모델이 있을 때만 | `cpp/models/`는 저장소에 없습니다. 모델이 없으면 건너뜁니다 |
+
+CI job의 단계는 `.github/workflows/kg-root-reuse.yml`의 "Check committed outputs that do not depend
+on the GPU"이고, `scripts/test_ci_policy.py`가 그 단계가 빠지지 않게 확인합니다.
+
+## 규칙 파일과 비교 도구
+
+달라도 되는 줄과 파일은 `cpp/tests/kg_expected_output_rules.json`에 근거와 함께 적습니다.
+`python/kg_expected_outputs.py`가 이 파일을 읽어 비교하고, `python/test_kg_expected_outputs.py`는
+규칙 파일이 이름으로 가리키는 파일이 모두 있는지까지 확인합니다. 파일 이름을 바꾸거나 지우면
+규칙 파일도 같이 고쳐야 CI가 통과합니다.
+
+비교 방식(`modes`)은 셋입니다.
+
+- `vs-committed`: 다시 만든 출력과 커밋본을 비교합니다.
+- `base-vs-head`: 같은 장비·같은 설정에서 변경 전후 출력을 비교합니다.
+- `base-vs-head-cross-machine`: 변경 전 출력을 다른 장비나 드라이버에서 가져온 경우입니다. GPU 이름과 NN 카운터를 가립니다.
+
+| 규칙 | 하는 일 |
+| --- | --- |
+| `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, batched NN 오차, 무작위 시드, 다중 스레드 배치 수)을 빼거나 지웁니다 |
+| `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다 |
+| `stale.cuda-graph-log-wording` | 업스트림이 문구를 바꾼 뒤 다시 만들지 않은 CUDA 그래프 로그 줄 15개 파일을 가립니다 |
+| `build.distributed-*` | `BUILD_DISTRIBUTED=0` 빌드에서 안 나오는 1줄(`runOutputTests.txt`)과 `cmd/contribute_help.stdout`을 다룹니다 |
+| `stale.gtp-basic-search-debug` | 포크 탓으로 낡은 `gtp/basic.txt.{stderr,log}`를 커밋본 비교에서 뺍니다 |
+| `models.require-big-models` | 모델이 없어 못 만든 파일을 건너뜁니다 |
+| `upstream.orphan-v100-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개를 비교하지 않습니다 |
+| `backend.eigen-canonical-fixtures` | Eigen이 아닌 백엔드에서는 포크 fixture를 커밋본과 비교하지 않습니다 |
+| `gpu.nn-dependent-files-rtx4090`, `gpu.nn-dependent-files-eigen` | 그 백엔드에서 커밋본과 다른 업스트림 파일을 커밋본 비교에서 뺍니다(측정한 목록) |
+
+예:
+
+```sh
+# Eigen 빌드의 runoutputtests 출력과 커밋본 (CI와 같은 비교)
+python3 python/kg_expected_outputs.py compare --mode vs-committed --backend eigen --build-distributed 0 \
+  --pair tests/results/runOutputTests.txt cpp/tests/results/runOutputTests.txt out/runoutputtests.stdout
+
+# runcmdtests.sh 결과 폴더 전체와 커밋본 (RTX 4090 CUDA 빌드)
+python3 python/kg_expected_outputs.py compare --mode vs-committed --backend cuda \
+  --gpu "NVIDIA GeForce RTX 4090" --build-distributed 0 --trees cpp/tests/results out/results
+
+# 같은 장비에서 변경 전후 결과 폴더
+python3 python/kg_expected_outputs.py compare --mode base-vs-head --backend cuda --trees base/results head/results
+```
+
+`gpu.*` 목록은 2026-12-06에 `8f1862b1`과 이 변경을 합친 트리로 한 PC에서 측정했습니다.
+CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 13.3 빌드(AVX2 없음)입니다.
+`runsearchtests*.sh` 출력은 E3 1단계(`944f4423`)에서 RTX 4090으로만 쟀고, 이 변경과 그 뒤 커밋은
+그 출력에 영향을 주지 않습니다. 다른 GPU나 다른 Eigen 빌드에서는 목록에 없는 파일도 다를 수 있습니다. 그 경우 커밋본 비교의 실패는 회귀가 아니라 목록 밖의 GPU 차이일 수
+있으므로, 같은 장비의 base↔head 비교로 판단합니다.
+
+## 포크 fixture를 추가하거나 고칠 때
+
+1. 업스트림 입력 파일(`cpp/tests/gtp/*.txt` 등)에 명령을 덧붙이지 말고 새 입력 파일을 만듭니다.
+   업스트림 파일에 덧붙이면 그 결과 파일에 A5000 값과 다른 백엔드 값이 섞입니다.
+   `rawnnrestart.txt`와 `printsgfrestart.txt`는 그렇게 섞여 있던 것을 떼어 낸 것입니다.
+2. Eigen 빌드로 결과를 만들고 `.stdout`, `.stderr`와 테스트가 쓰는 파일(`*.printsgf` 등)을
+   커밋합니다. `.log`는 `.gitignore`의 `*.log`에 걸리므로 포크 fixture에서는 커밋하지 않습니다.
+3. 입력 이름을 규칙 파일의 `eigen_ci_fixtures`에 넣습니다. 그러면 CI가 비교합니다.
+4. 로컬에서 CI와 같은 비교를 하려면, Eigen으로 빌드한 뒤 저장소 루트에서
+   `python3 python/kg_expected_outputs.py run-fixtures --katago <빌드>/katago`를 돌리고
+   `git diff -- cpp/tests/results`를 봅니다. 이 명령은 추적 파일을 덮어쓰므로 작업 중인 트리가
+   아니라 깨끗한 사본에서 돌립니다.
+
+## 업스트림을 병합할 때
+
+- 업스트림이 바꾼 결과 파일은 업스트림 것을 받습니다. 충돌은 포크가 줄을 고친 파일
+  (`runOutputTests.txt`, `gtp/printsgf.txt.{stdout,log}` 등)에서만 납니다. 업스트림 값을 받은 뒤
+  포크의 줄을 다시 적용합니다.
+- 업스트림이 `cpp/runcmdtests.sh`의 루프 줄 모양을 바꾸면 `run-fixtures`가 줄을 찾지 못하고
+  실패합니다. 조용히 다른 명령을 돌리지 않도록 일부러 그렇게 했습니다.
+- 업스트림이 결과를 통째로 다시 만들었다면 `gpu.*` 목록을 다시 측정합니다. 측정은 규칙 파일에서
+  `gpu.*` 목록을 뺀 상태로 `compare --trees`를 돌려 `DIFFERENT`로 나온 파일을 모으는 방식입니다.
+
+## 알려진 낡은 부분
+
+| 파일 | 원인 | 처리 |
+| --- | --- | --- |
+| `gtp/basic.txt.{stderr,log}`의 `kata-search_debug w` 블록 | 포크 `b4088055`가 history를 다시 시작할 때 수 번호를 유지해 `MoveNum`이 0에서 1로 바뀜 | 고치려면 A5000 값이 필요해 그대로 둡니다. 규칙 `stale.gtp-basic-search-debug` |
+| CUDA 그래프 로그 줄(15개 파일) | 업스트림 `932fd6f6`이 문구를 바꾼 뒤 다시 만들지 않음 | 업스트림이 다시 만들 때까지 규칙으로 가립니다 |
+| `cmd/contribute_help.stdout`, `runOutputTests.txt`의 1줄 | 업스트림은 `BUILD_DISTRIBUTED=1`로 만듦 | 지우지 않고 규칙으로 다룹니다(지우면 병합 때 충돌 후보가 됨) |
+| `runSearchTests-*-fp16.txt` 4개 | 2018년 V100 값이고 어느 스크립트도 만들지 않음 | 업스트림 소유라 그대로 둡니다 |
+
+## 결정 기록 (2026-12-06)
+
+E3 1단계 조사(`944f4423` 기준) 뒤 사용자가 정했습니다.
+
+1. 기준: 업스트림 값은 유지하고(A5000), 포크는 백엔드와 무관한 어긋남만 고치며, NN에 좌우되는
+   파일은 같은 장비의 base↔head 비교로 검증합니다. RTX 4090으로 전부 다시 만드는 안은 병합
+   비용 때문에 택하지 않았습니다.
+2. `runOutputTests.txt`에 새던 로그 6줄: 포크 테스트 세 개(`runRootReuseInvariantTests`,
+   `runRootReuseFutilePruningTests`, `runRootReuseEvalCacheTests`)에 조용한 로거를 넘깁니다.
+   `9fc60b77`과 같은 방식입니다.
+3. `BUILD_DISTRIBUTED` 줄: 기대 출력에 남기고 규칙으로 무시합니다.
+4. 포크 fixture는 Eigen 기준으로 두고 CI에서 비교합니다. 업스트림 파일에 섞여 있던 것
+   (`gtp/rawnn.txt`, `gtp/printsgf.txt`의 포크 추가분)은 새 입력 파일로 떼어 냈고, 업스트림 파일은
+   업스트림과 같거나(`rawnn.txt.*`) 백엔드 무관한 `PL[...]` 4줄만 다릅니다(`printsgf.txt.*`).
+5. b18·b28·b40 모델(약 642 MB)은 지금 받지 않습니다.
+6. V100 파일 4개는 그대로 둡니다.
+7. `gtp/basic.txt`의 낡은 블록은 그대로 두고 커밋본 비교에서 뺍니다.
+8. CUDA 그래프 로그 문구는 규칙으로 가립니다.

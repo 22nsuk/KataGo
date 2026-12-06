@@ -1,0 +1,509 @@
+{
+  "schema": "kg-expected-output-rules/v1",
+  "description": "Lines and files of cpp/tests/results that may differ, and why. Read by python/kg_expected_outputs.py; the policy is docs/KG_EXPECTED_OUTPUTS.md.",
+  "paths": "Keys are paths relative to cpp/. \"search-stderr:*\" is stderr captured from runsearchtests*.sh lines, which the scripts do not keep; \"runnnreferencetest.sh:stdout\" is that script's stdout.",
+  "modes": {
+    "vs-committed": "regenerated outputs compared with the committed files",
+    "base-vs-head": "outputs of a base build and a head build, same machine, same cmake configuration",
+    "base-vs-head-cross-machine": "base outputs from another machine, driver or library version; the env.* masks apply too"
+  },
+  "actions": {
+    "ignore-file": "do not compare the file",
+    "skip-vs-committed": "do not compare with the committed file under the condition; base-vs-head still does",
+    "skip-if-missing-models": "when the run could not make the file for want of models, report it as skipped",
+    "drop-lines": "delete lines matching line_regex (re.search) on both sides before comparing",
+    "mask": "replace every match of line_regex (re.sub) with replacement on both sides before comparing"
+  },
+  "conditions": {
+    "backend": "the backend that made the actual outputs is this one",
+    "backend_not": "it is another one",
+    "gpu_not_matching": "a GPU name was given and does not match this regex",
+    "build_distributed": "the build's BUILD_DISTRIBUTED setting"
+  },
+  "regex_dialect": "Python re, applied per line without the line ending",
+  "rules": [
+    {
+      "id": "nondet.match-games",
+      "kind": "nondeterministic",
+      "modes": [
+        "vs-committed",
+        "base-vs-head",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "tests/results/matchsgfs/games.sgfs",
+        "tests/results/matchsgfs2/games.sgfs"
+      ],
+      "action": "ignore-file",
+      "reason": "katago match games differ between two runs of the same binary; the files are gitignored and never committed.",
+      "evidence": [
+        ".gitignore:30-31",
+        "cpp/runcmdtests.sh writes them with katago match; only match.txt is masked and compared",
+        "one CUDA binary run twice: the two files differ, every other runcmdtests output is byte-identical (docs/KG_EXPECTED_OUTPUTS.md)"
+      ]
+    },
+    {
+      "id": "nondet.nnreference-batched",
+      "kind": "nondeterministic",
+      "modes": [
+        "base-vs-head",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "runnnreferencetest.sh:stdout",
+        "tmp/nnreference_results/*.log"
+      ],
+      "action": "drop-lines",
+      "line_regex": "batched",
+      "reason": "Batched CUDA evaluation errors change between two runs of the same binary; unbatched lines do not.",
+      "evidence": [
+        "one CUDA binary run twice: 19 summary lines differ, all contain \"batched\" (docs/KG_EXPECTED_OUTPUTS.md)"
+      ]
+    },
+    {
+      "id": "nondet.nnrandseed",
+      "kind": "nondeterministic",
+      "modes": [
+        "base-vs-head",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "tmp/nnreference_results/*.log",
+        "search-stderr:*"
+      ],
+      "action": "drop-lines",
+      "line_regex": "^: nnRandSeed\\d* = \\d+$",
+      "reason": "Random seed printed when the config does not fix nnRandSeed.",
+      "evidence": [
+        "upstream filters the same line itself: cpp/runsearchtests.sh (grep -v \": nnRandSeed0 = \"), cpp/runcmdtests.sh (sed on match.txt)"
+      ]
+    },
+    {
+      "id": "nondet.multithread-batch-counters",
+      "kind": "nondeterministic",
+      "modes": [
+        "base-vs-head",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "tmp/nnreference_results/*.log",
+        "search-stderr:*"
+      ],
+      "action": "drop-lines",
+      "line_regex": "finishing, processed \\d+ rows \\d+ batches$",
+      "reason": "How rows are grouped into batches depends on thread timing when several threads feed the NN server.",
+      "evidence": [
+        "one CUDA binary run twice: \"GPU -1 finishing, processed 64 rows 40 batches\" vs 39 and 41 in nnreference logs",
+        "upstream filters it for runtinynntests: cpp/runsearchtests.sh"
+      ],
+      "note": "Not needed for runcmdtests outputs: their configs use one search thread and the counters repeat exactly."
+    },
+    {
+      "id": "env.gpu-name",
+      "kind": "gpu",
+      "modes": [
+        "vs-committed",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "tests/results/**/*.log",
+        "tests/results/**/*.stderr",
+        "tests/results/run*.txt",
+        "search-stderr:*"
+      ],
+      "action": "mask",
+      "line_regex": "Found GPU .* memory \\d+ compute capability major \\d+ minor \\d+",
+      "replacement": "Found GPU <GPU>",
+      "reason": "Device name and memory of the machine that ran the test.",
+      "evidence": [
+        "committed files name \"NVIDIA RTX A5000\" (upstream maintainer) and \"Tesla V100-SXM2-16GB\" (2018 orphans)"
+      ]
+    },
+    {
+      "id": "env.nn-counters",
+      "kind": "gpu",
+      "modes": [
+        "vs-committed",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "tests/results/**/*.log",
+        "tests/results/**/*.stderr"
+      ],
+      "action": "mask",
+      "line_regex": "(NN rows: |NN batches: |NN avg batch size: |finishing, processed )[0-9. ]+(rows [0-9]+ batches)?",
+      "replacement": "\\1<N>",
+      "reason": "How many positions the search evaluates follows the GPU numerics and eval-cache hits.",
+      "evidence": [
+        "RTX A5000 vs RTX 4090: gtp/printsgffinalscore.txt.log NN rows 268 vs 269, sampletest-hint/log.log 7279 vs 7254",
+        "identical between two runs on one GPU, so same-machine base-vs-head does not mask them"
+      ]
+    },
+    {
+      "id": "stale.cuda-graph-log-wording",
+      "kind": "stale-upstream",
+      "modes": [
+        "vs-committed"
+      ],
+      "files": [
+        "tests/results/**/*.log",
+        "tests/results/**/*.stderr",
+        "tests/results/run*.txt"
+      ],
+      "action": "mask",
+      "line_regex": "using CUDA graphs for forward passes( at batch sizes up to \\d+)?$",
+      "replacement": "using CUDA graphs for forward passes",
+      "reason": "Upstream changed the log wording after its last regeneration of these files; the suffix is a constant. The fork leaves upstream's files alone until upstream regenerates them.",
+      "evidence": [
+        "upstream 00eacf8c regenerated 15 files with the short wording; 932fd6f6 added \" at batch sizes up to \" + ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE (cpp/neuralnet/cudaandrocmbackend.inc)"
+      ]
+    },
+    {
+      "id": "build.distributed-task-parsing",
+      "kind": "build-config",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "build_distributed": 0
+      },
+      "files": [
+        "tests/results/runOutputTests.txt"
+      ],
+      "action": "drop-lines",
+      "line_regex": "^All task parsing tests passed!$",
+      "reason": "Printed only by builds with BUILD_DISTRIBUTED. The committed file keeps it, as upstream's does, so merges do not conflict on it; the CMake default is off.",
+      "evidence": [
+        "cpp/tests/testconfig.cpp: the print is inside #ifdef BUILD_DISTRIBUTED",
+        "cpp/CMakeLists.txt: BUILD_DISTRIBUTED defaults to 0",
+        "upstream 52df93bf built without it: this is the only line of runOutputTests.txt that differs"
+      ]
+    },
+    {
+      "id": "build.distributed-contribute-help",
+      "kind": "build-config",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "build_distributed": 0
+      },
+      "files": [
+        "tests/results/cmd/contribute_help.stdout"
+      ],
+      "action": "ignore-file",
+      "reason": "Without BUILD_DISTRIBUTED, contribute prints a short \"not compiled with support\" message instead of its help.",
+      "evidence": [
+        "cpp/command/contribute.cpp: #ifndef BUILD_DISTRIBUTED branch",
+        "Eigen and RTX 4090 builds both differ from the committed file in the same 42 lines"
+      ]
+    },
+    {
+      "id": "stale.gtp-basic-search-debug",
+      "kind": "stale-fork",
+      "modes": [
+        "vs-committed"
+      ],
+      "files": [
+        "tests/results/gtp/basic.txt.stderr",
+        "tests/results/gtp/basic.txt.log"
+      ],
+      "action": "skip-vs-committed",
+      "reason": "Fork b4088055 keeps the turn number across a history restart, so the kata-search_debug w block after kata-search b now shows MoveNum 1 where upstream's RTX A5000 file shows 0. Fixing the block needs RTX A5000 values; the fork leaves the files as upstream has them and checks them base-vs-head.",
+      "evidence": [
+        "cpp/tests/gtp/basic.txt: kata-search b, then kata-search_debug w",
+        "upstream 52df93bf and the fork on one RTX 4090: MoveNum 0 vs 1, \"NN rows: 0\" vs 1, in this block only"
+      ]
+    },
+    {
+      "id": "models.require-big-models",
+      "kind": "missing-input",
+      "modes": [
+        "vs-committed",
+        "base-vs-head",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "tests/results/analysis/humansl_sidetomove.stderr",
+        "tests/results/analysis/humansl_sidetomove.stdout",
+        "tests/results/gtp/genmoveanalyze.log",
+        "tests/results/gtp/genmoveanalyze.stderr",
+        "tests/results/gtp/genmoveanalyze.stdout",
+        "tests/results/gtp/humansl.log",
+        "tests/results/gtp/humansl.stderr",
+        "tests/results/gtp/humansl.stdout",
+        "tests/results/gtp/humansl2.stderr",
+        "tests/results/gtp/humansl2.stdout",
+        "tests/results/gtp/searchcancellable.log",
+        "tests/results/gtp/searchcancellable.stderr",
+        "tests/results/gtp/searchcancellable.stdout",
+        "tests/results/runNNBatchingTestNHWCB28.txt",
+        "tests/results/runNNOnTinyBoardTestB28.txt",
+        "tests/results/runSearchTestsV9B18NBT.txt",
+        "tests/results/runSearchTestsV9B18NBTFP16.txt",
+        "tests/results/runSearchTestsV9B40.txt"
+      ],
+      "action": "skip-if-missing-models",
+      "reason": "Generated only with b18/b28/b40 models from cpp/models/, which is not in the repository. Skipped when the run could not make them.",
+      "evidence": [
+        "cpp/runcmdtests.sh and cpp/runsearchtests*.sh lines with -model models/... or -human-model models/..."
+      ]
+    },
+    {
+      "id": "upstream.orphan-v100-files",
+      "kind": "orphan",
+      "modes": [
+        "vs-committed"
+      ],
+      "files": [
+        "tests/results/runSearchTests-iNCHW-cNCHW-fp16.txt",
+        "tests/results/runSearchTests-iNHWC-cNCHW-fp16.txt",
+        "tests/results/runSearchTests-iNHWC-cNHWC-fp16.txt",
+        "tests/results/runSearchTests-s1-fp16.txt"
+      ],
+      "action": "ignore-file",
+      "reason": "No script writes these 2018 Tesla V100 outputs any more; they are upstream's to keep or remove.",
+      "evidence": [
+        "added by upstream 7d3c702d (2018-11-14); no cpp/run*.sh line names them"
+      ]
+    },
+    {
+      "id": "backend.eigen-canonical-fixtures",
+      "kind": "backend",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "backend_not": "eigen"
+      },
+      "files": [
+        "tests/results/analysis/outofturnhandicap.txt.stderr",
+        "tests/results/analysis/outofturnhandicap.txt.stdout",
+        "tests/results/gtp/rawnnrestart.txt.stdout",
+        "tests/results/gtp/set_player_to_move.txt.stdout"
+      ],
+      "action": "skip-vs-committed",
+      "reason": "Fork fixtures are committed from the Eigen backend, which the CI job runs; other backends differ in NN values. The CI job checks them on Eigen (eigen_ci_fixtures).",
+      "evidence": [
+        "fork fixture outputs that differ from the committed Eigen files on an RTX 4090 build of the same tree (docs/KG_EXPECTED_OUTPUTS.md)"
+      ]
+    },
+    {
+      "id": "gpu.nn-dependent-files-rtx4090",
+      "kind": "gpu",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "backend": "cuda",
+        "gpu_not_matching": "RTX A5000"
+      },
+      "files": [
+        "tests/results/analysis/badoverride.txt.log",
+        "tests/results/analysis/badoverride.txt.stderr",
+        "tests/results/analysis/badoverride.txt.stdout",
+        "tests/results/analysis/basic.txt.log",
+        "tests/results/analysis/basic.txt.stderr",
+        "tests/results/analysis/basic.txt.stdout",
+        "tests/results/analysis/basic_sidetomove.stderr",
+        "tests/results/analysis/basic_sidetomove.stdout",
+        "tests/results/analysis/basic_sidetomove.txt.log",
+        "tests/results/analysis/eval_cache.txt.log",
+        "tests/results/analysis/focus.txt.log",
+        "tests/results/analysis/focus.txt.stderr",
+        "tests/results/analysis/focus.txt.stdout",
+        "tests/results/analysis/pvvisits.txt.log",
+        "tests/results/analysis/pvvisits.txt.stderr",
+        "tests/results/analysis/pvvisits.txt.stdout",
+        "tests/results/analysis/pvvisits_nograph.stderr",
+        "tests/results/analysis/pvvisits_nograph.stdout",
+        "tests/results/analysis/pvvisits_nograph.txt.log",
+        "tests/results/analysis/symmetry.txt.log",
+        "tests/results/analysis/symmetry.txt.stderr",
+        "tests/results/analysis/symmetry.txt.stdout",
+        "tests/results/analysis/symmetry_with_pruning.stderr",
+        "tests/results/analysis/symmetry_with_pruning.stdout",
+        "tests/results/analysis/symmetry_with_pruning.txt.log",
+        "tests/results/gtp/avoidcorners.log",
+        "tests/results/gtp/avoidcorners.stderr",
+        "tests/results/gtp/basic.txt.stdout",
+        "tests/results/gtp/defaultkomibutton.log",
+        "tests/results/gtp/defaultkomibutton.stderr",
+        "tests/results/gtp/defaultkomiterr.log",
+        "tests/results/gtp/defaultkomiterr.stderr",
+        "tests/results/gtp/defaultkomitt.log",
+        "tests/results/gtp/defaultkomitt.stderr",
+        "tests/results/gtp/ending.txt.log",
+        "tests/results/gtp/ending.txt.stderr",
+        "tests/results/gtp/focus.txt.stdout",
+        "tests/results/gtp/forcedkomi.log",
+        "tests/results/gtp/forcedkomi.stderr",
+        "tests/results/gtp/handicap.txt.log",
+        "tests/results/gtp/handicap.txt.stderr",
+        "tests/results/gtp/handicap.txt.stdout",
+        "tests/results/gtp/nologconfig.log",
+        "tests/results/gtp/nologconfig.stderr",
+        "tests/results/gtp/passalivemode.txt.log",
+        "tests/results/gtp/passalivemode.txt.stderr",
+        "tests/results/gtp/printsgf.txt.log",
+        "tests/results/gtp/rawnn.txt.log",
+        "tests/results/gtp/rawnn.txt.stdout",
+        "tests/results/gtp/rootsymprune.log",
+        "tests/results/gtp/rootsymprune.stderr",
+        "tests/results/gtp/setparams.txt.log",
+        "tests/results/gtp/setparams.txt.stderr",
+        "tests/results/gtp/setparams.txt.stdout",
+        "tests/results/runNNCanaryTests.txt",
+        "tests/results/runNNOnTinyBoardTest.txt",
+        "tests/results/runNNSymmetriesTest.txt",
+        "tests/results/runNNSymmetriesTestFP16.txt",
+        "tests/results/runSearchTests-iNCHW-cNCHW.txt",
+        "tests/results/runSearchTests-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTests-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTests-r4-iNCHW-cNCHW.txt",
+        "tests/results/runSearchTests-r4-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTests-r4-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTests-r4-s1.txt",
+        "tests/results/runSearchTests-s1.txt",
+        "tests/results/runSearchTestsFP16-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTestsFP16-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTestsFP16-r4-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTestsFP16-r4-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTestsFP16-r4-s1.txt",
+        "tests/results/runSearchTestsFP16-s1.txt",
+        "tests/results/runSearchTestsV3-g2-iNCHW-cNCHW.txt",
+        "tests/results/runSearchTestsV3-g2-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTestsV3-g2-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTestsV3-g2-s1.txt",
+        "tests/results/runSearchTestsV3-g2-s5.txt",
+        "tests/results/runSearchTestsV3FP16-g2-iNHWC-cNCHW.txt",
+        "tests/results/runSearchTestsV3FP16-g2-iNHWC-cNHWC.txt",
+        "tests/results/runSearchTestsV3FP16-g2-s1.txt",
+        "tests/results/runSearchTestsV8.txt",
+        "tests/results/runSearchTestsV8Bin.txt",
+        "tests/results/runSearchTestsV8FP16.txt",
+        "tests/results/runSearchTestsV9.txt",
+        "tests/results/runSekiTrainWriteTests.txt",
+        "tests/results/runSelfplayInitStatTests.txt",
+        "tests/results/runSelfplayInitTests.txt",
+        "tests/results/runTinyNNTests.txt",
+        "tests/results/sampletest-hint/0.hintposes.txt",
+        "tests/results/sampletest2-hint/0.hintposes.txt"
+      ],
+      "action": "skip-vs-committed",
+      "reason": "NN numerics of another GPU change search values and, through near ties, moves, PVs and visit counts. Check these files base-vs-head on one machine instead.",
+      "evidence": [
+        "upstream outputs that still differ on an RTX 4090 after the masks above (docs/KG_EXPECTED_OUTPUTS.md)",
+        "upstream fd0723fd built on the RTX 4090 gives the same differences from its own committed files"
+      ]
+    },
+    {
+      "id": "gpu.nn-dependent-files-eigen",
+      "kind": "backend",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "backend": "eigen"
+      },
+      "files": [
+        "tests/results/analysis/badoverride.txt.log",
+        "tests/results/analysis/badoverride.txt.stderr",
+        "tests/results/analysis/badoverride.txt.stdout",
+        "tests/results/analysis/basic.txt.log",
+        "tests/results/analysis/basic.txt.stderr",
+        "tests/results/analysis/basic.txt.stdout",
+        "tests/results/analysis/basic_sidetomove.stderr",
+        "tests/results/analysis/basic_sidetomove.stdout",
+        "tests/results/analysis/basic_sidetomove.txt.log",
+        "tests/results/analysis/clear_cache.txt.stderr",
+        "tests/results/analysis/eval_cache.txt.log",
+        "tests/results/analysis/focus.txt.log",
+        "tests/results/analysis/focus.txt.stderr",
+        "tests/results/analysis/focus.txt.stdout",
+        "tests/results/analysis/pvvisits.txt.log",
+        "tests/results/analysis/pvvisits.txt.stderr",
+        "tests/results/analysis/pvvisits.txt.stdout",
+        "tests/results/analysis/pvvisits_nograph.stderr",
+        "tests/results/analysis/pvvisits_nograph.stdout",
+        "tests/results/analysis/pvvisits_nograph.txt.log",
+        "tests/results/analysis/symmetry.txt.log",
+        "tests/results/analysis/symmetry.txt.stderr",
+        "tests/results/analysis/symmetry.txt.stdout",
+        "tests/results/analysis/symmetry_with_pruning.stderr",
+        "tests/results/analysis/symmetry_with_pruning.stdout",
+        "tests/results/analysis/symmetry_with_pruning.txt.log",
+        "tests/results/cmd/benchmark_help.stdout",
+        "tests/results/gtp/avoidcorners.log",
+        "tests/results/gtp/avoidcorners.stderr",
+        "tests/results/gtp/basic.txt.stdout",
+        "tests/results/gtp/defaultkomibutton.log",
+        "tests/results/gtp/defaultkomibutton.stderr",
+        "tests/results/gtp/defaultkomiterr.log",
+        "tests/results/gtp/defaultkomiterr.stderr",
+        "tests/results/gtp/defaultkomitt.log",
+        "tests/results/gtp/defaultkomitt.stderr",
+        "tests/results/gtp/ending.txt.log",
+        "tests/results/gtp/ending.txt.stderr",
+        "tests/results/gtp/excludeterritorymode.txt.log",
+        "tests/results/gtp/excludeterritoryscore.log",
+        "tests/results/gtp/focus.txt.stdout",
+        "tests/results/gtp/forcedkomi.log",
+        "tests/results/gtp/forcedkomi.stderr",
+        "tests/results/gtp/forcedkomi.stdout",
+        "tests/results/gtp/handicap.txt.log",
+        "tests/results/gtp/handicap.txt.stderr",
+        "tests/results/gtp/handicap.txt.stdout",
+        "tests/results/gtp/misc.txt.log",
+        "tests/results/gtp/misc.txt.stdout",
+        "tests/results/gtp/nologconfig.log",
+        "tests/results/gtp/nologconfig.stderr",
+        "tests/results/gtp/passalivemode.txt.log",
+        "tests/results/gtp/passalivemode.txt.stderr",
+        "tests/results/gtp/printsgf.txt.log",
+        "tests/results/gtp/printsgffinalscore.txt.log",
+        "tests/results/gtp/rawnn.txt.log",
+        "tests/results/gtp/rawnn.txt.stdout",
+        "tests/results/gtp/rootsymprune.log",
+        "tests/results/gtp/rootsymprune.stderr",
+        "tests/results/gtp/rules.txt.log",
+        "tests/results/gtp/set_boardsize_twice.txt.log",
+        "tests/results/gtp/set_position.txt.log",
+        "tests/results/gtp/setparams.txt.log",
+        "tests/results/gtp/setparams.txt.stderr",
+        "tests/results/gtp/setparams.txt.stdout",
+        "tests/results/gtp/time.txt.log",
+        "tests/results/sampletest-hint/0.hintposes.txt",
+        "tests/results/sampletest-hint/log.log",
+        "tests/results/sampletest-vf/0.startposes.txt",
+        "tests/results/sampletest-vf/log.log",
+        "tests/results/sampletest2-hint/0.hintposes.txt",
+        "tests/results/sampletest2-hint/log.log"
+      ],
+      "action": "skip-vs-committed",
+      "reason": "The same for the Eigen backend. runsearchtests outputs were not measured on Eigen and are not listed.",
+      "evidence": [
+        "upstream runcmdtests outputs that still differ on the local Eigen build after the masks above (docs/KG_EXPECTED_OUTPUTS.md)"
+      ]
+    }
+  ],
+  "eigen_ci_fixtures": {
+    "description": "Fork fixtures the Eigen CI job regenerates with the command lines of cpp/runcmdtests.sh and compares byte for byte with the committed files (git diff). gtp_loop and analysis_loop name inputs under tests/gtp and tests/analysis; lines_writing names the stdout file of a single katago line of the script.",
+    "gtp_loop": [
+      "loadsgfhandicap.txt",
+      "loadsgfoutofturn.txt",
+      "loadsgfplayertomove.txt",
+      "printsgfrestart.txt",
+      "rawnnrestart.txt",
+      "searchoutofturn.txt",
+      "set_player_to_move.txt"
+    ],
+    "analysis_loop": [
+      "outofturnhandicap.txt"
+    ],
+    "lines_writing": [
+      "tests/results/gtp/printsgfcleanup.stdout",
+      "tests/results/gtp/outofturnkorecapture.stdout"
+    ]
+  }
+}
