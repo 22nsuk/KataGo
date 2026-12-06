@@ -127,6 +127,9 @@
         "vs-committed",
         "base-vs-head-cross-machine"
       ],
+      "when": {
+        "backend_not": "eigen"
+      },
       "files": [
         "tests/results/**/*.log",
         "tests/results/**/*.stderr"
@@ -134,10 +137,11 @@
       "action": "mask",
       "line_regex": "(NN rows: |NN batches: |NN avg batch size: |finishing, processed )[0-9. ]+(rows [0-9]+ batches)?",
       "replacement": "\\1<N>",
-      "reason": "How many positions the search evaluates follows the GPU numerics and eval-cache hits.",
+      "reason": "How many positions the search evaluates follows the GPU numerics and eval-cache hits. Not on Eigen: the fork fixtures the Eigen CI job compares were committed from Eigen and print these counts exactly (analysis/outofturnhandicap.txt.stderr evaluates one position per request), so a change in them is a signal there.",
       "evidence": [
         "RTX A5000 vs RTX 4090: gtp/printsgffinalscore.txt.log NN rows 268 vs 269, sampletest-hint/log.log 7279 vs 7254",
-        "identical between two runs on one GPU, so same-machine base-vs-head does not mask them"
+        "identical between two runs on one GPU, so same-machine base-vs-head does not mask them",
+        "Eigen: the 13 counter lines of analysis/outofturnhandicap.txt.stderr are the same from the committing build and from a -march=x86-64-v3 build, which reproduces the GitHub runner's outputs of that fixture; no upstream output that Eigen regenerates passes only because of this mask, and no RTX 4090 verdict depends on the condition (2026-12-07, docs/KG_EXPECTED_OUTPUTS.md)"
       ]
     },
     {

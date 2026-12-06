@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kg_expected_outputs as kg  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
+# A path under tests/results named in a fixture input or a runcmdtests.sh line.
+RESULTS_PATH = re.compile(r'tests/results/[\w./-]*\w')
 
 
 def minimal_rules(*rules: dict, fixtures: dict | None = None) -> kg.Rules:
@@ -247,6 +250,21 @@ class RepositoryRulesTest(unittest.TestCase):
     def setUpClass(cls):
         cls.rules = kg.Rules.load(kg.DEFAULT_RULES)
 
+    def regenerated_outputs(self) -> set[str]:
+        """The committed files the Eigen CI job rewrites: each fixture's stdout and stderr, and the files its commands
+        write, such as printsgf output. Not the .log files, which .gitignore keeps out of the comparison."""
+        fx = self.rules.fixtures
+        outputs = set()
+        for folder, loop in (('gtp', 'gtp_loop'), ('analysis', 'analysis_loop')):
+            for name in fx.get(loop, []):
+                outputs |= {f'tests/results/{folder}/{name}.stdout', f'tests/results/{folder}/{name}.stderr'}
+                text = (kg.CPP_DIR / 'tests' / folder / name).read_text(encoding='utf-8')
+                outputs |= set(RESULTS_PATH.findall(text))
+        lines = kg.runcmdtests_lines(kg.CPP_DIR)
+        for output in fx.get('lines_writing', []):
+            outputs |= set(RESULTS_PATH.findall(kg.line_writing(lines, output)))
+        return {o for o in outputs if not o.endswith('.log')}
+
     def test_named_files_exist(self):
         # Outputs that are never committed (the match games) are named in .gitignore instead.
         ignored = set((REPO / '.gitignore').read_text(encoding='utf-8').splitlines())
@@ -291,16 +309,31 @@ class RepositoryRulesTest(unittest.TestCase):
     def test_tolerance_is_only_for_the_regenerated_eigen_fixtures(self):
         # Numbers may move only in files the Eigen CI job regenerates on whatever CPU the runner has. Everything
         # else is compared exactly, or skipped by a rule that says why.
-        outputs = set(self.rules.fixtures.get('lines_writing', []))
-        for folder, loop in (('gtp', 'gtp_loop'), ('analysis', 'analysis_loop')):
-            for name in self.rules.fixtures.get(loop, []):
-                outputs |= {f'tests/results/{folder}/{name}.stdout', f'tests/results/{folder}/{name}.stderr'}
+        outputs = self.regenerated_outputs()
         tolerance_rules = [r for r in self.rules.rules if r['action'] in kg.TOLERANCE_ACTIONS]
         self.assertTrue(tolerance_rules)
         for rule in tolerance_rules:
             self.assertEqual(rule['modes'], ['vs-committed'], rule['id'])
             self.assertEqual(rule.get('when'), {'backend': 'eigen'}, rule['id'])
             self.assertLessEqual(set(rule['files']), outputs, rule['id'])
+
+    def test_no_other_rule_reaches_the_eigen_fixtures_in_ci(self):
+        # The CI job compares with --backend eigen --build-distributed 0, and scripts/test_ci_policy.py keeps it so.
+        # There, rules written for upstream's GPU outputs must not reach a fork fixture: a skip would turn the check
+        # off for that file without a failure, and a mask or a dropped line would hide what the file prints. Only the
+        # tolerance rule above may apply.
+        env = kg.Env('eigen', None, 0)
+        outputs = self.regenerated_outputs()
+        self.assertGreater(len(outputs), len(self.rules.fixtures.get('gtp_loop', [])))
+        reached = []
+        for key in sorted(outputs):
+            self.assertTrue((kg.CPP_DIR / key).is_file(), key)
+            lines = kg.read_lines(kg.CPP_DIR / key)
+            for rule in self.rules.applicable(key, 'vs-committed', env):
+                if rule['action'] in kg.SKIP_ACTIONS or (rule['action'] in kg.LINE_ACTIONS
+                                                         and kg.normalize(lines, [rule]) != lines):
+                    reached.append(f'{rule["id"]}: {key}')
+        self.assertEqual(reached, [])
 
 
 class RunFixturesTest(unittest.TestCase):

@@ -7,6 +7,7 @@ import ast
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +21,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def load(path):
     return yaml.load((ROOT / path).read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+
+
+def shell_commands(script):
+    """The commands of a step's run script, one per entry, with continuation lines joined and comments dropped, so a
+    comment that names a command cannot stand in for it."""
+    commands, pending = [], ''
+    for line in script.splitlines():
+        text = line.strip()
+        if not pending and (not text or text.startswith('#')):
+            continue
+        if text.endswith('\\'):
+            pending += text[:-1]
+            continue
+        commands.append(pending + text)
+        pending = ''
+    return commands
 
 
 class PolicyTests(unittest.TestCase):
@@ -155,16 +172,46 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn('if', checks[0])
 
     def test_root_reuse_compares_the_gpu_independent_expected_outputs(self):
-        steps = load('.github/workflows/kg-root-reuse.yml')['jobs']['native-cpu']['steps']
+        workflow = load('.github/workflows/kg-root-reuse.yml')
+        job = workflow['jobs']['native-cpu']
+        steps = job['steps']
         names = [step.get('name') for step in steps]
         check = steps[names.index('Check committed outputs that do not depend on the GPU')]
         self.assertGreater(names.index(check['name']), names.index('Check native invariants'))
-        self.assertNotIn('if', check)
-        for token in ('--pair tests/results/runOutputTests.txt', 'run-fixtures', '--git-changes tests/results',
-                      'git diff', 'git status'):
-            self.assertIn(token, check['run'])
+        # A failure must fail the job, under GitHub's default bash -e.
+        for key in ('if', 'continue-on-error', 'shell'):
+            self.assertNotIn(key, check)
+        self.assertNotIn('continue-on-error', job)
+        self.assertNotIn('defaults', job)
+        self.assertNotIn('defaults', workflow)
+        commands = shell_commands(check['run'])
+        for command in commands:
+            self.assertNotIn('||', command)
+            self.assertNotRegex(command, r'\bset \+')
+        regenerate = 'python3 ../python/kg_expected_outputs.py run-fixtures --katago "$RUNNER_TEMP/kg-build/katago"'
+        self.assertIn(regenerate, commands)
         # The comparator, which applies the rules, decides; the raw git diff only goes to the artifact.
-        self.assertLess(check['run'].index('run-fixtures'), check['run'].index('--git-changes'))
+        compare = [i for i, command in enumerate(commands) if 'kg_expected_outputs.py compare' in command]
+        self.assertEqual(len(compare), 1)
+        self.assertLess(commands.index(regenerate), compare[0])
+        call = re.fullmatch(r'if ! (python3 \.\./python/kg_expected_outputs\.py compare .*); then',
+                            commands[compare[0]])
+        self.assertIsNotNone(call, commands[compare[0]])
+        args = shlex.split(call.group(1))
+        # The comparison whose rules python/test_kg_expected_outputs.py checks (RepositoryRulesTest).
+        for option, value in (('--mode', 'vs-committed'), ('--backend', 'eigen'), ('--build-distributed', '0'),
+                              ('--git-changes', 'tests/results')):
+            self.assertIn(option, args)
+            self.assertEqual(args[args.index(option) + 1], value, option)
+        self.assertNotIn('--rules', args)
+        pair = args.index('--pair')
+        self.assertEqual(args[pair + 1:pair + 4], ['tests/results/runOutputTests.txt',
+                                                   'tests/results/runOutputTests.txt',
+                                                   '$RUNNER_TEMP/kg-runoutputtests.log'])
+        failure_branch = commands[compare[0] + 1:commands.index('fi', compare[0])]
+        self.assertEqual([command for command in failure_branch if command.startswith('exit')], ['exit 1'])
+        for command in ('git diff ', 'git status '):
+            self.assertTrue(any(c.startswith(command) for c in commands), command)
         self.assertNotIn('[ -s ', check['run'])
         self.assertIn('test_kg_expected_outputs.py', ' '.join(step.get('run', '') for step in steps))
 
