@@ -300,9 +300,11 @@ class EndToEndTest(unittest.TestCase):
     """The whole runner on a small tree with a fake katago."""
 
     def setUp(self):
+        # Match the real runcmdtests.sh flags: Bash xtrace orders pipeline commands nondeterministically,
+        # so comparing the fixture's shell stderr with -x enabled can fail even for identical builds.
         self.tree = Tree({
             'runcmdtests.sh': """
-                #!/bin/bash -eux
+                #!/bin/bash -eu
                 mkdir -p tests/results/gtp
                 rm -f tests/results/gtp/*
                 echo 'genmove b' | ./katago gtp -model tests/models/small.bin.gz 1> tests/results/gtp/basic.stdout 2> tests/results/gtp/basic.stderr
