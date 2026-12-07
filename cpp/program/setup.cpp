@@ -48,63 +48,27 @@ std::vector<std::string> Setup::getBackendPrefixes() {
   return prefixes;
 }
 
-//Defined below with the multi-model setup, which uses it too.
-static string getCurrentBackendPrefix();
-
-vector<int> Setup::getGpuIdxByServerThread(ConfigParser& cfg, size_t modelIdx, int expectedConcurrentEvals, Logger& logger) {
-  const string backendPrefix = getCurrentBackendPrefix();
-  const string idxStr = Global::uint64ToString(modelIdx);
-#ifndef USE_EIGEN_BACKEND
-  (void)expectedConcurrentEvals;
-  (void)logger;
-  cfg.markAllKeysUsedWithPrefix("numEigenThreadsPerModel");
-  int numNNServerThreadsPerModel =
-    cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
-#else
-  cfg.markAllKeysUsedWithPrefix("numNNServerThreadsPerModel");
-  int numNNServerThreadsPerModel =
-    cfg.contains("numEigenThreadsPerModel") ? cfg.getInt("numEigenThreadsPerModel",1,1024) :
-    computeDefaultEigenBackendThreads(expectedConcurrentEvals,logger);
-#endif
-
-  vector<int> gpuIdxByServerThread;
-  for(int j = 0; j<numNNServerThreadsPerModel; j++) {
-    string threadIdxStr = Global::intToString(j);
-    if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-    else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-    else if(cfg.contains("deviceToUseModel"+idxStr+"Thread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-    else if(cfg.contains("gpuToUseModel"+idxStr+"Thread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr+"Thread"+threadIdxStr,0,1023));
-    else if(cfg.contains(backendPrefix+"DeviceToUseModel"+idxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseModel"+idxStr,0,1023));
-    else if(cfg.contains(backendPrefix+"GpuToUseModel"+idxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseModel"+idxStr,0,1023));
-    else if(cfg.contains("deviceToUseModel"+idxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseModel"+idxStr,0,1023));
-    else if(cfg.contains("gpuToUseModel"+idxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseModel"+idxStr,0,1023));
-    else if(cfg.contains(backendPrefix+"DeviceToUseThread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUseThread"+threadIdxStr,0,1023));
-    else if(cfg.contains(backendPrefix+"GpuToUseThread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUseThread"+threadIdxStr,0,1023));
-    else if(cfg.contains("deviceToUseThread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUseThread"+threadIdxStr,0,1023));
-    else if(cfg.contains("gpuToUseThread"+threadIdxStr))
-      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUseThread"+threadIdxStr,0,1023));
-    else if(cfg.contains(backendPrefix+"DeviceToUse"))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"DeviceToUse",0,1023));
-    else if(cfg.contains(backendPrefix+"GpuToUse"))
-      gpuIdxByServerThread.push_back(cfg.getInt(backendPrefix+"GpuToUse",0,1023));
-    else if(cfg.contains("deviceToUse"))
-      gpuIdxByServerThread.push_back(cfg.getInt("deviceToUse",0,1023));
-    else if(cfg.contains("gpuToUse"))
-      gpuIdxByServerThread.push_back(cfg.getInt("gpuToUse",0,1023));
-    else
-      gpuIdxByServerThread.push_back(-1);
-  }
+vector<int> Setup::getGpuIdxByServerThread(ConfigParser& cfg, size_t modelIdx, int expectedConcurrentEvals) {
+  //Rather than repeat how initializeNNEvaluators picks the server threads and their devices (which keys it reads, in
+  //what order, and what it checks), ask it, with model modelIdx alone as a placeholder that loads no neural net.
+  //It runs on a copy of the config, so that the overrides below and the keys it reads do not leak into cfg.
+  ConfigParser probeCfg(cfg);
+  probeCfg.overrideKey("debugSkipNeuralNet", "true");
+  probeCfg.overrideKey("nnCacheSizePowerOfTwo", "-1");
+  vector<string> nnModelFiles(modelIdx+1);
+  nnModelFiles[modelIdx] = "/dev/null";
+  //The placeholder's log lines, such as its nnRandSeed, do not belong in the caller's log.
+  Logger probeLogger(nullptr, false, false);
+  Rand seedRand("getGpuIdxByServerThread");
+  //The devices do not depend on the board size, the batch size or setupFor. SETUP_FOR_BENCHMARKNN spawns no server
+  //threads.
+  LoadedNNEvaluators probe = initializeNNEvaluators(
+    nnModelFiles, nnModelFiles, {}, probeCfg, probeLogger, seedRand, expectedConcurrentEvals, 19, 19,
+    MaxBatchSizeRequest::explicitSize(1), false, false, SETUP_FOR_BENCHMARKNN
+  );
+  testAssert(probe.distinct.size() == 1);
+  vector<int> gpuIdxByServerThread = probe.distinct[0]->getGpuIdxByServerThread();
+  delete probe.distinct[0];
   return gpuIdxByServerThread;
 }
 

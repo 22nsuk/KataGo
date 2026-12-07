@@ -70,8 +70,9 @@ namespace Setup {
   // that the benchmark can compute the same per-thread-count batch sizes this policy would pick.
   int computeFixedShapeMaxBatchSize(int expectedConcurrentEvals, int numDevices);
 
-  // Resolve the active server threads and their device overrides for this model.
-  std::vector<int> getGpuIdxByServerThread(ConfigParser& cfg, size_t modelIdx, int expectedConcurrentEvals, Logger& logger);
+  // The device of each server thread that initializeNNEvaluators gives config index modelIdx when it is the only one
+  // used, found without loading a neural net. Throws on the same config errors that initializeNNEvaluators does.
+  std::vector<int> getGpuIdxByServerThread(ConfigParser& cfg, size_t modelIdx, int expectedConcurrentEvals);
 
   NNEvaluator* initializeNNEvaluator(
     const std::string& nnModelNames,
