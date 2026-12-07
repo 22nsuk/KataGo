@@ -25896,7 +25896,10 @@ Symmetry 2-3-2-2 OUTPUT
 3 1 2 0 7 5 6 4 11 9 10 8 15 13 14 12 19 17 18 16 23 21 22 20 
 SgfFileTests ok
 Collecting sgfs from tests
+tests/data/cleanuppassforko.sgf
 tests/data/cornermoves.sgf
+tests/data/encorepassforko.sgf
+tests/data/encorepassforkopl.sgf
 tests/data/foxlike.sgf
 tests/data/handicapbyblackmoves.sgf
 tests/data/humanslbigdiff.sgf
