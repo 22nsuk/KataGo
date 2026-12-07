@@ -222,9 +222,9 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
 5. b18·b28·b40 모델(약 642 MB)은 지금 받지 않습니다.
 6. V100 파일 4개는 그대로 둡니다.
 7. `gtp/basic.txt`의 낡은 블록은 그대로 두고 커밋본 비교에서 뺍니다.
-8. CUDA 그래프 로그 문구는 규칙으로 가립니다. 업스트림 `6d976245`이 그 15개 파일을 새 문구로 다시
-   만들었으므로, 업스트림 `f680522b` 병합(PR #67) 뒤 규칙 `stale.cuda-graph-log-wording`을 지웠습니다
-   (2026-12-08).
+8. CUDA 그래프 로그 문구는 업스트림이 결과 파일을 다시 만들 때까지 규칙으로 가리기로 했습니다.
+   업스트림 `6d976245`이 그 15개 파일을 새 문구로 다시 만들었으므로, 업스트림 `f680522b` 병합(PR #67)
+   뒤 2026-12-08에 규칙 `stale.cuda-graph-log-wording`을 지웠습니다.
 9. 포크 fixture 가운데 NN 수치를 찍는 4개 파일(`analysis/outofturnhandicap.txt.{stdout,stderr}`,
    `gtp/rawnnrestart.txt.stdout`, `gtp/set_player_to_move.txt.stdout`)은 허용 오차 안에서 비교합니다.
    `rel_tol` 1e-4, `abs_tol` 1e-5, 마지막 자리 1단위입니다(`c88f545e`). 러너의 컴파일 대상 때문에
