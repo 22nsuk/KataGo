@@ -167,25 +167,6 @@
       ]
     },
     {
-      "id": "stale.cuda-graph-log-wording",
-      "kind": "stale-upstream",
-      "modes": [
-        "vs-committed"
-      ],
-      "files": [
-        "tests/results/**/*.log",
-        "tests/results/**/*.stderr",
-        "tests/results/run*.txt"
-      ],
-      "action": "mask",
-      "line_regex": "using CUDA graphs for forward passes( at batch sizes up to \\d+)?$",
-      "replacement": "using CUDA graphs for forward passes",
-      "reason": "Upstream changed the log wording after its last regeneration of these files; the suffix is a constant. The fork leaves upstream's files alone until upstream regenerates them.",
-      "evidence": [
-        "upstream 00eacf8c regenerated 15 files with the short wording; 932fd6f6 added \" at batch sizes up to \" + ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE (cpp/neuralnet/cudaandrocmbackend.inc)"
-      ]
-    },
-    {
       "id": "build.distributed-task-parsing",
       "kind": "build-config",
       "modes": [
@@ -439,7 +420,6 @@
         "tests/results/runNNCanaryTests.txt",
         "tests/results/runNNOnTinyBoardTest.txt",
         "tests/results/runNNSymmetriesTest.txt",
-        "tests/results/runNNSymmetriesTestFP16.txt",
         "tests/results/runSearchTests-iNCHW-cNCHW.txt",
         "tests/results/runSearchTests-iNHWC-cNCHW.txt",
         "tests/results/runSearchTests-iNHWC-cNHWC.txt",
@@ -449,9 +429,7 @@
         "tests/results/runSearchTests-r4-s1.txt",
         "tests/results/runSearchTests-s1.txt",
         "tests/results/runSearchTestsFP16-iNHWC-cNCHW.txt",
-        "tests/results/runSearchTestsFP16-iNHWC-cNHWC.txt",
         "tests/results/runSearchTestsFP16-r4-iNHWC-cNCHW.txt",
-        "tests/results/runSearchTestsFP16-r4-iNHWC-cNHWC.txt",
         "tests/results/runSearchTestsFP16-r4-s1.txt",
         "tests/results/runSearchTestsFP16-s1.txt",
         "tests/results/runSearchTestsV3-g2-iNCHW-cNCHW.txt",
@@ -469,7 +447,6 @@
         "tests/results/runSekiTrainWriteTests.txt",
         "tests/results/runSelfplayInitStatTests.txt",
         "tests/results/runSelfplayInitTests.txt",
-        "tests/results/runTinyNNTests.txt",
         "tests/results/sampletest-hint/0.hintposes.txt",
         "tests/results/sampletest2-hint/0.hintposes.txt"
       ],
@@ -477,7 +454,8 @@
       "reason": "NN numerics of another GPU change search values and, through near ties, moves, PVs and visit counts. Check these files base-vs-head on one machine instead.",
       "evidence": [
         "upstream outputs that still differ on an RTX 4090 after the masks above (docs/KG_EXPECTED_OUTPUTS.md)",
-        "upstream fd0723fd built on the RTX 4090 gives the same differences from its own committed files"
+        "upstream fd0723fd built on the RTX 4090 gives the same differences from its own committed files",
+        "re-measured after the merge of upstream f680522b (tree d30e7fbe, PR #67) on the same RTX 4090: 86 files differ without the gpu.* rules, all listed; runNNSymmetriesTestFP16, runSearchTestsFP16-iNHWC-cNHWC, runSearchTestsFP16-r4-iNHWC-cNHWC and runTinyNNTests differed only in the CUDA graph log wording, which upstream 6d976245 regenerated, and were removed (2026-12-08)"
       ]
     },
     {
