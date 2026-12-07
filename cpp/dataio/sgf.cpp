@@ -2461,13 +2461,12 @@ void WriteSgf::writeSgf(
 
 void WriteSgf::writeSgfOfEngineGame(
   ostream& out, const string& bName, const string& wName,
-  const Board& initialBoard, Player initialPla,
+  const Board& initialBoard, Player initialPla, int initialEncorePhase,
   const std::vector<Move>& moves, bool preventEncore,
   const BoardHistory& endHist,
   bool tryNicerRulesString,
   double overrideFinishedWhiteScore
 ) {
-  const int initialEncorePhase = 0;
   const bool restartIfOutOfTurn = true;
   const bool writeInitialPla = true;
   const FinishedGameData* gameData = NULL;

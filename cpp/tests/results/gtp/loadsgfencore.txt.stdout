@@ -1,0 +1,63 @@
+= 
+
+= MoveNum: 4 HASH: D49369B90CEE79F906DC301465D28B1E
+   A B C D E F G H J
+ 9 . . . . . . . . X2
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . X O . . . .
+ 5 . . X O1. O . . .
+ 4 . . . X O . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Game phase: 1
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 1
+W stones captured: 1
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
+
+= 
+
+= MoveNum: 3 HASH: 4952F32C39403C0EB25FB22C775FB3A9
+   A B C D E F G H J
+ 9 . . . . . . . . X3
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . X O . . . .
+ 5 . . X .2X1O . . .
+ 4 . . . X O . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: White
+Game phase: 1
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 0
+W stones captured: 1
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia])
+
+= 
+
+= MoveNum: 4 HASH: D49369B90CEE79F906DC301465D28B1E
+   A B C D E F G H J
+ 9 . . . . . . . . X2
+ 8 . . . . . . . . .
+ 7 . . . . . . . . .
+ 6 . . . X O . . . .
+ 5 . . X O1. O . . .
+ 4 . . . X O . . . .
+ 3 . . . . . . . . .
+ 2 . . . . . . . . .
+ 1 . . . . . . . . .
+Next player: Black
+Game phase: 1
+Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
+B stones captured: 1
+W stones captured: 1
+
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[W]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
+
