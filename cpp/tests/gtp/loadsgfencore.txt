@@ -1,0 +1,9 @@
+loadsgf tests/data/encorepassforko.sgf
+showboard
+printsgf
+undo
+showboard
+printsgf
+loadsgf tests/data/encorepassforkopl.sgf
+showboard
+printsgf

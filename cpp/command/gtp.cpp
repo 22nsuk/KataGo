@@ -390,6 +390,9 @@ struct GTPEngine {
   Board initialBoard;
   Player initialPla;
   int64_t initialTurnNumber;
+  //The cleanup phase that initialBoard is in, for a game loaded from an SGF that starts in one. There are cleanup
+  //phases only under territory scoring, so this is 0 under any other rules.
+  int initialEncorePhase;
   vector<Move> moveHistory;
 
   //A search for the player not to move starts the bot's history over, as a move by that player does. moveHistory
@@ -459,6 +462,7 @@ struct GTPEngine {
      initialBoard(),
      initialPla(P_BLACK),
      initialTurnNumber(0),
+     initialEncorePhase(0),
      moveHistory(),
      recentWinLossValues(),
      recentWinLossValuePlas(),
@@ -640,6 +644,7 @@ struct GTPEngine {
     initialBoard = newInitialBoard;
     initialPla = newInitialPla;
     initialTurnNumber = hist.initialTurnNumber;
+    initialEncorePhase = hist.initialEncorePhase;
     moveHistory = newMoveHistory;
     recentWinLossValues.clear();
     recentWinLossValuePlas.clear();
@@ -692,7 +697,7 @@ struct GTPEngine {
       return true;
 
     Board board = initialBoard;
-    BoardHistory hist(board,pla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    BoardHistory hist(board,pla,currentRules,initialEncorePhase,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(pla,board,hist,initialBoard,pla,emptyMoveHistory);
@@ -735,7 +740,7 @@ struct GTPEngine {
     vector<Move> moveHistoryCopy = moveHistory;
 
     Board undoneBoard = initialBoard;
-    BoardHistory undoneHist(undoneBoard,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    BoardHistory undoneHist(undoneBoard,initialPla,currentRules,initialEncorePhase,Search::resolveHistoryModes(genmoveParams,nnEval));
     undoneHist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,undoneBoard,undoneHist,initialBoard,initialPla,emptyMoveHistory);
@@ -764,7 +769,9 @@ struct GTPEngine {
     vector<Move> moveHistoryCopy = moveHistory;
 
     Board board = initialBoard;
-    BoardHistory hist(board,initialPla,newRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    //As when an SGF is loaded, a game that starts in a cleanup phase starts in the main phase under rules that have none.
+    const int newInitialEncorePhase = newRules.scoringRule == Rules::SCORING_TERRITORY ? initialEncorePhase : 0;
+    BoardHistory hist(board,initialPla,newRules,newInitialEncorePhase,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
@@ -797,7 +804,7 @@ struct GTPEngine {
     vector<Move> moveHistoryCopy = moveHistory;
 
     Board board = initialBoard;
-    BoardHistory hist(board,initialPla,currentRules,0,Search::resolveHistoryModes(genmoveParams,nnEval));
+    BoardHistory hist(board,initialPla,currentRules,initialEncorePhase,Search::resolveHistoryModes(genmoveParams,nnEval));
     hist.setInitialTurnNumber(initialTurnNumber);
     vector<Move> emptyMoveHistory;
     setPositionAndRules(initialPla,board,hist,initialBoard,initialPla,emptyMoveHistory);
@@ -815,7 +822,7 @@ struct GTPEngine {
   void writeSgfOfGame(ostream& out, double overrideFinishedWhiteScore) const {
     const bool tryNicerRulesString = true;
     WriteSgf::writeSgfOfEngineGame(
-      out,"","",initialBoard,initialPla,moveHistory,preventEncore,bot->getRootHist(),tryNicerRulesString,overrideFinishedWhiteScore
+      out,"","",initialBoard,initialPla,initialEncorePhase,moveHistory,preventEncore,bot->getRootHist(),tryNicerRulesString,overrideFinishedWhiteScore
     );
   }
 
@@ -3740,31 +3747,34 @@ int MainCmds::gtp(const vector<string>& args) {
             //player does not change it, so the engine starts from PL when it makes moves: the first move is then
             //out of turn when it was so in the game that was written, and undo back to the start gives the same
             //player. The game after the first move is the same either way. A history starts over for a move out of
-            //turn keeping its turn number and handicap count, and at the start of the game those are what a history
-            //begun for the player of the move has anyway.
+            //turn keeping its turn number, handicap count and cleanup phase, and at the start of the game those are
+            //what a history begun for the player of the move has anyway.
             //Loading none of the moves keeps the reader's player to move, the player of the move that comes next.
             const Color plPla = sgf->rootNode.getPLSpecifiedColor();
             if(moveNumber > 0 && (plPla == P_BLACK || plPla == P_WHITE) && plPla != sgfInitialNextPla) {
               sgfInitialNextPla = plPla;
-              sgfInitialHist = BoardHistory(sgfInitialBoard, sgfInitialNextPla, sgfRules, 0, sgfModes);
+              sgfInitialHist = BoardHistory(sgfInitialBoard, sgfInitialNextPla, sgfRules, sgfInitialHist.initialEncorePhase, sgfModes);
             }
             sgfInitialHist.setInitialTurnNumber(sgfInitialBoard.numStonesOnBoard()); //Should give more accurate temperaure and time control behavior
 
             //Check that the engine can make every move before anything of the engine's changes, so that a file with
             //an illegal move leaves the engine as it is. Each move is made as Search::makeMove makes it: the history
-            //starts over at a move out of turn, then the move is judged by isLegalTolerant and made.
+            //starts over at a move out of turn, then the move is judged by isLegalTolerant and made. A pass that the
+            //file marks as a pass for ko is made as that pass for ko if it is one in the history so far, as the
+            //writer judged it, after any start over (CompactSgf::getReplayLoc). The engine makes the same moves.
             {
               Board board = sgfInitialBoard;
               BoardHistory hist = sgfInitialHist;
               for(int i = 0; i<moveNumber; i++) {
-                const Move& move = sgf->moves[i];
-                hist.restartIfOutOfTurn(board,move.pla);
-                if(!hist.isLegalTolerant(board,move.loc,move.pla))
-                  throw StringError("Illegal move in " + sgf->fileName + " turn " + Global::intToString(i) + " move " + Location::toString(move.loc, board.x_size, board.y_size));
-                hist.makeBoardMoveAssumeLegal(board,move.loc,move.pla,NULL,preventEncore);
+                const Player pla = sgf->moves[i].pla;
+                hist.restartIfOutOfTurn(board,pla);
+                const Loc loc = sgf->getReplayLoc(board,hist,i);
+                if(!hist.isLegalTolerant(board,loc,pla))
+                  throw StringError("Illegal move in " + sgf->fileName + " turn " + Global::intToString(i) + " move " + Location::toString(loc, board.x_size, board.y_size));
+                hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL,preventEncore);
+                sgfMoves.emplace_back(loc,pla);
               }
             }
-            sgfMoves.assign(sgf->moves.begin(),sgf->moves.begin()+moveNumber);
 
             sgf = nullptr;
             sgfParseSuccess = true;
