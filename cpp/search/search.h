@@ -351,7 +351,6 @@ struct Search {
   double getSearchFactorAfterPass() const;
 
   //Without performing a whole search, recompute the root nn output for any root-level parameters.
-  void maybeRecomputeRootNNOutput();
 
   //Expert manual playout-by-playout interface
   void beginSearch(bool pondering);
@@ -636,8 +635,8 @@ private:
     Player pla
   ) const;
   double getExploreSelectionValueInverse(
-    double exploreScaling,
     double exploreSelectionValue,
+    double exploreScaling,
     double nnPolicyProb,
     double childUtility,
     Player pla
