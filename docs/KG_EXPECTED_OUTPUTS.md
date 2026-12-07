@@ -1,6 +1,6 @@
 # 기대 출력(`cpp/tests/results`) 운영 방침
 
-[포크 CI와 캐시 운영](KG_CI.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
+[포크 CI와 캐시 운영](KG_CI.md) · [로컬 테스트 실행기](KG_LOCAL_TESTS.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
 
 `cpp/tests/results`는 테스트 스크립트(`cpp/runcmdtests.sh`, `cpp/runsearchtests*.sh`)와
 `katago runoutputtests`, `katago runtests`가 만드는 출력을 커밋해 둔 것입니다. 이 문서는 포크가
@@ -35,7 +35,7 @@ NN 수치가 GPU마다 조금씩 다르면 탐색이 근소한 갈림길에서 �
 | `runOutputTests.txt` | CI (`Root tree reuse`의 Eigen job) | `katago runoutputtests` stdout을 규칙 파일로 비교합니다. NN이 없는 테스트라 Eigen과 CUDA 출력이 같습니다 |
 | `bookhtml/` | CI (같은 job) | 폴더를 비운 뒤 `runoutputtests`가 다시 쓰게 하고, git이 바뀌었거나 지워졌다고 보는 파일을 규칙 파일로 비교합니다(`--git-changes`). 더는 쓰지 않는 커밋된 페이지는 지워진 것으로 나와 실패합니다. 이미 쓰지 않는 업스트림 페이지 16개는 규칙 `upstream.orphan-bookhtml-files`가 뺍니다(아래 "알려진 낡은 부분") |
 | 포크 fixture (규칙 파일의 `eigen_ci_fixtures`) | CI (같은 job) | `runcmdtests.sh`의 해당 줄을 그대로 돌린 뒤 같은 방식으로 비교합니다. NN 수치를 찍는 4개 파일만 허용 오차를 둡니다(아래 "Eigen 수치의 끝자리"). 그 밖의 규칙은 CI 환경에서 이 출력들에 걸리지 않아야 하고, `python/test_kg_expected_outputs.py`가 그것을 확인합니다 |
-| NN 값에 좌우되는 업스트림 파일 | 로컬, 같은 장비 | 변경 전(base)과 후(head)를 같은 cmake 설정으로 빌드해 두 출력을 비교합니다. 커밋본과는 비교하지 않습니다 |
+| NN 값에 좌우되는 업스트림 파일 | 로컬, 같은 장비 | 변경 전(base)과 후(head)를 같은 cmake 설정으로 빌드해 두 출력을 비교합니다. 커밋본과는 비교하지 않습니다. [로컬 테스트 실행기](KG_LOCAL_TESTS.md)의 `pair`가 두 빌드를 같이 돌리고 이 규칙 파일로 비교합니다 |
 | b18·b28·b40 모델이 필요한 파일 | 모델이 있을 때만 | `cpp/models/`는 저장소에 없습니다. 모델이 없으면 건너뜁니다 |
 
 CI job의 단계는 `.github/workflows/kg-root-reuse.yml`의 "Check committed outputs that do not depend
@@ -117,7 +117,7 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 
 | 규칙 | 하는 일 |
 | --- | --- |
-| `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, batched NN 오차, 무작위 시드, 다중 스레드 배치 수)을 빼거나 지웁니다 |
+| `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, batched NN 오차, 무작위 시드, 다중 스레드 배치 수, Eigen nnreference 로그의 서버 스레드 시작 줄 순서)을 빼거나 지웁니다 |
 | `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다. NN 평가 횟수는 Eigen에서는 가리지 않습니다. 포크 fixture가 Eigen 출력이고 Eigen에서는 이 횟수가 그대로 나오기 때문입니다(`analysis/outofturnhandicap.txt.stderr`의 13줄). Eigen으로 다시 만든 업스트림 출력 가운데 이 마스크 덕에 통과하던 것은 없었습니다 |
 | `stale.cuda-graph-log-wording` | 업스트림이 문구를 바꾼 뒤 다시 만들지 않은 CUDA 그래프 로그 줄 15개 파일을 가립니다 |
 | `build.distributed-*` | `BUILD_DISTRIBUTED=0` 빌드에서 안 나오는 1줄(`runOutputTests.txt`)과 `cmd/contribute_help.stdout`을 다룹니다 |
@@ -126,7 +126,7 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 | `upstream.orphan-v100-files`, `upstream.orphan-bookhtml-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개와, `runoutputtests`가 더는 쓰지 않는 업스트림 book 페이지 16개를 비교하지 않습니다 |
 | `backend.eigen-canonical-fixtures` | Eigen이 아닌 백엔드에서는 포크 fixture를 커밋본과 비교하지 않습니다 |
 | `toolchain.eigen-float-rounding` | Eigen으로 다시 만든 포크 fixture 4개의 NN 수치가 끝자리에서 달라도 되게 합니다(위 "Eigen 수치의 끝자리") |
-| `gpu.nn-dependent-files-rtx4090`, `gpu.nn-dependent-files-eigen` | 그 백엔드에서 커밋본과 다른 업스트림 파일을 커밋본 비교에서 뺍니다(측정한 목록) |
+| `gpu.nn-dependent-files-rtx4090`, `gpu.nn-dependent-files-eigen`, `gpu.nn-dependent-search-files-eigen` | 그 백엔드에서 커밋본과 다른 업스트림 파일을 커밋본 비교에서 뺍니다(측정한 목록). 마지막 것은 Eigen의 `runsearchtests.sh` 출력입니다 |
 
 예:
 
@@ -155,7 +155,9 @@ git이 무시하는 파일은 보지 않고, 커밋되지도 무시되지도 않
 `gpu.*` 목록은 2026-12-06에 `8f1862b1`과 이 변경을 합친 트리로 한 PC에서 측정했습니다.
 CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 13.3 빌드(AVX2 없음)입니다.
 `runsearchtests*.sh` 출력은 E3 1단계(`944f4423`)에서 RTX 4090으로만 쟀고, 이 변경과 그 뒤 커밋은
-그 출력에 영향을 주지 않습니다. 다른 GPU나 다른 Eigen 빌드에서는 목록에 없는 파일도 다를 수 있습니다. 그 경우 커밋본 비교의 실패는 회귀가 아니라 목록 밖의 GPU 차이일 수
+그 출력에 영향을 주지 않습니다. Eigen의 `runsearchtests.sh` 출력(`gpu.nn-dependent-search-files-eigen`)은
+T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026-12-07,
+[로컬 테스트 실행기](KG_LOCAL_TESTS.md))에서 쟀고, 두 번 모두 같은 23개가 커밋본과 달랐습니다. 다른 GPU나 다른 Eigen 빌드에서는 목록에 없는 파일도 다를 수 있습니다. 그 경우 커밋본 비교의 실패는 회귀가 아니라 목록 밖의 GPU 차이일 수
 있으므로, 같은 장비의 base↔head 비교로 판단합니다.
 
 ## 포크 fixture를 추가하거나 고칠 때

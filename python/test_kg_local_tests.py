@@ -1,0 +1,473 @@
+#!/usr/bin/env python3
+"""Checks for python/kg_local_tests.py. None needs a katago build: the end-to-end checks run a fake one."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kg_local_tests as lt  # noqa: E402
+
+RUNNER = Path(__file__).resolve().parent / 'kg_local_tests.py'
+NOT_DOWNLOADED = lambda path: not path.startswith('models/')  # noqa: E731
+
+# What the scripts of this revision make. When upstream changes a script, these fail: read the changed lines, check
+# that the runner reads them right (python3 python/kg_local_tests.py list --backend eigen|cuda), then update them.
+SEARCH_UNITS = [
+    'runSearchTests-iNCHW-cNCHW', 'runSearchTests-iNHWC-cNCHW', 'runSearchTests-iNHWC-cNHWC', 'runSearchTests-s1',
+    'runSearchTests-r4-iNCHW-cNCHW', 'runSearchTests-r4-iNHWC-cNCHW', 'runSearchTests-r4-iNHWC-cNHWC',
+    'runSearchTests-r4-s1', 'runSearchTestsV3-g2-iNCHW-cNCHW', 'runSearchTestsV3-g2-iNHWC-cNCHW',
+    'runSearchTestsV3-g2-iNHWC-cNHWC', 'runSearchTestsV3-g2-s1', 'runSearchTestsV3-g2-s5', 'runNNOnTinyBoardTest',
+    'runSelfplayInitTests', 'runSekiTrainWriteTests', 'runNNSymmetriesTest', 'runSelfplayInitStatTests',
+    'runSearchTestsV8', 'runSearchTestsV8Bin', 'runSearchTestsV9', 'runNNBatchingTest', 'runNNBatchingTestiNHWC',
+    'runNNBatchingTestNHWC', 'runNNCanaryTests', 'runTinyNNTests']
+FP16_UNITS = [
+    'runSearchTestsFP16-iNHWC-cNCHW', 'runSearchTestsFP16-iNHWC-cNHWC', 'runSearchTestsFP16-s1',
+    'runSearchTestsFP16-r4-iNHWC-cNCHW', 'runSearchTestsFP16-r4-iNHWC-cNHWC', 'runSearchTestsFP16-r4-s1',
+    'runSearchTestsV3FP16-g2-iNHWC-cNCHW', 'runSearchTestsV3FP16-g2-iNHWC-cNHWC', 'runSearchTestsV3FP16-g2-s1',
+    'runNNSymmetriesTestFP16', 'runNNBatchingTestFP16', 'runSearchTestsV8FP16']
+CORE_UNITS = ['runtests', 'runcmdtests', 'runnnreferencetest', 'runOutputTests']
+NEED_DOWNLOADS = {'runNNOnTinyBoardTestB28', 'runNNBatchingTestNHWCB28', 'runSearchTestsV9B40',
+                  'runSearchTestsV9B18NBT'}
+EIGEN_SUBSTITUTED = {'runSearchTests-iNCHW-cNCHW', 'runSearchTests-r4-iNCHW-cNCHW', 'runSearchTestsV3-g2-iNCHW-cNCHW',
+                     'runSearchTestsV3-g2-s5', 'runNNOnTinyBoardTest', 'runNNSymmetriesTest', 'runSearchTestsV8',
+                     'runSearchTestsV8Bin', 'runSearchTestsV9', 'runNNBatchingTest'}
+CMDTESTS_LEFT_OUT = ['runcmdtests.sh:49', 'runcmdtests.sh:51', 'runcmdtests.sh:53', 'runcmdtests.sh:55',
+                     'runcmdtests.sh:89']
+
+
+class RepositoryScriptsTest(unittest.TestCase):
+    """The units of this revision's scripts, without the models that are downloaded rather than committed."""
+
+    def units(self, backend: str) -> dict[str, lt.Unit]:
+        units, downloads = lt.parse_units(lt.CPP_DIR, backend, NOT_DOWNLOADED)
+        self.assertEqual(len(downloads), 5)
+        return {u.id: u for u in units}
+
+    def test_cuda_units(self):
+        units = self.units('cuda')
+        self.assertEqual([i for i, u in units.items() if not u.skip], CORE_UNITS + SEARCH_UNITS + FP16_UNITS)
+        self.assertEqual({i for i, u in units.items() if u.skip.startswith('needs models/')},
+                         NEED_DOWNLOADS | {'runSearchTestsV9B18NBTFP16'})
+        self.assertFalse(any(u.substituted for u in units.values()))
+
+    def test_eigen_units(self):
+        units = self.units('eigen')
+        self.assertEqual([i for i, u in units.items() if not u.skip], CORE_UNITS + SEARCH_UNITS)
+        self.assertEqual({i for i, u in units.items() if u.skip == 'Eigen has no FP16'},
+                         set(FP16_UNITS) | {'runSearchTestsV9B18NBTFP16'})
+        self.assertEqual({i for i, u in units.items() if u.skip.startswith('needs models/')}, NEED_DOWNLOADS)
+        self.assertEqual({i for i, u in units.items() if u.substituted and not u.skip}, EIGEN_SUBSTITUTED)
+        for unit_id in EIGEN_SUBSTITUTED:
+            for command in units[unit_id].commands:
+                self.assertNotIn(' false false ', command.split('|')[0], unit_id)
+
+    def test_limited_lines_all_repeat_other_units(self):
+        units = self.units('cuda')
+        self.assertFalse([u for u in units.values() if u.bundle == 'limited'])
+        repeats = sorted(d for u in units.values() for d in u.duplicates)
+        self.assertEqual(len(repeats), 11)
+        self.assertTrue(all(d.startswith('runsearchtestslimited.sh:') for d in repeats))
+
+    def test_canary_lines_stay_one_unit(self):
+        canary = self.units('cuda')['runNNCanaryTests']
+        self.assertEqual(canary.sources, ['runsearchtests.sh:58', 'runsearchtests.sh:59', 'runsearchtests.sh:60'])
+        self.assertEqual([c.count('tee -a') for c in canary.commands], [0, 1, 1])
+
+    def test_cmdtests_leaves_out_only_the_lines_with_downloaded_models(self):
+        unit = self.units('cuda')['runcmdtests']
+        self.assertEqual(unit.left_out, CMDTESTS_LEFT_OUT)
+        name, text = unit.script
+        original = lt.read_script(lt.CPP_DIR, 'runcmdtests.sh')
+        self.assertEqual(text.split('\n'), [line for number, line in enumerate(original, 1)
+                                            if f'runcmdtests.sh:{number}' not in CMDTESTS_LEFT_OUT])
+        self.assertEqual(unit.commands, [f'bash {lt.shebang_flags(original, "runcmdtests.sh")} {name}'])
+        self.assertEqual(unit.results, 'committed')
+
+    def test_runoutputtests_is_a_core_unit_that_writes_the_book_pages(self):
+        unit = self.units('eigen')['runOutputTests']
+        self.assertEqual(unit.bundle, 'core')
+        self.assertEqual(unit.outputs, ['tests/results/runOutputTests.txt', 'tests/results/bookhtml/'])
+        self.assertEqual(unit.stderr_key, 'runOutputTests:stderr')
+        self.assertTrue(unit.sources[0].startswith('runoutputtests.sh:'))
+
+    def test_every_unit_has_an_id_of_its_own(self):
+        for backend in ('eigen', 'cuda'):
+            ids = [u.id for u in lt.parse_units(lt.CPP_DIR, backend, NOT_DOWNLOADED)[0]]
+            self.assertEqual(len(ids), len(set(ids)))
+
+
+class Tree:
+    def __init__(self, files: dict[str, str]):
+        self.dir = tempfile.TemporaryDirectory()
+        self.cpp = Path(self.dir.name) / 'cpp'
+        for name, text in files.items():
+            self.write(name, text)
+
+    def write(self, name: str, text: str) -> Path:
+        path = self.cpp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text).lstrip('\n'), encoding='utf-8')
+        return path
+
+
+CORE_SCRIPTS = {
+    'runcmdtests.sh': '#!/bin/bash -eux\n./katago runtests\n',
+    'runnnreferencetest.sh': '#!/bin/bash -eu\n./katago version\n',
+    'runoutputtests.sh': '#!/bin/bash -eux\n./katago runoutputtests | tee tests/results/runOutputTests.txt\n',
+}
+
+
+def search_tree(search: str, fp16: str = '#!/bin/bash -eux\n', limited: str = '#!/bin/bash -eux\n') -> Tree:
+    return Tree(dict(CORE_SCRIPTS, **{'runsearchtests.sh': search, 'runsearchtestsfp16.sh': fp16,
+                                      'runsearchtestslimited.sh': limited}))
+
+
+class ParserTest(unittest.TestCase):
+    def parse(self, tree: Tree, backend: str = 'cuda') -> dict[str, lt.Unit]:
+        self.addCleanup(tree.dir.cleanup)
+        return {u.id: u for u in lt.parse_units(tree.cpp, backend, NOT_DOWNLOADED)[0]}
+
+    def test_a_line_the_runner_cannot_read_fails_with_its_place(self):
+        tree = search_tree('#!/bin/bash -eux\n./katago runtinynntests tests/scratch 1.0 > tests/results/x.txt\n')
+        with self.assertRaisesRegex(lt.ScriptError, r'runsearchtests\.sh:2: cannot read'):
+            self.parse(tree)
+
+    def test_an_unknown_line_in_a_download_block_fails(self):
+        tree = search_tree('#!/bin/bash -eux\n(\n    mkdir -p models\n    rm -rf tests\n)\n')
+        with self.assertRaisesRegex(lt.ScriptError, r'runsearchtests\.sh:4: .*download block'):
+            self.parse(tree)
+
+    def test_tee_a_joins_the_unit_that_wrote_the_file(self):
+        units = self.parse(search_tree("""
+            #!/bin/bash -eux
+            mkdir -p tests/scratch
+            ./katago runnnevalcanarytests -symmetry 0 | grep -v 'x' | tee tests/results/c.txt
+            ./katago runnnevalcanarytests -symmetry 3 | grep -v 'x' | tee -a tests/results/c.txt
+            """))
+        self.assertEqual(units['c'].sources, ['runsearchtests.sh:3', 'runsearchtests.sh:4'])
+        self.assertEqual(units['c'].commands[0], 'mkdir -p tests/scratch')
+        self.assertEqual(len(units['c'].commands), 3)
+        self.assertEqual(units['c'].stderr_key, 'search-stderr:c')
+
+    def test_tee_a_onto_a_file_nothing_wrote_fails(self):
+        tree = search_tree('#!/bin/bash -eux\n./katago runtinynntests a 1.0 | tee -a tests/results/c.txt\n')
+        with self.assertRaisesRegex(lt.ScriptError, 'no earlier line'):
+            self.parse(tree)
+
+    def test_eigen_substitutes_nchw_inputs_and_skips_fp16(self):
+        tree = search_tree("""
+            #!/bin/bash -eux
+            ./katago runsearchtests tests/models/m.bin.gz false false 0 false | tee tests/results/a.txt
+            ./katago runsearchtestsv8 tests/models/m.bin.gz true false false | tee tests/results/b.txt
+            ./katago runsearchtestsv8 tests/models/m.bin.gz true true true | tee tests/results/c.txt
+            """)
+        eigen = self.parse(tree, 'eigen')
+        self.assertTrue(eigen['a'].substituted)
+        self.assertEqual(eigen['a'].commands,
+                         ['./katago runsearchtests tests/models/m.bin.gz true true 0 false | tee tests/results/a.txt'])
+        self.assertFalse(eigen['b'].substituted)
+        self.assertEqual(eigen['c'].skip, 'Eigen has no FP16')
+        cuda = self.parse(tree, 'cuda')
+        self.assertFalse(any(u.substituted or u.skip for u in cuda.values()))
+        self.assertIn('false false 0 false', cuda['a'].commands[0])
+
+    def test_nn_arguments_must_have_their_shape(self):
+        tree = search_tree('#!/bin/bash -eux\n./katago runsearchtestsv8 tests/models/m.bin.gz true false '
+                           '| tee tests/results/a.txt\n')
+        with self.assertRaisesRegex(lt.ScriptError, 'takes MODEL inputsNHWC'):
+            self.parse(tree, 'eigen')
+
+    def test_an_unknown_nn_subcommand_fails(self):
+        tree = search_tree('#!/bin/bash -eux\n./katago runsearchtestsv10 tests/models/m.bin.gz false false false '
+                           '| tee tests/results/a.txt\n')
+        with self.assertRaisesRegex(lt.ScriptError, 'NN_ARGS'):
+            self.parse(tree, 'cuda')
+
+    def test_repeated_lines_run_once(self):
+        line = './katago runsearchtestsv8 tests/models/m.bin.gz true true false | tee tests/results/a.txt\n'
+        units = self.parse(search_tree('#!/bin/bash -eux\n' + line, limited='#!/bin/bash -eux\n\n' + line))
+        self.assertEqual(units['a'].duplicates, ['runsearchtestslimited.sh:3'])
+        self.assertEqual(units['a'].bundle, 'search')
+
+    def test_a_partial_repeat_fails(self):
+        first = "./katago runnnevalcanarytests -symmetry 0 | tee tests/results/c.txt\n"
+        second = "./katago runnnevalcanarytests -symmetry 3 | tee -a tests/results/c.txt\n"
+        tree = search_tree('#!/bin/bash -eux\n' + first + second, limited='#!/bin/bash -eux\n' + first)
+        with self.assertRaisesRegex(lt.ScriptError, 'repeats only part'):
+            self.parse(tree)
+
+    def test_two_units_writing_one_file_fail(self):
+        tree = search_tree('#!/bin/bash -eux\n'
+                           './katago runsearchtestsv8 tests/models/m.bin.gz true true false | tee tests/results/a.txt\n'
+                           './katago runsearchtestsv9 tests/models/m.bin.gz true true false | tee tests/results/a.txt\n')
+        with self.assertRaisesRegex(lt.ScriptError, 'as unit a'):
+            self.parse(tree)
+
+    def test_missing_models_skip_the_unit(self):
+        units = self.parse(search_tree('#!/bin/bash -eux\n./katago runsearchtestsv9 models/big.bin.gz false false '
+                                       'false | tee tests/results/a.txt\n'))
+        self.assertEqual(units['a'].skip, 'needs models/big.bin.gz')
+
+    def test_cmdtests_lines_with_missing_models_are_left_out_whole(self):
+        tree = Tree(dict(CORE_SCRIPTS, **{n: '#!/bin/bash -eux\n' for n, _, _ in lt.LINE_SCRIPTS}))
+        self.addCleanup(tree.dir.cleanup)
+        tree.write('runcmdtests.sh', '#!/bin/bash -eux\n./katago gtp -model tests/models/m.bin.gz\n'
+                                     './katago gtp -model models/big.bin.gz\n')
+        unit = lt.cmdtests_unit(tree.cpp, NOT_DOWNLOADED)
+        self.assertEqual(unit.left_out, ['runcmdtests.sh:3'])
+        self.assertEqual(unit.script[1], '#!/bin/bash -eux\n./katago gtp -model tests/models/m.bin.gz\n')
+        self.assertEqual(lt.cmdtests_unit(tree.cpp, lambda path: True).left_out, [])
+        tree.write('runcmdtests.sh', '#!/bin/bash -eux\n./katago gtp \\\n  -model models/big.bin.gz\n')
+        with self.assertRaisesRegex(lt.ScriptError, 'part of a longer command'):
+            lt.cmdtests_unit(tree.cpp, NOT_DOWNLOADED)
+
+
+class ScheduleTest(unittest.TestCase):
+    def build(self, backend: str, ids: list[str], side: str = '') -> lt.Build:
+        units = [lt.Unit(i, 'search', [], []) for i in ids]
+        return lt.Build(side, Path('/k'), Path('/c'), backend, '', units, [])
+
+    def test_longest_first_from_history_and_new_units_first(self):
+        b = self.build('eigen', ['short', 'long', 'new'])
+        order = lt.order_jobs([b], {'eigen': {'short': 1.0, 'long': 9.0}})
+        self.assertEqual([u.id for _, u in order], ['new', 'long', 'short'])
+
+    def test_without_history_the_first_run_times_order_the_units(self):
+        b = self.build('eigen', ['runtests', 'runSearchTestsV8', 'runcmdtests'])
+        self.assertEqual([u.id for _, u in lt.order_jobs([b], {})], ['runSearchTestsV8', 'runcmdtests', 'runtests'])
+
+    def test_default_pool_sizes(self):
+        eigen, cuda = self.build('eigen', []), self.build('cuda', [])
+        self.assertEqual(lt.default_jobs([eigen], 4, cpus=24), 8)
+        self.assertEqual(lt.default_jobs([eigen, self.build('eigen', [], 'head'), cuda], 4, cpus=24), 12)
+        self.assertEqual(lt.default_jobs([eigen, cuda], 4, cpus=6), 2)
+        self.assertEqual(lt.default_jobs([eigen], 4, cpus=1), 1)
+
+    def test_backend_names(self):
+        self.assertEqual(lt.backend_of('KataGo v1.18.2\nUsing Eigen(CPU) backend\n'), 'eigen')
+        self.assertEqual(lt.backend_of('Using CUDA backend\nCompiled with CUDA version 12.0\n'), 'cuda')
+        with self.assertRaises(lt.ScriptError):
+            lt.backend_of('KataGo v1.18.2\n')
+
+
+FAKE_KATAGO = r"""#!/bin/bash
+# A katago that prints its arguments. VARIANT changes one output; TOUCH writes into the source tree through the
+# work folder's links; COLLIDE makes runtests write a file runoutputtests writes.
+case "$1" in
+  version) echo "KataGo fake"; echo "Using @BACKEND@ backend" ;;
+  runtests)
+    [ -n "${TOUCH:-}" ] && touch configs/touched.cfg
+    [ -n "${COLLIDE:-}" ] && echo x > tests/results/runOutputTests.txt
+    echo "tests passed" ;;
+  runoutputtests) mkdir -p tests/results/bookhtml; echo page > tests/results/bookhtml/a.html; echo "outputs" ;;
+  gtp) cat > /dev/null; echo "= $*" ;;
+  testgpuerror)
+    # Server threads log their start in whatever order they start; here the head's work folders flip it.
+    case "$PWD" in
+      */head/*) echo ": backend thread 1: Model version 11"; echo ": backend thread 0: Model version 11" ;;
+      *) echo ": backend thread 0: Model version 11"; echo ": backend thread 1: Model version 11" ;;
+    esac
+    echo "closest margin 1" ;;
+  runsearchtestsv8) echo "@VARIANT@$*"; echo "searched" >&2 ;;
+  runnnevalcanarytests) echo "$*" ;;
+  *) echo "unknown $1" >&2; exit 3 ;;
+esac
+"""
+
+FAKE_RULES = {
+    'schema': 'kg-expected-output-rules/v1',
+    'modes': {'vs-committed': '', 'base-vs-head': ''},
+    'actions': {a: '' for a in ('ignore-file', 'skip-vs-committed', 'skip-if-missing-models', 'drop-lines', 'mask',
+                                'numeric-tolerance')},
+    'rules': [
+        {'id': 'models', 'kind': 'k', 'modes': ['vs-committed', 'base-vs-head'], 'action': 'skip-if-missing-models',
+         'files': ['tests/results/gtp/big.stdout', 'tests/results/gtp/big.stderr'], 'reason': 'r', 'evidence': 'e'},
+        {'id': 'order', 'kind': 'k', 'modes': ['base-vs-head'], 'action': 'drop-lines', 'line_regex': 'backend thread',
+         'files': ['tmp/nnreference_results/*.log'], 'reason': 'r', 'evidence': 'e'},
+    ],
+}
+
+
+@unittest.skipIf(sys.platform == 'win32', 'work folders use symbolic links and bash')
+class EndToEndTest(unittest.TestCase):
+    """The whole runner on a small tree with a fake katago."""
+
+    def setUp(self):
+        self.tree = Tree({
+            'runcmdtests.sh': """
+                #!/bin/bash -eux
+                mkdir -p tests/results/gtp
+                rm -f tests/results/gtp/*
+                echo 'genmove b' | ./katago gtp -model tests/models/small.bin.gz 1> tests/results/gtp/basic.stdout 2> tests/results/gtp/basic.stderr
+                echo 'genmove b' | ./katago gtp -model models/big.bin.gz 1> tests/results/gtp/big.stdout 2> tests/results/gtp/big.stderr
+                """,
+            'runnnreferencetest.sh': """
+                #!/bin/bash -eu
+                mkdir -p tmp/nnreference_results
+                ./katago testgpuerror > tmp/nnreference_results/m.log
+                grep margin tmp/nnreference_results/m.log
+                """,
+            'runoutputtests.sh': """
+                #!/bin/bash -eux
+                set -o pipefail
+                {
+                ./katago runoutputtests | tee tests/results/runOutputTests.txt
+
+                exit 0
+                }
+                """,
+            'runsearchtests.sh': """
+                #!/bin/bash -eux
+                set -o pipefail
+                {
+                (
+                    mkdir -p models
+                    cd models/
+                    wget -nc https://example.invalid/big.bin.gz
+                )
+                ./katago runsearchtestsv8 tests/models/small.bin.gz false false false | tee tests/results/runSearchTestsV8.txt
+                ./katago runnnevalcanarytests -model tests/models/small.bin.gz -symmetry 0 | tee tests/results/runNNCanaryTests.txt
+                ./katago runnnevalcanarytests -model tests/models/small.bin.gz -symmetry 3 | tee -a tests/results/runNNCanaryTests.txt
+                ./katago runsearchtestsv9 models/big.bin.gz false false false | tee tests/results/runSearchTestsV9B40.txt
+                exit 0
+                }
+                """,
+            'runsearchtestsfp16.sh': """
+                #!/bin/bash -eux
+                ./katago runsearchtestsv8 tests/models/small.bin.gz true true true | tee tests/results/runSearchTestsV8FP16.txt
+                """,
+            'runsearchtestslimited.sh': """
+                #!/bin/bash -eux
+                ./katago runsearchtestsv8 tests/models/small.bin.gz false false false | tee tests/results/runSearchTestsV8.txt
+                """,
+            'configs/gtp_example.cfg': 'logDir = gtp_logs\n',
+            'tests/models/small.bin.gz': 'small model\n',
+            'tests/results/runSearchTestsV8.txt': 'runsearchtestsv8 tests/models/small.bin.gz true true false\n',
+            'tests/results/runNNCanaryTests.txt': ('runnnevalcanarytests -model tests/models/small.bin.gz -symmetry 0\n'
+                                                   'runnnevalcanarytests -model tests/models/small.bin.gz -symmetry 3\n'),
+            'tests/results/runOutputTests.txt': 'outputs\n',
+            'tests/results/bookhtml/a.html': 'page\n',
+            'tests/results/gtp/basic.stdout': '= gtp -model tests/models/small.bin.gz\n',
+            'tests/results/gtp/basic.stderr': '',
+            'tests/results/gtp/big.stdout': 'from the big model\n',
+        })
+        self.addCleanup(self.tree.dir.cleanup)
+        (self.tree.cpp / 'tests/models/large.bin.gz').write_bytes(b'\0' * lt.COPY_BELOW)
+        self.root = Path(self.tree.dir.name)
+        self.rules = self.root / 'rules.json'
+        self.rules.write_text(json.dumps(FAKE_RULES), encoding='utf-8')
+        self.base = self.fake('base', 'Eigen(CPU)', '')
+        self.head = self.fake('head', 'Eigen(CPU)', 'changed ')
+
+    def fake(self, name: str, backend: str, variant: str) -> Path:
+        path = self.root / name / 'katago'
+        path.parent.mkdir()
+        path.write_text(FAKE_KATAGO.replace('@BACKEND@', backend).replace('@VARIANT@', variant), encoding='utf-8')
+        path.chmod(0o755)
+        return path
+
+    def runner(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(RUNNER), '--rules', str(self.rules), *args],
+                              env=dict(os.environ, **env), capture_output=True, text=True, timeout=120)
+
+    def test_run_compares_clean_with_the_committed_outputs(self):
+        out = self.root / 'out' / 'run'
+        proc = self.runner('run', '--katago', str(self.base), '--cpp', str(self.tree.cpp), '--out', str(out))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = json.loads((out / 'eigen' / 'set.json').read_text())
+        units = {u['id']: u for u in data['units']}
+        self.assertEqual(units['runSearchTestsV8FP16']['skip'], 'Eigen has no FP16')
+        self.assertEqual(units['runSearchTestsV9B40']['skip'], 'needs models/big.bin.gz')
+        self.assertTrue(units['runSearchTestsV8']['substituted'])
+        self.assertEqual(units['runSearchTestsV8']['duplicates'], ['runsearchtestslimited.sh:2'])
+        self.assertEqual(units['runcmdtests']['left_out'], ['runcmdtests.sh:5'])
+        self.assertEqual(units['runcmdtests']['deleted'], ['tests/results/gtp/big.stdout'])
+        self.assertEqual(units['runNNCanaryTests']['katago_runs'], 2)
+        self.assertEqual((out / 'eigen/results/runNNCanaryTests.txt').read_text(),
+                         (self.tree.cpp / 'tests/results/runNNCanaryTests.txt').read_text())
+        self.assertTrue((out / 'eigen/extra/tmp/nnreference_results/m.log').is_file())
+        self.assertFalse((out / 'eigen/work').exists() and any((out / 'eigen/work').iterdir()))
+        report = (out / 'compare-committed.txt').read_text()
+        self.assertIn('SKIPPED 1', report)  # gtp/big.stdout, for want of its model
+        self.assertNotIn('DIFFERENT', report)
+        run = json.loads((out / 'run.json').read_text())
+        self.assertEqual(run['source_tree_changed'], {})
+        self.assertEqual(run['limits'], {'cpu': min(8, os.cpu_count() or 1)})
+        history = json.loads((out.parent / 'durations.json').read_text())
+        self.assertIn('runSearchTestsV8', history['eigen'])
+
+    def test_a_committed_page_no_longer_written_fails(self):
+        self.tree.write('tests/results/bookhtml/old.html', 'page\n')
+        out = self.root / 'out' / 'run'
+        proc = self.runner('run', '--katago', str(self.base), '--cpp', str(self.tree.cpp), '--out', str(out),
+                           '--bundles', 'core')
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r'MISSING +tests/results/bookhtml/old\.html')
+
+    def test_pair_of_one_build_matches_itself(self):
+        out = self.root / 'out' / 'pair'
+        proc = self.runner('pair', '--base', str(self.base), '--head', str(self.base), '--cpp', str(self.tree.cpp),
+                           '--out', str(out))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads((out / 'run.json').read_text())['limits'], {'cpu': min(12, os.cpu_count() or 1)})
+        report = (out / 'compare-base-vs-head.txt').read_text()
+        self.assertIn('SAME-AFTER-RULES 1', report)  # the nnreference log, threads in another order
+        self.assertNotIn('MISSING', report)
+
+    def test_pair_reports_what_the_head_changed(self):
+        out = self.root / 'out' / 'pair'
+        proc = self.runner('pair', '--base', str(self.base), '--head', str(self.head), '--cpp', str(self.tree.cpp),
+                           '--out', str(out))
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertRegex(proc.stdout, r'DIFFERENT +tests/results/runSearchTestsV8\.txt')
+        self.assertIn('+changed runsearchtestsv8', proc.stdout)
+        # The two output folders also compare on their own.
+        again = self.runner('compare', str(out / 'base'), str(out / 'head'))
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+
+    def test_writing_into_the_source_tree_fails(self):
+        out = self.root / 'out' / 'run'
+        proc = self.runner('run', '--katago', str(self.base), '--cpp', str(self.tree.cpp), '--out', str(out),
+                           '--only', 'runtests', '--no-compare', TOUCH='1')
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(json.loads((out / 'run.json').read_text())['source_tree_changed'],
+                         {str(self.tree.cpp.resolve()): ['configs/touched.cfg']})
+
+    def test_a_wrong_path_is_an_error_not_a_crash(self):
+        for args in (['--katago', str(self.root / 'none' / 'katago'), '--cpp', str(self.tree.cpp)],
+                     ['--katago', str(self.base), '--cpp', str(self.root)]):
+            proc = self.runner('run', *args, '--out', str(self.root / 'out' / 'run'))
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertRegex(proc.stderr, r'^error: ')
+            self.assertNotIn('Traceback', proc.stderr)
+
+    def test_two_units_writing_one_file_fail(self):
+        out = self.root / 'out' / 'run'
+        proc = self.runner('run', '--katago', str(self.base), '--cpp', str(self.tree.cpp), '--out', str(out),
+                           '--only', 'runtests,runOutputTests', '--jobs', '1', '--no-compare', COLLIDE='1')
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('runOutputTests.txt was also written by', proc.stdout)
+
+    def test_work_folder_links_large_files_and_copies_small_ones(self):
+        work = self.root / 'work'
+        unit = lt.Unit('u', 'core', [], [], results='committed', script=('derived.sh', 'echo hi\n'))
+        lt.make_work_folder(work, self.tree.cpp, self.base, self.root / 'k.tsv', unit)
+        self.assertTrue((work / 'configs').is_symlink())
+        self.assertFalse((work / 'tests').is_symlink())
+        self.assertTrue((work / 'tests/models/large.bin.gz').is_symlink())
+        self.assertFalse((work / 'tests/models/small.bin.gz').is_symlink())
+        self.assertEqual((work / 'tests/results/gtp/basic.stdout').read_text(),
+                         (self.tree.cpp / 'tests/results/gtp/basic.stdout').read_text())
+        self.assertEqual((work / 'derived.sh').read_text(), 'echo hi\n')
+        self.assertTrue(os.access(work / 'katago', os.X_OK))
+
+
+if __name__ == '__main__':
+    unittest.main()

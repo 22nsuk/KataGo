@@ -15,6 +15,7 @@
 | CUDA 12·13 패키지를 직접 빌드·검사 | [잠금 파일·프로필·배포 ZIP 계약](docs/KG_WINDOWS_CUDA_BUNDLES.md) |
 | CUDA 13 Windows 실기 검증 | [런타임 준비와 GPU 승인 절차](docs/KG_CUDA13_WINDOWS.md) |
 | CI 실행 범위·캐시·검증 증거 관리 | [포크 CI와 캐시 운영](docs/KG_CI.md) |
+| 엔진 테스트 스크립트를 로컬에서 병렬로 돌리고 비교 | [로컬 테스트 실행기](docs/KG_LOCAL_TESTS.md) · [기대 출력 운영 방침](docs/KG_EXPECTED_OUTPUTS.md) |
 | SGF 학습 데이터 변환의 CPU·메모리 조절 | [변환 worker 설정](docs/KG_TRAINING_DATA.md) |
 | 포크 검토 메모 | [검토 결과와 남은 개선](docs/KG_REVIEW_FINDINGS.md) |
 | 일반 빌드·업스트림 기능 사용 | [컴파일 안내](Compiling.md) · [업스트림 개요](#overview) |

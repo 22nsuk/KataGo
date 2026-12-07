@@ -220,6 +220,16 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn('[ -s ', check['run'])
         self.assertIn('test_kg_expected_outputs.py', ' '.join(step.get('run', '') for step in steps))
 
+    def test_root_reuse_checks_the_local_test_runner(self):
+        # python/test_kg_local_tests.py pins the units the runner reads from cpp/run*tests*.sh, so an upstream change
+        # to those scripts fails here until the runner is taught the new lines.
+        steps = load('.github/workflows/kg-root-reuse.yml')['jobs']['native-cpu']['steps']
+        command = 'python3 -m unittest discover -s python -p test_kg_local_tests.py -v'
+        holding = [step for step in steps if command in shell_commands(step.get('run', ''))]
+        self.assertEqual(len(holding), 1)
+        for key in ('if', 'continue-on-error', 'shell'):
+            self.assertNotIn(key, holding[0])
+
     def test_cuda_cache_is_exact_profile_lock_and_builder_is_unconditional(self):
         workflow = load('.github/workflows/windows-cuda-bundles.yml')
         job = workflow['jobs']['bundle']
