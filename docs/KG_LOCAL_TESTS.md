@@ -17,10 +17,20 @@ Linux(WSL 포함)에서만 돕니다. 작업 폴더가 심볼릭 링크를 쓰�
 
 | 바뀐 것 | 돌리는 것 | 걸리는 시간(이 PC) |
 | --- | --- | --- |
-| 업스트림 병합, NN(`cpp/neuralnet/`)이나 탐색(`cpp/search/`) 코드 | 네 벌: 기준·대상 × Eigen·CUDA, 모든 묶음 | 약 15분 |
-| 그 밖의 엔진 변경 | 기본 묶음(`core`), 기준·대상 × Eigen·CUDA | 약 3분 |
+| 업스트림 병합, 또는 탐색 묶음이 거치는 코드: `cpp/neuralnet/`, `cpp/search/`, `cpp/game/`, `cpp/program/`, `cpp/dataio/`, `cpp/core/`, `cpp/external/`, `cpp/tests/`(`results/`만 바뀐 경우 제외), `cpp/command/runtests.cpp`, `cpp/configs/gtp_example.cfg`, `cpp/runsearchtests*.sh` | 네 벌: 기준·대상 × Eigen·CUDA, 모든 묶음 | 약 15분 |
+| 그 밖의 엔진 변경: `cpp/command/`의 다른 파일(GTP·분석 명령 등), `cpp/book/`, `cpp/distributed/`, 다른 설정 파일, 다른 테스트 스크립트 | 기본 묶음(`core`), 기준·대상 × Eigen·CUDA | 약 3분 |
 
 - 어느 쪽인지 애매하면 네 벌을 돌립니다.
+- 탐색 묶음(`runsearchtests*.sh`)은 NN·탐색 코드만 거치지 않습니다. 탐색과 NN 입력은 바둑판·규칙을
+  쓰고(`cpp/search/search.h`, `cpp/neuralnet/nninputs.h`가 `cpp/game/`을 include), 탐색 테스트는 자가
+  대국·NN 준비·보조 함수(`cpp/program/`의 `Play::runGame`, `Setup::initializeNNEvaluator`, `PlayUtils`),
+  학습 데이터·SGF 쓰기(`cpp/dataio/`의 `TrainingDataWriter`, `WriteSgf`), 난수(`cpp/core/`의 `Rand`)를
+  부릅니다(`cpp/tests/testsearch*.cpp`, `testtrainingwrite.cpp`, `tinymodel.cpp`). 테스트 인자는
+  `cpp/command/runtests.cpp`가 넘기고, NN 카나리아 줄은 `cpp/configs/gtp_example.cfg`와 `cpp/external/`의
+  JSON 라이브러리를 씁니다(`cpp/tests/testnnevalcanary.cpp`). 이 코드의 변경은 기본 묶음 출력이 같아도 탐색
+  출력을 바꿀 수 있습니다.
+- GTP·분석 명령(`cpp/command/`의 `gtp.cpp`, `analysis.cpp` 등)과 book(`cpp/book/`)은 탐색 묶음이 쓰지
+  않고, 기본 묶음의 `runcmdtests.sh`, `runoutputtests`가 다룹니다.
 - 탐색 출력(`runsearchtests*.sh`)과 NN 값에 좌우되는 `runcmdtests.sh` 출력은 커밋본(업스트림의
   RTX A5000 값)과 비교할 수 없습니다. 그래서 둘 다 기준 빌드와 비교합니다(`pair`). 기준은 PR의
   base 커밋을 같은 cmake 설정으로 빌드한 것입니다.
@@ -285,3 +295,6 @@ T1 1단계 측정(`944f4423`) 뒤 사용자가 정했습니다.
 3. 무엇을 돌릴지는 "업스트림 병합·NN·탐색을 건드린 PR은 네 벌, 그 밖은 기본 묶음 기준+대상"입니다(위 표).
 4. 동시 실행 기본값은 CPU 풀 한 벌 8·여러 벌 12, GPU 풀 4입니다.
 5. b18·b28·b40 모델은 받지 않습니다. 그 줄은 재지 않은 채로 둡니다.
+6. 3의 "NN·탐색을 건드린 PR"은 탐색 묶음이 거치는 코드를 바꾼 PR입니다(위 표의 폴더). 처음에는
+   `cpp/neuralnet/`, `cpp/search/`만 적었고, `cpp/game/`, `cpp/program/`를 넣을지는 사용자가 T1에
+   맡겼습니다. 탐색 테스트가 부르는 코드를 따라가 두 폴더와 `cpp/dataio/`, `cpp/core/` 등을 넣었습니다.
