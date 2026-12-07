@@ -129,8 +129,8 @@ static int benchmarkInitialConcurrency(int maxNumThreads) {
 #endif
 }
 
-static NeuralNet::BatchPolicy benchmarkBatchPolicy(ConfigParser& cfg, Logger& logger, int maxNumThreads) {
-  const auto devices = Setup::getGpuIdxByServerThread(cfg, 0, benchmarkInitialConcurrency(maxNumThreads), logger);
+static NeuralNet::BatchPolicy benchmarkBatchPolicy(ConfigParser& cfg, int maxNumThreads) {
+  const auto devices = Setup::getGpuIdxByServerThread(cfg, 0, benchmarkInitialConcurrency(maxNumThreads));
   return NeuralNet::getBatchPolicy(cfg, devices);
 }
 
@@ -376,7 +376,7 @@ int MainCmds::benchmark(const vector<string>& args) {
 
   const int initialMaxThreads =
     autoTuneThreads ? ternarySearchInitialMax : *std::max_element(numThreadsToTest.begin(), numThreadsToTest.end());
-  const NeuralNet::BatchPolicy backendPolicy = benchmarkBatchPolicy(cfg, logger, initialMaxThreads);
+  const NeuralNet::BatchPolicy backendPolicy = benchmarkBatchPolicy(cfg, initialMaxThreads);
   const BatchSizeScheme batchSizeScheme =
     fixedBatchSize != -1 ? BatchSizeScheme::EXACT :
     useHalfBatchSize ? BatchSizeScheme::HALF_THREADS :
@@ -1376,7 +1376,7 @@ int MainCmds::genconfig(const vector<string>& args, const string& firstCommand) 
     // size from the numSearchThreads this tuning writes into the config, so what was measured for
     // the chosen thread count is exactly what a run of the config gets.
     const int initialMaxThreads = maxVisitsFromUser > 0 ? ternarySearchInitialMax : std::max(16,ternarySearchInitialMax);
-    const NeuralNet::BatchPolicy backendPolicy = benchmarkBatchPolicy(cfg, logger, initialMaxThreads);
+    const NeuralNet::BatchPolicy backendPolicy = benchmarkBatchPolicy(cfg, initialMaxThreads);
 
     int maxNumThreadsForCurrentNNEval = -1;
     NNEvaluator* nnEval = NULL;
