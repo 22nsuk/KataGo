@@ -20,6 +20,8 @@ struct PlaySettings {
 
   //Use this many visits in a short search to estimate the score, for adjusting komi
   int compensateKomiVisits;
+  //Matches only, instead of komiAuto. Each bot bids a fair komi, the higher bidder plays black, and komi is the average bid.
+  bool komiBidding;
   //When NOT compensating komi, set the fair komi for white playing first rather than black playing first.
   double flipKomiProbWhenNoCompensate;
 
@@ -83,10 +85,11 @@ struct PlaySettings {
   double reanalyzePolicySurpriseWeight;
   double reanalyzeValueSurpriseWeight;
   double reanalyzeSurpriseExponent;
-  //If true, reanalyzed positions are recorded exactly like normal full-search positions. If false, they omit the
+  //If true, reanalyzed positions are recorded exactly like normal full-search positions. If false, they omit many of the
   //targets derived from the final board and the actual game continuation (ownership, final score, future board
   //positions), but still record policy, lead, and value targets (which as usual blend the searched values of this
-  //and later turns with the game outcome).
+  //and later turns with the game outcome). This split is somewhat arbitrary (maybe some of the ownership and future board
+  //targets are more specific-move-chosen-dependent).
   bool reanalyzeUseOutcomeTargets;
 
   //Record positions from within the search tree that had at least this many visits, recording only with this weight.

@@ -387,6 +387,7 @@ static SearchParams getNoiselessParams(const SearchParams& oldParams, int64_t nu
   newParams.rootNumSymmetriesToSample = 1;
   newParams.searchFactorAfterOnePass = 1.0;
   newParams.searchFactorAfterTwoPass = 1.0;
+  newParams.visitCapContempt = 0;
   if(newParams.numThreads > (numVisits+7)/8)
     newParams.numThreads = (int)((numVisits+7)/8);
   return newParams;
@@ -505,7 +506,7 @@ static double getNaiveEvenKomiHelper(
     lastShift = shift;
 
     //If the score and winrate would like to move in opposite directions, quit immediately.
-    if((shift > 0 && winLoss > 0) || (shift < 0 && lead < 0))
+    if((shift > 0 && winLoss > 0) || (shift < 0 && winLoss < 0))
       break;
 
     // cout << "Shifting by " << shift << endl;
