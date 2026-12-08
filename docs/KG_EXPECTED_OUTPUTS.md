@@ -186,22 +186,12 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
    `compare ... --git-changes cpp/tests/results`로 판정합니다. 원본 차이는
    `git diff -- cpp/tests/results`로 봅니다. `run-fixtures`는 추적 파일을 덮어쓰므로 작업 중인
    트리가 아니라 깨끗한 사본에서 돌립니다.
-5. SGF 입력을 추가·삭제·이름 변경하면 `runOutputTests.txt`의 SGF 목록도 확인합니다. 깨끗한 사본의
-   `cpp/`에서 CI의 `Check native invariants`와 `Check committed outputs that do not depend on the GPU`
-   단계와 같이 `runoutputtests` stdout을 따로 저장하고, `run-fixtures` 뒤 다음 명령으로 비교합니다
-   (book 페이지도 CI처럼 먼저 비웁니다). 같은 입력 트리로 돌린 두 빌드의 `pair`만으로는 커밋된 목록의
-   누락을 잡을 수 없습니다.
-
-   ```sh
-   rm -r tests/results/bookhtml
-   "$KATAGO" runoutputtests > "$RUNNER_TEMP/kg-runoutputtests.log"
-   python3 ../python/kg_expected_outputs.py run-fixtures --katago "$KATAGO"
-   python3 ../python/kg_expected_outputs.py compare --mode vs-committed --backend eigen --build-distributed 0 \
-       --pair tests/results/runOutputTests.txt tests/results/runOutputTests.txt "$RUNNER_TEMP/kg-runoutputtests.log" \
-       --git-changes tests/results
-   ```
-
-   여기서 `KATAGO`는 Eigen 빌드의 실행 파일 절대 경로, `RUNNER_TEMP`는 사본 밖의 임시 폴더입니다.
+5. `cpp/tests` 아래에 SGF나 cfg를 추가·삭제·이름 변경하면 `runOutputTests.txt`의 SGF·cfg 목록도
+   그에 맞게 고칩니다. `runoutputtests`가 `tests` 아래에서 찾은 SGF와 cfg를 모두 찍기 때문입니다.
+   같은 입력 트리로 돌린 두 빌드는 같은 목록을 찍으므로, 그 둘의 `pair`로는 커밋된 목록의 누락을 잡지
+   못합니다. 그래서 `python/test_kg_expected_outputs.py`의 `CollectedInputsTest`가 엔진 없이 커밋된
+   목록을 디스크의 파일과 비교합니다. CI는 이 파일을 돌리는 Python 단위 테스트 단계에서 이 테스트도
+   실행합니다.
 
 ## 업스트림을 병합할 때
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import itertools
+import os
 from pathlib import Path
 import re
 import shutil
@@ -392,6 +394,41 @@ class RepositoryRulesTest(unittest.TestCase):
                                                          and kg.normalize(lines, [rule]) != lines):
                     reached.append(f'{rule["id"]}: {key}')
         self.assertEqual(reached, [])
+
+
+class CollectedInputsTest(unittest.TestCase):
+    """runoutputtests prints every SGF and cfg it finds under cpp/tests (Tests::runCollectFilesTests in
+    cpp/tests/testmisc.cpp), so adding, removing or renaming one changes the committed runOutputTests.txt. Two builds
+    run on the same tree print the same list, so comparing them cannot see a committed list gone stale (PR #70). This
+    compares the committed list with the files, without an engine."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = (kg.CPP_DIR / 'tests' / 'results' / 'runOutputTests.txt').read_text(encoding='utf-8').splitlines()
+
+    def on_disk(self, suffixes: tuple[str, ...]) -> list[str]:
+        # Like FileUtils::collectFiles run from cpp/: every entry that is not a folder, without going into folder
+        # links. The engine sorts the paths with std::sort; sorting by code point gives the same order, as UTF-8
+        # keeps it.
+        found = []
+        for folder, _, files in os.walk(kg.CPP_DIR / 'tests'):
+            found += [Path(folder, f).relative_to(kg.CPP_DIR).as_posix() for f in files if f.endswith(suffixes)]
+        return sorted(found)
+
+    def listed(self, header: str, suffixes: tuple[str, ...]) -> list[str]:
+        # Nothing marks the end of a list: it is the run of lines the engine's filter would take. The SGF list ends at
+        # the cfg header, and the cfg list where the next test prints model paths under tests/.
+        self.assertEqual(self.lines.count(header), 1, header)
+        after = self.lines[self.lines.index(header) + 1:]
+        return list(itertools.takewhile(lambda line: line.endswith(suffixes), after))
+
+    def test_lists_match_the_files(self):
+        # The suffixes are the engine's filters: sgfFilter in cpp/dataio/files.cpp and the cfg one in testmisc.cpp.
+        for header, suffixes in (('Collecting sgfs from tests', ('.sgf', '.SGF')),
+                                 ('Collecting cfgs from tests', ('.cfg',))):
+            with self.subTest(header):
+                self.assertEqual(self.listed(header, suffixes), self.on_disk(suffixes),
+                                 'list the files under cpp/tests in cpp/tests/results/runOutputTests.txt')
 
 
 class RunFixturesTest(unittest.TestCase):
