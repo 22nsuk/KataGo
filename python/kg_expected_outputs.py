@@ -232,17 +232,25 @@ class Result:
         return self.status in ('DIFFERENT', 'MISSING', 'UNTRACKED')
 
 
-def compare_one(rules: Rules, mode: str, env: Env, key: str, expected: Path | None, actual: Path | None) -> Result:
+def compare_one(rules: Rules, mode: str, env: Env, key: str, expected: Path | None, actual: Path | None,
+                *, expected_model_skipped: bool = False, actual_model_skipped: bool = False) -> Result:
     applicable = rules.applicable(key, mode, env)
-    for rule in applicable:
-        if rule['action'] in ('ignore-file', 'skip-vs-committed'):
-            return Result(key, 'SKIPPED', rule['id'])
     have_expected = expected is not None and expected.is_file()
     have_actual = actual is not None and actual.is_file()
-    if not have_actual:
-        for rule in applicable:
-            if rule['action'] == 'skip-if-missing-models':
+    # A model rule identifies eligible files, not evidence that their commands were skipped.
+    # In a build-to-build comparison every absent side needs its own evidence.
+    for rule in applicable:
+        if rule['action'] == 'skip-if-missing-models' and (
+                not have_actual or (mode != 'vs-committed' and not have_expected)):
+            if (have_actual or actual_model_skipped) and (
+                    mode == 'vs-committed' or have_expected or expected_model_skipped):
                 return Result(key, 'SKIPPED', rule['id'])
+            return Result(key, 'MISSING', 'model-dependent output missing without a recorded model skip')
+    for rule in applicable:
+        # ignore-file also covers known orphan outputs. A content-only skip does not excuse missing output.
+        if rule['action'] == 'ignore-file' or (rule['action'] == 'skip-vs-committed' and have_actual):
+            return Result(key, 'SKIPPED', rule['id'])
+    if not have_actual:
         return Result(key, 'MISSING', 'no regenerated file' if have_expected else 'missing on both sides')
     if not have_expected:
         return Result(key, 'NOT-COMMITTED', 'regenerated file has no committed counterpart')

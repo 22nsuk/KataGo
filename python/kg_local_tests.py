@@ -68,6 +68,8 @@ SKIPPED_LINES = {'set -o pipefail', '{', '}', 'exit 0'}
 DOWNLOAD_BLOCK_LINES = {'mkdir -p models', 'cd models/'}
 MODEL_FILE = re.compile(r'\.(?:bin|txt)\.gz$')
 CMDTESTS_MODEL = re.compile(r'(?:-model|-human-model) (models/\S+)')
+# The downloaded-model commands redirect stdout/stderr and may name a logFile in override-config.
+CMDTESTS_OUTPUT = re.compile(r'(?:[12]>\s*|\blogFile=\s*)(tests/results/[\w./-]+)')
 DERIVED_CMDTESTS = 'runcmdtests-kg-local.sh'
 
 
@@ -91,6 +93,7 @@ class Unit:
     stdout_key: str = ''               # comparison key of the stdout; '' when stdout is a results file already
     stderr_key: str = ''
     script: tuple[str, str] | None = None  # (name, text) of a script the runner writes into the work folder
+    model_skipped_outputs: list[str] = field(default_factory=list)  # outputs of omitted runcmdtests lines
 
 
 def read_script(cpp: Path, name: str) -> list[str]:
@@ -225,7 +228,7 @@ def cmdtests_unit(cpp: Path, model_exists: Callable[[str], bool]) -> Unit:
     name = 'runcmdtests.sh'
     lines = read_script(cpp, name)
     flags = shebang_flags(lines, name)
-    kept, left_out, models = [], [], []
+    kept, left_out, models, model_skipped_outputs = [], [], [], []
     for number, line in enumerate(lines, 1):
         needed = CMDTESTS_MODEL.findall(line)
         models += [m for m in needed if m not in models]
@@ -234,11 +237,13 @@ def cmdtests_unit(cpp: Path, model_exists: Callable[[str], bool]) -> Unit:
                 raise ScriptError(f'{name}:{number}: a line that needs a downloaded model is part of a longer command; '
                                   'the runner can only leave out whole lines')
             left_out.append(f'{name}:{number}')
+            model_skipped_outputs.extend(CMDTESTS_OUTPUT.findall(line))
             continue
         kept.append(line)
     run_name = DERIVED_CMDTESTS if left_out else name
     unit = Unit('runcmdtests', 'core', [name], [f'bash {flags} {run_name}'.replace('  ', ' ')], results='committed',
-                models=models, left_out=left_out, stdout_key=f'{name}:stdout', stderr_key=f'{name}:stderr')
+                models=models, left_out=left_out, stdout_key=f'{name}:stdout', stderr_key=f'{name}:stderr',
+                model_skipped_outputs=sorted(set(model_skipped_outputs)))
     if left_out:
         unit.script = (DERIVED_CMDTESTS, '\n'.join(kept))
     return unit
@@ -785,6 +790,22 @@ def set_files(folder: Path, data: dict) -> dict[str, Path]:
     return files
 
 
+def missing_outputs(data: dict, files: dict[str, Path]) -> set[str]:
+    """Exact outputs promised by executed units, or recorded as written, that are absent from the collection."""
+    required = {key for unit in ran(data)
+                for key in unit['outputs'] + unit.get('written', []) + [unit['stdout_key'], unit['stderr_key']]
+                if key and not key.endswith('/') and not key.startswith(NOT_COMPARED)
+                and (not key.startswith('tests/') or key.startswith('tests/results/'))}
+    return {key for key in required if key not in files or not files[key].is_file()}
+
+
+def skipped_model_outputs(data: dict) -> set[str]:
+    """Use the saved execution plan, not today's model directory or the comparison rule alone."""
+    return {key for unit in data['units']
+            for key in (unit.get('model_skipped_outputs', []) if 'exit' in unit else
+                        unit['outputs'] if unit.get('skip', '').startswith('needs ') else [])}
+
+
 def sides(folder: Path) -> dict[str, Path]:
     """The set folders (one per backend) of an output folder or of one side of a pair."""
     return {p.name: p for p in sorted(folder.iterdir()) if (p / 'set.json').is_file()}
@@ -806,9 +827,16 @@ def compare_base_head(rules: kg.Rules, base: Path, head: Path) -> list[tuple[str
         bf, hf = set_files(base_sets[name], b), set_files(head_sets[name], h)
         declared = {o for d in (b, h) for u in ran(d) for o in u['outputs'] + u.get('deleted', [])
                     if not o.endswith('/')}
+        bm, hm = missing_outputs(b, bf), missing_outputs(h, hf)
+        bs, hs = skipped_model_outputs(b), skipped_model_outputs(h)
         results = []
-        for key in sorted(set(bf) | set(hf) | declared):
-            res = kg.compare_one(rules, 'base-vs-head', env, key, bf.get(key), hf.get(key))
+        for key in sorted(set(bf) | set(hf) | declared | bm | hm):
+            if key in bm or key in hm:
+                where = 'base and head' if key in bm and key in hm else 'base' if key in bm else 'head'
+                results.append(kg.Result(key, 'MISSING', f'expected output missing in {where}'))
+                continue
+            res = kg.compare_one(rules, 'base-vs-head', env, key, bf.get(key), hf.get(key),
+                                 expected_model_skipped=key in bs, actual_model_skipped=key in hs)
             if res.status == 'NOT-COMMITTED':
                 res = kg.Result(key, 'MISSING', 'only in head')
             elif res.status == 'MISSING' and res.detail == 'no regenerated file':
@@ -845,7 +873,12 @@ def compare_committed(rules: kg.Rules, folder: Path, cpp: Path | None = None) ->
                     keys |= {out + p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file()}
             else:
                 keys.add(out)
-    results = [kg.compare_one(rules, 'vs-committed', env, key, cpp / key, files.get(key)) for key in sorted(keys)]
+    missing = {key for key in missing_outputs(data, files) if key.startswith('tests/results/')}
+    skipped = skipped_model_outputs(data)
+    keys |= missing
+    results = [kg.Result(key, 'MISSING', 'expected output missing in run') if key in missing else
+               kg.compare_one(rules, 'vs-committed', env, key, cpp / key, files.get(key),
+                              actual_model_skipped=key in skipped) for key in sorted(keys)]
     new = [r.key for r in results if r.status == 'NOT-COMMITTED']
     ignored = ignored_by_git(cpp, new)
     for r in results:
