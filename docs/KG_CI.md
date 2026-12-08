@@ -1,6 +1,6 @@
 # 포크 CI와 캐시 운영
 
-[포크 시작 안내](../README.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [기대 출력](KG_EXPECTED_OUTPUTS.md) · [로컬 테스트 실행기](KG_LOCAL_TESTS.md) · [Windows CUDA 번들](KG_WINDOWS_CUDA_BUNDLES.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
+[포크 시작 안내](../README.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [기대 출력](KG_EXPECTED_OUTPUTS.md) · [로컬 테스트 실행기](KG_LOCAL_TESTS.md) · [Windows CUDA 번들](KG_WINDOWS_CUDA_BUNDLES.md) · [2026-10 검토 기록](KG_REVIEW_FINDINGS.md)
 
 ## 실행 범위와 비용 관리
 
@@ -23,8 +23,10 @@
 한정합니다. 코드 삭제·코드에서 문서로의 이름 변경·알 수 없는 파일은 빌드를 유지합니다.
 PR은 merge-base부터 head까지, push는 before/after 전체 차이를 읽습니다. 300개 파일
 상한에 의존하지 않으며, 변경 집합이 비어 있거나 이력·이벤트를 읽을 수 없어도 빌드합니다.
-자동 실행 이벤트는 `.github/workflows/ci.yml` 한 곳에서 소유합니다. 개별 워크플로는
+빌드와 검사의 자동 실행 이벤트는 `.github/workflows/ci.yml` 한 곳에서 소유합니다. 개별 워크플로는
 `workflow_call`과 `workflow_dispatch`만 유지하므로 같은 PR에서 자동 빌드를 두 번 실행하지 않습니다.
+PR 위험 게이트(`pr-risk-gate.yml`)만 따로 PR 이벤트로 돕니다. 빌드하지 않고 라벨과 코멘트만 남기며,
+`ci-required`와 `master`의 필수 체크에 들지 않습니다.
 `scripts/ci_scope.py`가 실제 Git 변경 목록으로 선택하며, CI 설정 변경이나 불완전한 이력은
 검사를 보수적으로 유지합니다. CUDA의 PR/수동 전용 정책은 유지합니다.
 범위는 CI의 `plan` job에서 한 번만 계산하고, 재사용 워크플로는 다시 계산하지 않습니다.

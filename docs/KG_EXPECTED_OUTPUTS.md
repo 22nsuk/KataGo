@@ -1,6 +1,6 @@
 # 기대 출력(`cpp/tests/results`) 운영 방침
 
-[포크 CI와 캐시 운영](KG_CI.md) · [로컬 테스트 실행기](KG_LOCAL_TESTS.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
+[포크 CI와 캐시 운영](KG_CI.md) · [로컬 테스트 실행기](KG_LOCAL_TESTS.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [2026-10 검토 기록](KG_REVIEW_FINDINGS.md)
 
 `cpp/tests/results`는 테스트 스크립트(`cpp/runcmdtests.sh`, `cpp/runsearchtests*.sh`)와
 `katago runoutputtests`, `katago runtests`가 만드는 출력을 커밋해 둔 것입니다. 이 문서는 포크가
