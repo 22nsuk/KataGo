@@ -19,9 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      engine: ${{ steps.scope.outputs.native }}
+      native: ${{ steps.scope.outputs.native }}
       onnx: ${{ steps.scope.outputs.onnx }}
-      onnx_required: ${{ steps.scope.outputs.onnx_required }}
       cuda: ${{ steps.scope.outputs.cuda }}
       board: ${{ steps.scope.outputs.board }}
     steps:
@@ -29,20 +28,31 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install the workflow parser for scope selection
-        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
       - name: Select checks from complete Git history
         id: scope
         run: python3 -B scripts/ci_scope.py
+      - name: Install the CI policy test dependency
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - name: Check CI policy and cached input regressions
+        run: |
+          python3 -B -m unittest discover -s scripts -p 'test_ci_*.py' -v
+          python3 -B -m unittest discover -s scripts -p test_windows_cuda_bundle.py -v
 
   general:
     needs: plan
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.native != 'false') }}
     uses: ./.github/workflows/build.yml
+
+  # Not required by ci-required: GitHub sometimes assigns no macOS runner for a whole run.
+  # Its checks stay visible on the PR, and a release confirms them (docs/KG_CI.md).
+  macos:
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.native != 'false') }}
+    uses: ./.github/workflows/build-macos.yml
 
   engine:
     needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.engine != 'false') }}
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.native != 'false') }}
     uses: ./.github/workflows/kg-root-reuse.yml
 
   onnx:
@@ -70,7 +80,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Enforce required checks and ONNX validation policy
+      - name: Enforce required checks and report the ONNX suspension
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
         run: python3 -B scripts/ci_gate.py

@@ -14,6 +14,7 @@ import tempfile
 import unittest
 
 import yaml
+import ci_gate
 import ci_scope
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,7 +78,8 @@ class PolicyTests(unittest.TestCase):
 
     def test_only_superseded_pr_runs_share_a_cancellation_group(self):
         groups = set()
-        for name in ('ci', 'build', 'kg-root-reuse', 'windows-cuda-bundles', 'onnx-backend', 'python-board'):
+        for name in ('ci', 'build', 'build-macos', 'kg-root-reuse', 'windows-cuda-bundles', 'onnx-backend',
+                     'python-board'):
             with self.subTest(workflow=name):
                 concurrency = load(f'.github/workflows/{name}.yml')['concurrency']
                 group = concurrency['group']
@@ -99,45 +101,87 @@ class PolicyTests(unittest.TestCase):
         for event in ('pull_request', 'push'):
             self.assertEqual(workflow['on'][event], {'branches': ['master']})
         jobs = workflow['jobs']
-        self.assertEqual(jobs['plan']['outputs']['onnx_required'],
-                         '${{ steps.scope.outputs.onnx_required }}')
+        self.assertEqual(jobs['plan']['outputs'], {key: '${{ steps.scope.outputs.%s }}' % key
+                                                   for key in ('native', 'onnx', 'cuda', 'board')})
         gate = jobs['ci-required']
         self.assertEqual(gate['name'], 'ci-required')
         self.assertEqual(gate['if'], '${{ always() }}')
-        self.assertEqual(set(gate['needs']), set(jobs) - {'ci-required'})
+        # Every caller except macOS is required, and the gate checks exactly these jobs.
+        self.assertEqual(set(gate['needs']), set(jobs) - {'ci-required', 'macos'})
+        self.assertEqual(set(gate['needs']), {'plan', *ci_gate.SELECTED_BY})
         step = gate['steps'][-1]
         self.assertEqual(step['env']['CI_NEEDS'], '${{ toJSON(needs) }}')
         self.assertEqual(step['run'], 'python3 -B scripts/ci_gate.py')
         self.assertNotIn('continue-on-error', gate)
         self.assertNotIn('continue-on-error', step)
-        for job, file in {'general': 'build', 'engine': 'kg-root-reuse', 'onnx': 'onnx-backend',
-                          'cuda': 'windows-cuda-bundles', 'board': 'python-board'}.items():
-            self.assertEqual(jobs[job]['uses'], f'./.github/workflows/{file}.yml')
-            self.assertEqual(jobs[job]['needs'], 'plan')
-            child = load(f'.github/workflows/{file}.yml')
-            self.assertEqual(set(child['on']), {'workflow_call', 'workflow_dispatch'})
-            if job != 'general':
+        callers = {'general': 'build', 'macos': 'build-macos', 'engine': 'kg-root-reuse', 'onnx': 'onnx-backend',
+                   'cuda': 'windows-cuda-bundles', 'board': 'python-board'}
+        self.assertEqual(set(jobs), {'plan', 'ci-required', *callers})
+        selected_by = {**ci_gate.SELECTED_BY, 'macos': 'native'}
+        for job, file in callers.items():
+            with self.subTest(job=job):
+                self.assertEqual(jobs[job]['uses'], f'./.github/workflows/{file}.yml')
+                self.assertEqual(jobs[job]['needs'], 'plan')
+                child = load(f'.github/workflows/{file}.yml')
+                self.assertEqual(set(child['on']), {'workflow_call', 'workflow_dispatch'})
                 event_guard = "github.event_name != 'push' && " if job == 'cuda' else ''
                 self.assertEqual(jobs[job]['if'],
                                  "${{ !cancelled() && " + event_guard
                                  + "(needs.plan.result != 'success' || needs.plan.outputs."
-                                 + job + " != 'false') }}")
+                                 + selected_by[job] + " != 'false') }}")
 
-    def test_general_workflow_stays_visible_and_gates_only_native_jobs(self):
-        workflow = load('.github/workflows/build.yml')
-        self.assertIn('workflow_call', workflow['on'])
-        jobs = workflow['jobs']
-        self.assertEqual(len([name for name in jobs if name.startswith('build-')]), 6)
-        plan = jobs['plan']
+    def test_scope_and_policy_tests_run_once_in_the_plan_job(self):
+        # One scope decision feeds every caller and the gate. plan always runs, so the policy
+        # tests run on every change set, docs-only included.
+        plan = load('.github/workflows/ci.yml')['jobs']['plan']
+        for key in ('if', 'needs', 'continue-on-error'):
+            self.assertNotIn(key, plan)
         self.assertEqual(plan['steps'][0]['with']['fetch-depth'], '0')
-        self.assertTrue(any(step.get('run') == 'python3 -B scripts/ci_scope.py' for step in plan['steps']))
-        for name, job in jobs.items():
-            if name.startswith('build-'):
-                self.assertEqual(job['needs'], 'plan')
-                self.assertEqual(job['if'], "${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.native != 'false') }}")
-                test_steps = [step for step in job['steps'] if step.get('name') == 'Run tests']
-                self.assertEqual(len(test_steps), 1)
-                self.assertNotIn('if', test_steps[0])
+        scope = 'python3 -B scripts/ci_scope.py'
+        self.assertEqual(next(step for step in plan['steps'] if step.get('id') == 'scope')['run'], scope)
+        commands = [command for step in plan['steps'] for command in shell_commands(step.get('run', ''))]
+        for command in (scope, "python3 -B -m unittest discover -s scripts -p 'test_ci_*.py' -v",
+                        'python3 -B -m unittest discover -s scripts -p test_windows_cuda_bundle.py -v'):
+            self.assertIn(command, commands)
+        for step in plan['steps']:
+            for key in ('if', 'continue-on-error'):
+                self.assertNotIn(key, step)
+        # No other workflow computes the scope again or repeats these tests.
+        for workflow in sorted((ROOT / '.github/workflows').glob('*.yml')):
+            text = workflow.read_text(encoding='utf-8')
+            expected = 1 if workflow.name == 'ci.yml' else 0
+            for token in ('scripts/ci_scope.py', "'test_ci_*.py'", 'test_windows_cuda_bundle.py'):
+                with self.subTest(workflow=workflow.name, token=token):
+                    self.assertEqual(text.count(token), expected)
+
+    def test_macos_jobs_stay_outside_the_required_gate(self):
+        # GitHub sometimes assigns no macOS runner for a whole run. A macOS job inside a workflow that
+        # ci-required needs would hold the gate until GitHub cancels it, and then fail it.
+        jobs = load('.github/workflows/ci.yml')['jobs']
+        self.assertEqual(jobs['macos']['uses'], './.github/workflows/build-macos.yml')
+        self.assertNotIn('macos', jobs['ci-required']['needs'])
+        found = {}
+        for workflow in sorted((ROOT / '.github/workflows').glob('*.yml')):
+            for name, job in load(workflow.relative_to(ROOT))['jobs'].items():
+                if 'macos' in (str(job.get('runs-on', '')) + str(job.get('strategy', ''))).lower():
+                    found.setdefault(workflow.name, set()).add(name)
+        self.assertEqual(found, {'build-macos.yml': {'build-macos', 'build-macos-metal'}})
+
+    def test_build_workflows_run_every_platform_job_and_its_tests(self):
+        # CI selects each build workflow as a whole, so its jobs carry no second scope check.
+        expected = {'build': {'build-linux', 'build-linux-rocm', 'build-windows-rocm', 'build-windows'},
+                    'build-macos': {'build-macos', 'build-macos-metal'}}
+        for file, names in expected.items():
+            workflow = load(f'.github/workflows/{file}.yml')
+            self.assertIn('workflow_call', workflow['on'])
+            self.assertEqual(set(workflow['jobs']), names)
+            for name, job in workflow['jobs'].items():
+                with self.subTest(job=name):
+                    for key in ('needs', 'if', 'continue-on-error'):
+                        self.assertNotIn(key, job)
+                    test_steps = [step for step in job['steps'] if step.get('name') == 'Run tests']
+                    self.assertEqual(len(test_steps), 1)
+                    self.assertNotIn('if', test_steps[0])
 
     def test_windows_rocm_version_failure_cannot_be_overwritten_by_runtests(self):
         job = load('.github/workflows/build.yml')['jobs']['build-windows-rocm']
@@ -161,10 +205,11 @@ class PolicyTests(unittest.TestCase):
         self.assertRegex(restore['uses'], r'@\w{40}$')
         self.assertIn('CCACHE_COMPILERCHECK=content', cache['runs']['steps'][0]['run'])
         self.assertIn('CCACHE_MAXSIZE=256M', cache['runs']['steps'][0]['run'])
-        build = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
-        self.assertNotIn('cpp/CMakeCache.txt', build)
-        self.assertNotIn('cpp/CMakeFiles', build)
-        self.assertNotIn('cpp/.ninja_deps', build)
+        for file in ('build', 'build-macos'):
+            build = (ROOT / f'.github/workflows/{file}.yml').read_text(encoding='utf-8')
+            for state in ('cpp/CMakeCache.txt', 'cpp/CMakeFiles', 'cpp/.ninja_deps'):
+                with self.subTest(workflow=file, state=state):
+                    self.assertNotIn(state, build)
         root = load('.github/workflows/kg-root-reuse.yml')
         self.assertIn('workflow_call', root['on'])
         checks = [s for s in root['jobs']['native-cpu']['steps'] if s.get('name') == 'Check native invariants']

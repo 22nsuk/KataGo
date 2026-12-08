@@ -25,8 +25,9 @@
 # TEMPORARILY SUSPENDED, following upstream d743f217ddc76c323f8fa46a51960b0c9ea1f662.
 # The status job reports missing validation; it does not run or approve ONNX Runtime.
 # Every build is blocked before runner/container setup, cache restore or downloads,
-# including manual include_slow=true. See docs/KG_CI.md for the merge exception and
-# the evidence/cache reset required before restoring these jobs and their gate.
+# including manual include_slow=true. ci-required only checks that this status was reported;
+# no change set can require ONNX validation while it cannot run. See docs/KG_CI.md for the
+# evidence/cache reset, and the gate rule, required before restoring these jobs.
 
 name: ONNX backend build & test
 

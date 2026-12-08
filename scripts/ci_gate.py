@@ -1,46 +1,45 @@
 #!/usr/bin/env python3
-"""Validate required CI results and the explicit temporary ONNX suspension."""
+"""Decide ci-required from the results of the jobs it needs.
+
+macOS builds are not among them: GitHub sometimes assigns no macOS runner for a whole run,
+so their checks report on their own and a release confirms them (docs/KG_CI.md).
+ONNX validation is suspended. Its workflow only reports that, and that report never counts
+as validation.
+"""
 import json
 import os
 from pathlib import Path
 import sys
 
 
-SELECTED_JOBS = ('engine', 'onnx', 'cuda', 'board')
+# Each required job, and the plan output that selects it.
+SELECTED_BY = {'general': 'native', 'engine': 'native', 'onnx': 'onnx', 'cuda': 'cuda', 'board': 'board'}
+MACOS_NOTE = ('macOS builds are not required here. Their own checks report the result, '
+              'and a release confirms them (docs/KG_CI.md).')
 
 
 def validate(needs: dict) -> str:
-    expected_jobs = {'plan', 'general', *SELECTED_JOBS}
-    if not isinstance(needs, dict) or set(needs) != expected_jobs:
+    if not isinstance(needs, dict) or set(needs) != {'plan', *SELECTED_BY}:
         raise ValueError('Missing or unexpected CI job results')
     if any(not isinstance(job, dict) for job in needs.values()):
         raise ValueError('Invalid CI job results')
     if needs['plan'].get('result') != 'success':
-        raise ValueError('CI scope selection did not succeed')
+        raise ValueError('CI policy tests or scope selection did not succeed')
     outputs = needs['plan'].get('outputs')
     if not isinstance(outputs, dict) or any(outputs.get(key) not in ('true', 'false')
-                                           for key in (*SELECTED_JOBS, 'onnx_required')):
+                                           for key in set(SELECTED_BY.values())):
         raise ValueError('CI scope selection is missing or invalid')
-    if outputs['onnx_required'] == 'true' and outputs['onnx'] != 'true':
-        raise ValueError('Required ONNX validation was not selected')
-    if needs['general'].get('result') != 'success':
-        raise ValueError('General build and policy checks did not succeed')
-    for job in SELECTED_JOBS:
+    for job, key in SELECTED_BY.items():
         result = needs[job].get('result')
-        if result == 'success':
-            if job == 'onnx':
-                validation = needs[job].get('outputs')
-                if not isinstance(validation, dict) or validation.get('validation') != 'suspended':
-                    raise ValueError('Missing or unexpected ONNX validation state; job success alone is not validation')
-                if outputs['onnx_required'] == 'true':
-                    raise ValueError('ONNX is suspended / NOT VALIDATED, but this change set or full run requires ONNX validation')
+        if result == 'success' or (result == 'skipped' and outputs[key] == 'false'):
             continue
-        if result == 'skipped' and outputs[job] == 'false':
-            continue
-        raise ValueError(f'{job} must succeed (selected={outputs[job]}, result={result})')
-    if needs['onnx'].get('result') == 'success':
-        return 'Non-ONNX CI requirements passed. ONNX is SUSPENDED / NOT VALIDATED under the temporary CI policy.'
-    return 'All required CI checks passed. ONNX was not selected; no ONNX validation was performed.'
+        raise ValueError(f'{job} must succeed (selected={outputs[key]}, result={result})')
+    if needs['onnx']['result'] == 'skipped':
+        return 'All required CI checks passed. ONNX was not selected; no ONNX validation was performed.'
+    report = needs['onnx'].get('outputs')
+    if not isinstance(report, dict) or report.get('validation') != 'suspended':
+        raise ValueError('Missing or unexpected ONNX validation state; job success alone is not validation')
+    return 'Required CI checks passed. ONNX is SUSPENDED / NOT VALIDATED: its workflow only reported the suspension.'
 
 
 def main() -> int:
@@ -51,13 +50,14 @@ def main() -> int:
         message = f'CI requirements failed: {error}'
         code = 1
     print(message)
+    print(MACOS_NOTE)
     if code:
         print(f'::error::{message}', file=sys.stderr)
     elif 'SUSPENDED' in message:
         print(f'::warning::{message}')
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as summary:
-            summary.write(f'## CI validation\n\n{message}\n')
+            summary.write(f'## CI validation\n\n{message}\n\n{MACOS_NOTE}\n')
     return code
 
 
