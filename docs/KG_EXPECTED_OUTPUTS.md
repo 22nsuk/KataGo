@@ -190,8 +190,8 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
    그에 맞게 고칩니다. `runoutputtests`가 `tests` 아래에서 찾은 SGF와 cfg를 모두 찍기 때문입니다.
    같은 입력 트리로 돌린 두 빌드는 같은 목록을 찍으므로, 그 둘의 `pair`로는 커밋된 목록의 누락을 잡지
    못합니다. 그래서 `python/test_kg_expected_outputs.py`의 `CollectedInputsTest`가 엔진 없이 커밋된
-   목록을 디스크의 파일과 비교합니다. CI는 이 테스트를 `Check expected-output comparator and its rules`
-   단계에서 돌립니다.
+   목록을 디스크의 파일과 비교합니다. CI는 이 파일을 돌리는 Python 단위 테스트 단계에서 이 테스트도
+   실행합니다.
 
 ## 업스트림을 병합할 때
 
