@@ -89,6 +89,18 @@ class RepositoryScriptsTest(unittest.TestCase):
                                             if f'runcmdtests.sh:{number}' not in CMDTESTS_LEFT_OUT])
         self.assertEqual(unit.commands, [f'bash {lt.shebang_flags(original, "runcmdtests.sh")} {name}'])
         self.assertEqual(unit.results, 'committed')
+        self.assertEqual(unit.outputs, [])
+        # Every current downloaded-model line has two redirected streams and a logFile.
+        expected = sorted(f'tests/results/{stem}.{ext}'
+                          for stem in ('gtp/genmoveanalyze', 'gtp/searchcancellable', 'gtp/humansl', 'gtp/humansl2',
+                                       'analysis/humansl_sidetomove') for ext in ('stdout', 'stderr'))
+        expected += sorted(f'tests/results/{stem}.log'
+                           for stem in ('gtp/genmoveanalyze', 'gtp/searchcancellable', 'gtp/humansl', 'gtp/humansl2',
+                                        'analysis/humansl_sidetomove.txt'))
+        self.assertEqual(unit.model_skipped_outputs, sorted(expected))
+        with_models = lt.cmdtests_unit(lt.CPP_DIR, lambda path: True)
+        self.assertEqual(with_models.outputs, sorted(expected))
+        self.assertEqual(with_models.model_skipped_outputs, [])
 
     def test_runoutputtests_is_a_core_unit_that_writes_the_book_pages(self):
         unit = self.units('eigen')['runOutputTests']
@@ -445,6 +457,8 @@ class EndToEndTest(unittest.TestCase):
         proc = self.runner('run', '--katago', str(self.base), '--cpp', str(self.tree.cpp), '--out', str(out),
                            '--only', 'runcmdtests')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # Adding the model after the run does not change which command actually ran.
+        self.tree.write('models/big.bin.gz', 'model\n')
         clean = self.runner('compare', '--committed', str(out))
         self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
         self.assertIn('SKIPPED 1', clean.stdout)
@@ -453,6 +467,25 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
         self.assertRegex(missing.stdout, r'MISSING +tests/results/gtp/basic\.stdout')
         self.assertIn('SKIPPED 1', missing.stdout)  # only big.stdout was genuinely omitted
+
+    def test_executed_model_command_must_write_declared_log(self):
+        # The fake GTP command exits successfully without creating its configured logFile.
+        script = self.tree.cpp / 'runcmdtests.sh'
+        script.write_text(script.read_text().replace('-model models/big.bin.gz',
+                          '-model models/big.bin.gz -override-config "logFile=tests/results/gtp/big.log"'),
+                          encoding='utf-8')
+        self.tree.write('models/big.bin.gz', 'model\n')
+        rules = json.loads(self.rules.read_text())
+        rules['rules'][0]['files'].append('tests/results/gtp/big.log')
+        self.rules.write_text(json.dumps(rules), encoding='utf-8')
+        out = self.root / 'out' / 'pair'
+        proc = self.runner('pair', '--base', str(self.base), '--head', str(self.base), '--cpp', str(self.tree.cpp),
+                           '--out', str(out), '--only', 'runcmdtests')
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('did not write tests/results/gtp/big.log', proc.stdout)
+        again = self.runner('compare', str(out / 'base'), str(out / 'head'))
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+        self.assertRegex(again.stdout, r'MISSING +tests/results/gtp/big\.log.*base and head')
 
     def test_a_committed_page_no_longer_written_fails(self):
         self.tree.write('tests/results/bookhtml/old.html', 'page\n')

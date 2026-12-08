@@ -228,7 +228,7 @@ def cmdtests_unit(cpp: Path, model_exists: Callable[[str], bool]) -> Unit:
     name = 'runcmdtests.sh'
     lines = read_script(cpp, name)
     flags = shebang_flags(lines, name)
-    kept, left_out, models, model_skipped_outputs = [], [], [], []
+    kept, left_out, models, outputs, model_skipped_outputs = [], [], [], [], []
     for number, line in enumerate(lines, 1):
         needed = CMDTESTS_MODEL.findall(line)
         models += [m for m in needed if m not in models]
@@ -239,10 +239,13 @@ def cmdtests_unit(cpp: Path, model_exists: Callable[[str], bool]) -> Unit:
             left_out.append(f'{name}:{number}')
             model_skipped_outputs.extend(CMDTESTS_OUTPUT.findall(line))
             continue
+        if needed:
+            outputs.extend(CMDTESTS_OUTPUT.findall(line))
         kept.append(line)
     run_name = DERIVED_CMDTESTS if left_out else name
     unit = Unit('runcmdtests', 'core', [name], [f'bash {flags} {run_name}'.replace('  ', ' ')], results='committed',
-                models=models, left_out=left_out, stdout_key=f'{name}:stdout', stderr_key=f'{name}:stderr',
+                outputs=sorted(set(outputs)), models=models, left_out=left_out,
+                stdout_key=f'{name}:stdout', stderr_key=f'{name}:stderr',
                 model_skipped_outputs=sorted(set(model_skipped_outputs)))
     if left_out:
         unit.script = (DERIVED_CMDTESTS, '\n'.join(kept))
