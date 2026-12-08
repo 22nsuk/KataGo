@@ -13,12 +13,18 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 MARKER = "<!-- pr-risk-gate -->"
 OWN_DIR = ".github/pr-risk-gate/"
-# Actions가 pull_request로 깨운 실행. 이때 워크플로 파일은 PR이 고칠 수 있는 사본이다.
+# Actions가 pull_request로 깨운 실행. 이때 워크플로 파일은 PR이 고칠 수 있는 사본이라 머지(merge 명령)는 하지 않는다.
 UNTRUSTED_EVENT = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
 BOT = os.environ.get("PR_GATE_BOT", "github-actions[bot]")
+# 분류 워크플로와 병합 워크플로의 job 이름과 파일. CI 통과를 볼 때 게이트 자신은 세지 않는다.
+OWN_CHECKS = ("pr-risk-gate", "pr-risk-gate-merge")
+OWN_WORKFLOWS = (".github/workflows/pr-risk-gate.yml", ".github/workflows/pr-risk-gate-merge.yml")
+REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# enforce에서 auto인 PR의 코멘트. 분류 워크플로는 머지하지 않고, 병합 워크플로가 곧 이 자리를 실제 상태로 바꾼다.
+MERGE_PENDING = "CI가 모두 통과하면 머지해요. 병합 워크플로(`pr-risk-gate-merge`)가 CI가 끝날 때마다 다시 분류해서 확인해요."
 TIERS = {
     "auto": ("🟢", "자동 머지 가능", "gate:auto", "2da44e"),
     "review": ("🟠", "사람이 훑어볼 PR", "gate:review", "d4a72c"),
@@ -60,6 +66,11 @@ DEFAULTS = {
         # authors.auto_bots의 봇이 올린 PR에서만 safe로 보는 파일. critical보다 먼저 본다.
         "bot_updates": [],
         "hotspots": [],
+        # 경로 낱말(test, spec 등)로 알아보지 못하는 테스트 파일. 테스트 실행기나 테스트 스크립트를 적는다.
+        "tests": [],
+        # CI가 이름으로 찾아 돌리는 테스트 위치. 조건부 통로는 여기 맞는 새 테스트 파일만 근거로 센다.
+        # 그 밖의 새 테스트 파일은 워크플로나 빌드 파일에 등록해야 돌아서, 더했다는 것만으로는 돌았다는 근거가 못 된다.
+        "discovered_tests": [],
     },
     "limits": {"auto_max_lines": 300, "auto_max_files": 15, "with_tests_max_lines": 120,
                "large_lines": 600, "large_files": 25},
@@ -77,8 +88,12 @@ CONTENT_NOTES = [
     # 주석 머리에 오거나 콜론·괄호가 붙은 표시만. 설명문 속의 낱말 TODO는 잡지 않는다.
     (r"(#|//|/\*|<!--|--|;)\s*(TODO|FIXME|HACK|XXX)\b|\b(TODO|FIXME|HACK|XXX)\s*[:(]", "미완 표시"),
     (r"@ts-ignore|@ts-nocheck|eslint-disable|#\s*type:\s*ignore|#\s*noqa|//\s*nolint", "검사를 끔"),
-    (r"\.skip\(|\bxit\(|\bxdescribe\(|@pytest\.mark\.skip|@unittest\.skip|\bt\.Skip\(|@Disabled\b|@Ignore\b"
-     r"|\bassumeTrue\(\s*false|\bassumeFalse\(\s*true", "테스트를 건너뜀"),
+    # 테스트 프레임워크의 건너뛰기만. Java 스트림이나 이터레이터의 .skip(n)은 건너뛴 테스트가 아니다.
+    (r"\b(?:it|test|describe|context|suite|this)\.skip\(|\bxit\(|\bxdescribe\(|@pytest\.mark\.skip|@unittest\.skip"
+     r"|\bt\.Skip\(|@Disabled\b|@Ignore\b|\bassumeTrue\(\s*false|\bassumeFalse\(\s*true", "테스트를 건너뜀"),
+    # 화면이 없으면 건너뛰는 테스트. 화면 없는 CI에서는 통과로 끝나서, 화면이 있는 작업에 등록됐는지 사람이 본다.
+    (r"\bassume(?:True|False)\(\s*!?\s*(?:java\.awt\.)?GraphicsEnvironment\.isHeadless\(\)"
+     r"|@(?:Enabled|Disabled)IfSystemProperty\(\s*named\s*=\s*\"java\.awt\.headless\"", "화면이 없으면 건너뜀"),
     (r"--no-verify|verify\s*=\s*False|rejectUnauthorized\s*:\s*false", "검증을 끔"),
 ]
 CONTENT_NOTES = [(re.compile(pattern), label) for pattern, label in CONTENT_NOTES]
@@ -86,6 +101,10 @@ CONTENT_NOTES = [(re.compile(pattern), label) for pattern, label in CONTENT_NOTE
 PR_CREATE = re.compile(r"(?:^|[;&|(]\s*)(?:\w+=\S*\s+)*(?:\S*[\\/])?gh(?:\.exe)?\s+pr\s+create\b", re.MULTILINE)
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 TEST_TOKENS = {"test", "tests", "spec", "specs", "e2e"}
+# 문서는 이름에 test가 들어도 테스트가 아니다(KG_LOCAL_TESTS.md). 테스트로 세면 진짜 테스트 없이 조건부 통로가 열린다.
+DOC_SUFFIXES = (".md", ".mdx", ".rst")
+# 새로 생긴 파일. CI가 이름으로 찾는 곳(paths.discovered_tests)이 아니면 등록해야 돈다.
+NEW_FILE = ("added", "renamed", "copied")
 # PR 본문의 표식. 템플릿(assets/pull_request_template.md)이 줄 끝에 주석으로 달아 두고, 사람은 그 줄만 채운다.
 #   - [x] 비밀값을 다룬다 <!-- gate:sensitive -->   작성자가 민감하다고 표시한 변경. auto가 되지 않는다
 #   - 후속 수정 대상: #12 <!-- gate:follows -->      앞선 PR의 문제를 고치는 PR. 백테스트가 그 PR의 신호로 센다
@@ -177,6 +196,8 @@ class Config:
         self.bot_updates = [(glob, glob_re(glob)) for glob in paths["bot_updates"]]
         self.exempt = [glob_re(glob) for glob in paths["keyword_exempt"]]
         self.hotspots = [(glob, glob_re(glob)) for glob in paths["hotspots"]]
+        self.tests = [glob_re(glob) for glob in paths["tests"]]
+        self.discovered = [glob_re(glob) for glob in paths["discovered_tests"]]
         self.keywords = [word.lower() for word in paths["critical_keywords"]]
         self.ignore = {word.lower() for word in paths["ignore_tokens"]}
         self.limits = self.data["limits"]
@@ -227,8 +248,17 @@ def tokens(path):
     return found
 
 
-def is_test(path):
-    return bool(TEST_TOKENS & set(tokens(path)))
+def is_test(path, cfg=None):
+    """테스트 파일인가. 경로 낱말(test, spec 등)이나 설정의 paths.tests로만 정한다.
+
+    조건부 허용 통로는 함께 온 테스트를 통로의 일부로 보고 크기 한도에서 뺀다. 그래서 여기를 넓히면 등급이 느슨해진다.
+    이름에 test가 든 것만으로 테스트라고 정하지 않는다(latest.py). 그런 이름은 안내 문구에만 쓴다.
+    문서(.md 등)는 테스트가 아니다. 테스트 목록을 설명하는 문서를 고친 줄이 테스트 추가로 세어지면 안 된다.
+    """
+    path = path.replace("\\", "/")
+    if path.lower().endswith(DOC_SUFFIXES):
+        return False
+    return bool(TEST_TOKENS & set(tokens(path))) or bool(cfg and any(pattern.match(path) for pattern in cfg.tests))
 
 
 def marked(body, kind):
@@ -306,7 +336,8 @@ def classify(pr, cfg, *, local=False):
                        key=lambda item: rank[item[0]])
         hot = next((glob for name in names for glob, pattern in cfg.hotspots if pattern.match(name)), None)
         rows.append({"path": file["filename"], "class": cls, "why": why, "hotspot": hot,
-                     "test": is_test(file["filename"]), "status": file.get("status", "modified"),
+                     "test": is_test(file["filename"], cfg), "status": file.get("status", "modified"),
+                     "added": file["additions"], "deleted": file["deletions"],
                      "lines": file["additions"] + file["deletions"]})
         # 게이트 자신의 파일은 찾을 무늬를 글자 그대로 담고 있어서 훑지 않는다(어차피 critical이다).
         if cfg.content_notes and cls != "safe" and not file["filename"].startswith(OWN_DIR):
@@ -328,8 +359,15 @@ def classify(pr, cfg, *, local=False):
     always = [row for row in rows if row["class"] == "review"]
     hot = [row for row in rows if row["hotspot"]]
     tests = [row for row in rows if row["test"]]
-    test_add = sum(f["additions"] for f in pr["files"] if is_test(f["filename"]))
-    test_del = sum(f["deletions"] for f in pr["files"] if is_test(f["filename"]))
+    test_add = sum(row["added"] for row in tests)
+    test_del = sum(row["deleted"] for row in tests)
+    # 조건부 통로의 근거가 되는 테스트 추가 줄. 새 테스트 파일은 CI가 이름으로 찾아 돌리는 곳(paths.discovered_tests)에
+    # 있을 때만 센다. 등록해야 도는 저장소에서 등록을 잊은 테스트는 CI를 통과해도 한 번도 돌지 않았다.
+    unregistered = [row for row in tests if row["status"] in NEW_FILE and row["added"]
+                    and not any(pattern.match(row["path"]) for pattern in cfg.discovered)]
+    evidence = test_add - sum(row["added"] for row in unregistered)
+    # 그 근거 줄은 전체 크기에서도 뺀다. 테스트를 충실히 쓴 PR이 그 때문에 먼저 떨어지지 않게. 지운 줄은 그대로 센다.
+    counted = lines - (evidence if conditional else 0)
     held = cfg.hold_label in pr.get("labels", [])
 
     blockers, kinds, attention = [], [], []  # auto를 막는 이유 / 그 종류(집계용) / 사람이 먼저 볼 곳
@@ -347,8 +385,12 @@ def classify(pr, cfg, *, local=False):
                         + (" 외" if len(always) > 3 else ""))
     if normal:
         block("허용 목록 밖 파일", f"허용 목록 밖 파일 {len(normal)}개")
-    if lines > limits["auto_max_lines"]:
-        block("크기 한도", f"변경 {lines}줄 (자동 한도 {limits['auto_max_lines']}줄)")
+    if counted > limits["auto_max_lines"]:
+        block("크기 한도", f"변경 {counted}줄 (자동 한도 {limits['auto_max_lines']}줄"
+              + (f", 조건부 통로의 테스트 추가 {lines - counted}줄은 빼고 셈)" if counted != lines else ")"))
+    elif lines > limits["large_lines"]:
+        # 테스트 줄을 빼고 세는 것은 큰 변경 기준 안에서만. 큰 변경은 나눌 수 있는지 사람이 먼저 본다.
+        block("크기 한도", f"변경 {lines}줄 (큰 변경 {limits['large_lines']}줄 넘음. 테스트 추가 줄을 빼고 세도 자동으로 보내지 않음)")
     if len(rows) > limits["auto_max_files"]:
         block("크기 한도", f"파일 {len(rows)}개 (자동 한도 {limits['auto_max_files']}개)")
     if not local:
@@ -368,7 +410,10 @@ def classify(pr, cfg, *, local=False):
         block("테스트 감소", text)
         attention.append(text + ": " + ", ".join(code(row["path"]) for row in removed_tests[:5]))
     elif test_del >= 10 and test_del > 2 * test_add:
-        text = f"테스트가 줄어듦 (-{test_del} / +{test_add}줄)"
+        # 어느 파일에서 줄었는지 적는다. 테스트 폴더의 건너뛰기 목록이 줄면 테스트는 오히려 늘어난다. 사람이 보고 판단한다.
+        shrunk = sorted((row for row in tests if row["deleted"] > row["added"]), key=lambda row: row["added"] - row["deleted"])
+        text = (f"테스트로 보는 파일에서 줄이 줄어듦 (-{test_del} / +{test_add}줄): "
+                + ", ".join(f"{code(row['path'])} (-{row['deleted']} / +{row['added']})" for row in shrunk[:3]))
         block("테스트 감소", text)
         attention.append(text)
     # 경로 규칙은 이름만 본다. 평범한 이름의 파일에서 비밀값이나 외부 실행을 건드렸는지는 작성자가 안다.
@@ -380,15 +425,16 @@ def classify(pr, cfg, *, local=False):
         attention.append(text)
     if conditional:
         unmet = []
-        if not test_add:
-            unmet.append("테스트 추가 없음")
+        if not evidence:
+            unmet.append(("새 테스트 파일은 CI가 이름으로 찾는 곳(`paths.discovered_tests`) 밖이라 등록해야 돌아요. 근거로 세지 않음: "
+                          + ", ".join(code(row["path"]) for row in unregistered[:3])) if unregistered else "테스트 추가 없음")
         # 테스트 줄은 세지 않는다. 테스트는 이 통로의 근거라서, 그것까지 세면 테스트를 충실히 쓴 PR이 먼저 떨어진다.
-        # 전체 크기는 위의 auto_max_lines가 따로 막는다.
+        # 전체 크기(auto_max_lines)도 근거인 테스트 추가 줄을 빼고 위에서 따로 막는다.
         code_lines = sum(row["lines"] for row in conditional if not row["test"])
         if code_lines > limits["with_tests_max_lines"]:
             unmet.append(f"테스트를 뺀 코드 {code_lines}줄 (조건부 한도 {limits['with_tests_max_lines']}줄)")
         if notes:
-            unmet.append(f"임시 처리로 보이는 줄 {len(notes)}곳")
+            unmet.append(f"먼저 볼 줄 {len(notes)}곳")
         if unmet:
             block("조건부 허용의 조건", "조건부 허용의 조건을 못 채움: " + ", ".join(unmet))
     if lines > limits["large_lines"] or len(rows) > limits["large_files"]:
@@ -396,7 +442,14 @@ def classify(pr, cfg, *, local=False):
     # 글과 그림 형식(keyword_exempt)만 바뀐 PR에는 테스트를 묻지 않는다.
     if not tests and any(not any(pattern.match(row["path"]) for pattern in cfg.exempt)
                          for row in normal + conditional + always):
-        attention.append("코드가 바뀌었는데 테스트 변경이 없음")
+        # 테스트 실행기(runtests.cpp)처럼 이름에 test가 들었지만 낱말 규칙에 안 걸리는 파일이 있으면 "없음"이라고 단정하지 않는다.
+        named = [row["path"] for row in rows if "test" in row["path"].lower() and not row["path"].lower().endswith(DOC_SUFFIXES)]
+        if named:
+            attention.append("코드가 바뀌었는데 테스트로 알아본 파일이 없음. 이름에 test가 든 파일: "
+                             + ", ".join(code(path) for path in named[:3])
+                             + ". 테스트라면 설정의 `paths.tests`에 적어 주세요")
+        else:
+            attention.append("코드가 바뀌었는데 테스트 변경이 없음")
 
     reasons = []
     if held:
@@ -434,7 +487,8 @@ def render(result, *, merge_note=None):
         out += [f"- {code(note['path'] + ':' + str(note['line']))} {note['label']}: {code(note['text'], 60)}"
                 for note in result["notes"]]
     out += ["", "<details><summary>파일별 분류</summary>", "", "| 파일 | 분류 | 근거 | 줄 |", "| --- | --- | --- | --- |"]
-    out += [f"| {code(row['path'])} | {row['class']} | {row['why']} | {row['lines']} |"
+    # 테스트로 본 파일을 표시한다. 게이트가 무엇을 테스트로 셌는지 보여야 "테스트 없음" 같은 말을 사람이 검증할 수 있다.
+    out += [f"| {code(row['path'])} | {row['class']}{' · 테스트' if row.get('test') else ''} | {row['why']} | {row['lines']} |"
             for row in result["files"][:100]]
     if len(result["files"]) > 100:
         out.append(f"| 외 {len(result['files']) - 100}개 | | | |")
@@ -500,7 +554,7 @@ def gh(endpoint, *, paginate=None, method="GET", data=None):
 
 
 def pull_endpoint(repo, number):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or number < 1:
+    if not REPO_NAME.fullmatch(repo) or number < 1:
         raise GateError("OWNER/REPO 형식의 저장소 이름과 1 이상의 PR 번호가 필요해요.")
     return f"repos/{repo}/pulls/{number}"
 
@@ -513,7 +567,8 @@ def normalize(raw, files):
         "author": (raw.get("user") or {}).get("login", ""), "association": raw.get("author_association", "NONE"),
         "labels": [label["name"] for label in raw.get("labels", [])],
         "fork": head_repo != raw["base"]["repo"]["full_name"],
-        "head": raw["head"]["sha"], "base_sha": raw["base"]["sha"], "node_id": raw.get("node_id"),
+        "head": raw["head"]["sha"], "base_sha": raw["base"]["sha"], "base_ref": raw["base"].get("ref"),
+        "default_branch": raw["base"]["repo"].get("default_branch"), "node_id": raw.get("node_id"),
         "auto_merge": raw.get("auto_merge"), "incomplete": len(files) != raw.get("changed_files", len(files)),
         "files": [{"filename": f["filename"], "previous_filename": f.get("previous_filename"),
                    "status": f.get("status", "modified"), "additions": f.get("additions", 0),
@@ -545,25 +600,83 @@ def fetch_pr(repo, number, raw=None):
     return pr
 
 
-def ci_status(repo, sha, ignore=("pr-risk-gate",)):
-    """passed는 성공한 체크가 하나 이상 있고 실패·대기가 없을 때만."""
+def refreshed(repo, pr):
+    """쓰기 직전의 PR. 그 사이 바뀔 수 있는 라벨, 본문, 상태만 다시 받는다. head나 base가 바뀌었으면 None.
+
+    파일 목록은 처음 받은 것을 쓴다. head가 같으니 같은 변경이고, 다시 받다가 그 사이 올라온 커밋의 파일이 섞이지 않는다.
+    """
+    fresh = normalize(gh(pull_endpoint(repo, pr["number"])), pr["files"])
+    if fresh["head"] != pr["head"] or fresh["base_sha"] != pr["base_sha"]:
+        return None
+    return fresh | ({"bot_only": pr["bot_only"]} if "bot_only" in pr else {})
+
+
+def ci_status(repo, sha, ignore=OWN_CHECKS):
+    """그 커밋의 CI. passed는 성공한 것이 하나 이상 있고 실패·대기가 없을 때만.
+
+    체크와 커밋 상태에 더해 Actions 실행 목록도 본다. 막 만들어져 아직 체크가 붙지 않은 워크플로를 '없음'으로 치지 않으려고.
+    같은 워크플로가 같은 이벤트로 다시 돌았으면(PR을 닫았다 다시 열기 등) 마지막 실행만 센다. 체크의 filter=latest와 같은 기준이라,
+    동시 실행 설정이 취소한 앞 실행이 머지를 영영 막지 않는다. 게이트 자신의 체크와 워크플로는 세지 않는다.
+    """
     try:
-        runs = gh(f"repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100", paginate="check_runs")
+        checks = gh(f"repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100", paginate="check_runs")
+        runs = gh(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", paginate="workflow_runs")
         combined = gh(f"repos/{repo}/commits/{sha}/status")
     except (GateError, KeyError, TypeError, ValueError):
         return "unknown"
-    runs = [item for item in runs if item.get("name") not in ignore]
-    done = {item.get("conclusion") for item in runs if item.get("status") == "completed"}
+    items = [(item.get("status"), item.get("conclusion")) for item in checks if item.get("name") not in ignore]
+    newest = {}
+    for item in runs:
+        key = ((item.get("path") or "").split("@")[0], item.get("event"))
+        if key[0] not in OWN_WORKFLOWS and (key not in newest or (item.get("id") or 0) > (newest[key].get("id") or 0)):
+            newest[key] = item
+    items += [(item.get("status"), item.get("conclusion")) for item in newest.values()]
+    done = {conclusion for status, conclusion in items if status == "completed"}
     state = combined.get("state") if combined.get("total_count") else None
     if done - {"success", "neutral", "skipped"} or state in ("error", "failure"):
         return "failed"
-    if any(item.get("status") != "completed" for item in runs) or state == "pending":
+    if any(status != "completed" for status, _ in items) or state == "pending":
         return "pending"
     return "passed" if "success" in done or state == "success" else "unknown"
 
 
-AUTO_ON = ("mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge("
-           "input: {pullRequestId: $id, mergeMethod: $method}) { clientMutationId } }")
+def changes_requested(repo, number):
+    """리뷰어마다 마지막 승인·변경 요청·철회만 보고, 변경 요청이 남아 있는가."""
+    latest = {}
+    for review in gh(pull_endpoint(repo, number) + "/reviews?per_page=100", paginate=True):
+        if review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[(review.get("user") or {}).get("login")] = review["state"]
+    return "CHANGES_REQUESTED" in latest.values()
+
+
+def merge_ready(repo, pr, ci=None):
+    """auto인 PR을 지금 머지해도 되는가. (준비됨, 코멘트에 적을 메모)"""
+    ci = ci or ci_status(repo, pr["head"])
+    if ci == "pending":
+        return False, "CI를 기다려요. CI가 끝날 때마다 다시 확인해서, 모두 통과하면 머지해요."
+    if ci == "failed":
+        # 러너를 못 받아 취소된 작업도 실패로 센다. 그럴 때는 고칠 것 없이 실패한 작업만 다시 돌리면 된다.
+        return False, "CI가 실패해서 머지하지 않아요. 실패한 작업을 다시 돌려 통과하거나 고친 커밋을 올리면 다시 확인해요."
+    if ci != "passed":
+        return False, "통과한 CI가 없어서 머지하지 않아요. 자동 머지는 이 커밋의 CI가 하나 이상 통과해야 해요."
+    if changes_requested(repo, pr["number"]):
+        return False, "변경 요청 리뷰가 남아 있어서 머지하지 않아요. 사람이 보고 머지해 주세요."
+    return True, None
+
+
+def merge_now(repo, pr, cfg):
+    """분류한 그 커밋을 머지한다. head SHA를 실어 보내서, 그 사이 새 커밋이 오면 GitHub이 거절한다. (머지함, 메모)"""
+    try:
+        done = gh(pull_endpoint(repo, pr["number"]) + "/merge", method="PUT",
+                  data={"sha": pr["head"], "merge_method": cfg.method})
+    except GateError as error:
+        return False, f"머지하지 못했어요. ({error})"
+    if not (done or {}).get("merged"):
+        return False, f"머지하지 못했어요. ({(done or {}).get('message') or '응답 없음'})"
+    return True, f"CI가 모두 통과해서 머지했어요 (`{cfg.method}`)."
+
+
+# 1.6까지 enforce가 켜던 GitHub 자동 머지를 끄는 데만 쓴다. 켜 둔 채로는 새 커밋이 다시 분류되기 전에 머지될 수 있다.
 AUTO_OFF = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }"
 
 
@@ -590,7 +703,11 @@ def set_labels(repo, number, tier, current):
                 pass  # 다른 PR의 작업이 같은 라벨을 먼저 만들었을 수 있다. 아래 호출이 실패하면 그때 알린다.
         gh(f"repos/{repo}/issues/{number}/labels", method="POST", data={"labels": [wanted]})
     for old in sorted((set(current) & ours) - {wanted}):
-        gh(f"repos/{repo}/issues/{number}/labels/{old.replace(':', '%3A')}", method="DELETE")
+        try:
+            gh(f"repos/{repo}/issues/{number}/labels/{old.replace(':', '%3A')}", method="DELETE")
+        except GateError as error:
+            if "HTTP 404" not in str(error):  # 다른 실행이 먼저 뗀 라벨이면 할 일이 끝난 것이다
+                raise
 
 
 def upsert_comment(repo, number, body):
@@ -614,20 +731,24 @@ def step_summary(text):
 
 
 def run_ci(repo, number, head, cfg, *, post):
+    """분류 워크플로의 본체. 라벨과 코멘트만 쓰고 머지는 하지 않는다(병합 워크플로의 일)."""
     pr = fetch_pr(repo, number)
     if pr["state"] != "open" or pr["draft"] or pr["head"] != head:
         print("건너뜀: 닫혔거나 draft이거나 더 새 커밋이 있는 PR.")
         return None
-    result = classify(pr, cfg)
     if not post:
+        result = classify(pr, cfg)
         print(render(result))
         return result
-    fresh = fetch_pr(repo, number)
-    if fresh["state"] != "open" or fresh["head"] != head or fresh["base_sha"] != pr["base_sha"]:
+    # 쓰기 직전의 라벨과 본문으로 분류한다. 받는 사이 붙은 보류 라벨이나 민감 표시를 놓치지 않게.
+    fresh = refreshed(repo, pr)
+    if not fresh or fresh["state"] != "open" or fresh["draft"]:
         print("건너뜀: 분류하는 동안 PR이 바뀜.")
         return None
+    result = classify(fresh, cfg)
+    note = MERGE_PENDING if cfg.mode == "enforce" and result["tier"] == "auto" else None
     try:
-        merge_note = publish(repo, number, result, fresh, cfg)
+        publish(repo, number, result, fresh["labels"], merge_note=note)
     except GateError as error:
         if "HTTP 403" not in str(error):
             raise
@@ -635,39 +756,88 @@ def run_ci(repo, number, head, cfg, *, post):
         step_summary(render(result) + "\n\n" + "> 이 실행의 토큰에 쓰기 권한이 없어 라벨과 코멘트는 달지 못했어요.")
         print(f"PR #{number}: {result['tier']} · 쓰기 권한이 없어 라벨과 코멘트는 건너뜀 (실행 요약에 적음)")
         return result
-    print(f"PR #{number}: {result['tier']}" + (f" · 자동 머지 {merge_note}" if merge_note else ""))
+    print(f"PR #{number}: {result['tier']}")
     return result
 
 
-def publish(repo, number, result, fresh, cfg):
-    """라벨, (enforce면) 자동 머지, 코멘트 순서로 쓴다. 코멘트에 적은 자동 머지 메모를 돌려준다."""
-    set_labels(repo, number, result["tier"], fresh["labels"])
-    merge_note = None
-    enabled_by = ((fresh.get("auto_merge") or {}).get("enabled_by") or {}).get("login")
-    if cfg.mode == "enforce" and result["tier"] == "auto" and UNTRUSTED_EVENT:
-        # pull_request로 돌면 워크플로 파일이 PR 쪽 사본이다. PR이 자기 판정을 바꿀 수 있는 자리에서는 머지를 켜지 않는다.
-        merge_note = "켜지 않음. 자동 머지는 `pull_request_target`으로 돌 때만 켜요(지금은 `pull_request`)."
-    elif cfg.mode == "enforce" and result["tier"] == "auto":
-        if fresh.get("auto_merge"):
-            merge_note = "이미 켜져 있음. 필수 체크가 통과하면 GitHub이 머지해요."
-        else:
-            try:
-                graphql(AUTO_ON, id=fresh["node_id"], method=cfg.method.upper())
-                merge_note = "켬. 필수 체크가 통과하면 GitHub이 머지해요."
-            except GateError as error:
-                # 필수 체크 규칙이 없으면 GitHub이 거절한다. 그때 직접 머지하지 않는다.
-                merge_note = f"켜지 못함. 저장소의 auto-merge 설정과 브랜치의 필수 체크를 확인하세요. ({error})"
-    elif enabled_by == BOT:
-        # 새 커밋으로 등급이 올라갔다. 전에 이 게이트가 켠 자동 머지는 꺼야 한다.
-        try:
-            graphql(AUTO_OFF, id=fresh["node_id"])
-            merge_note = "등급이 바뀌어 껐어요." if result["tier"] != "auto" else "observe 모드라 껐어요."
-        except GateError as error:
-            merge_note = f"끄지 못함. 직접 꺼 주세요. ({error})"
+def publish(repo, number, result, labels, *, merge_note=None):
+    """라벨과 코멘트를 쓴다. labels는 지금 PR에 붙은 라벨 이름들."""
+    set_labels(repo, number, result["tier"], labels)
     body = render(result, merge_note=merge_note)
     upsert_comment(repo, number, body)
     step_summary(body)
-    return merge_note
+
+
+def skip_reason(pr, head):
+    """병합 워크플로가 이 PR을 건너뛸 이유. 없으면 None."""
+    if pr["state"] != "open" or pr["draft"]:
+        return "닫혔거나 draft인 PR"
+    if pr["head"] != head:
+        return "더 새 커밋이 있음"
+    if pr["fork"]:
+        return "포크에서 온 PR은 머지하지 않음"
+    if pr["base_ref"] != pr.get("default_branch"):
+        return "기본 브랜치로 가는 PR이 아님"
+    return None
+
+
+def run_merge(repo, head, cfg, *, post):
+    """병합 워크플로(workflow_run)의 본체. head가 이 커밋인 열린 PR을 기본 브랜치의 gate.py와 설정으로 다시 분류한다.
+
+    enforce이고 auto이며 이 커밋의 CI가 모두 통과했으면 이 커밋을 머지한다. review와 critical은 라벨과 코멘트만 바로잡는다.
+    GitHub의 자동 머지(enablePullRequestAutoMerge)는 쓰지 않는다. 쓰기 권한이 있는 사람이 커밋을 더 올려도 켜진 채로 남아서,
+    다시 분류하기 전에 CI가 끝나면 새 커밋이 머지될 수 있다. 여기서는 판정한 커밋만 머지한다.
+    """
+    if UNTRUSTED_EVENT:
+        raise GateError("merge는 pull_request 이벤트에서 돌지 않아요. 그때 워크플로 파일은 PR 쪽 사본이에요. "
+                        "병합 워크플로(workflow_run)에서 부르세요.")
+    if not REPO_NAME.fullmatch(repo) or not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise GateError("OWNER/REPO 형식의 저장소 이름과 커밋 SHA 40자리가 필요해요.")
+    numbers = sorted(item["number"] for item in gh(f"repos/{repo}/commits/{head}/pulls?per_page=100")
+                     if item.get("state") == "open" and (item.get("head") or {}).get("sha") == head)
+    if not numbers:
+        print(f"건너뜀: head가 {head[:12]}인 열린 PR이 없음.")
+    return [merge_pr(repo, number, head, cfg, post=post) for number in numbers]
+
+
+def merge_pr(repo, number, head, cfg, *, post):
+    pr = fetch_pr(repo, number)
+    skip = skip_reason(pr, head)
+    if skip:
+        print(f"PR #{number}: 건너뜀 ({skip})")
+        return None
+    result = classify(pr, cfg)
+    notes, merged = [], False
+    if post and ((pr.get("auto_merge") or {}).get("enabled_by") or {}).get("login") == BOT:
+        try:
+            graphql(AUTO_OFF, id=pr["node_id"])
+            notes.append("예전 판이 켠 GitHub 자동 머지를 껐어요. 이제는 이 워크플로가 커밋마다 확인해서 머지해요.")
+        except GateError as error:
+            notes.append(f"예전 판이 켠 GitHub 자동 머지를 끄지 못했어요. 직접 꺼 주세요. ({error})")
+    if cfg.mode == "enforce" and result["tier"] == "auto":
+        ready, note = merge_ready(repo, pr)
+        if ready:
+            # 머지 직전에 라벨과 본문을 다시 보고 다시 분류한다. 그 사이 붙은 보류 라벨이나 민감 표시를 놓치지 않게.
+            fresh = refreshed(repo, pr)
+            if not fresh or skip_reason(fresh, head):
+                print(f"PR #{number}: 머지 직전에 PR이 바뀌어 건너뜀")
+                return None
+            pr, result = fresh, classify(fresh, cfg)
+            if result["tier"] != "auto":
+                note = None  # 등급이 올라갔다. 아래 코멘트가 새 등급과 그 이유를 적는다
+            elif post:
+                merged, note = merge_now(repo, pr, cfg)
+            else:
+                note = "CI가 모두 통과했어요. --post로 돌면 이 커밋을 머지해요."
+        if note:
+            notes.append(note)
+    merge_note = " ".join(notes) or None
+    if not post:
+        print(render(result, merge_note=merge_note))
+        return result
+    publish(repo, number, result, pr["labels"], merge_note=merge_note)
+    print(f"PR #{number}: {result['tier']}" + (" · 머지함" if merged else "") + (f" · {merge_note}" if merge_note else ""))
+    return result
 
 
 # ---------------------------------------------------------------- 로컬 리뷰 기록
@@ -827,22 +997,26 @@ def pr_body(repo):
     out += [f"- [{'x' if not check['exit'] else ' '}] `{check['command']}` (exit {check['exit']})" for check in record["checks"]]
     if review.get("contracts"):
         out += ["", "## 유지할 계약과 소비 경로", ""] + [f"- {entry}" for entry in review["contracts"]]
-    out += ["", "## 최종 검증 기록", "",
-            f"- 로컬 검토 head: `{record['head']}`",
-            f"- 로컬 대상 base (`{record['base']}`): `{record['base_sha']}`",
-            "- PR의 최신 head/base와 CI 결과는 병합 판단 전에 별도로 확인하세요."]
+    # 무엇을(커밋·패키지) 어디서 무엇으로 확인했고 결과가 무엇인지 한 줄씩. 로컬 통과는 PR head의 CI나 병합 후 통과가 아니다.
+    target = f"`{record['head']}` 로컬 (base `{record['base']}` `{record['base_sha']}`)"
+    out += ["", "## 검증 기록", "", "| 검증한 커밋·패키지 | 실제로 실행한 검사 | 결과(통과·실패·미실행) |", "| --- | --- | --- |"]
+    for check in record["checks"]:
+        result = "통과" if not check["exit"] else f"실패 (exit {check['exit']})"
+        out.append(f"| {target} | `{check['command'].replace('|', '/')}` | {result} |")
+    if record.get("skip_checks"):
+        out.append(f"| {target} | 설정 검사 명령 | 미실행: 명시적으로 건너뜀 (--skip-checks) |")
+    elif not record["checks"]:
+        out.append(f"| {target} | 설정 검사 명령 | 미실행: 설정에 없음 (checks.commands) |")
+    out += [f"| `{record['head']}` PR head | CI | 미실행: PR을 올린 뒤 확인 |", ""]
     if not review.get("revision"):
-        out.append("- 리뷰 JSON의 SHA는 제공되지 않아 일치를 확인하지 않았어요.")
+        out.append("- 리뷰 JSON의 SHA는 제공되지 않아 리뷰한 커밋과의 일치를 확인하지 않았어요.")
     if record.get("dirty"):
         out.append("- 추적 파일에 커밋되지 않은 변경이 있는 상태에서 확인했어요.")
-    if record.get("skip_checks"):
-        out.append("- 설정 검사 명령: 명시적으로 건너뜀 (--skip-checks)")
-    elif not record["checks"]:
-        out.append("- 설정 검사 명령: 없음 (checks.commands)")
-    out += ["- 남은 검증·제약:"]
-    out += [f"  - {entry}" for entry in review.get("verification_limits", [])] or ["  - 별도 한계 기록 없음 (전체 검증 완료를 뜻하지 않아요)."]
     if review.get("integrations"):
-        out += ["- 연동 버전/환경/결과:"] + [f"  - {entry}" for entry in review["integrations"]]
+        out += ["- 연동한 버전 조합·환경·결과:"] + [f"  - {entry}" for entry in review["integrations"]]
+    out += ["- 남은 확인:"]
+    out += [f"  - {entry}" for entry in review.get("verification_limits", [])]
+    out += ["  - 이 head의 PR CI, 병합 후 커밋의 CI. 로컬 통과는 둘 다를 뜻하지 않아요."]
     out += ["", "## 증거", ""] + ([f"- {entry}" for entry in review.get("evidence", [])] or ["- 없음"])
     follows = ", ".join(f"#{number}" for number in review.get("follows", [])) or "없음"
     out += ["", "## 이어지는 PR", "", f"- 후속 수정 대상: {follows} <!-- gate:follows -->"]
@@ -878,8 +1052,29 @@ def paths_report(repo, cfg):
         print(f"- {cls}: {count}개 ({count * 100 // total}%)")
     print("파일 하나의 분류예요. PR 등급은 그 PR이 건드린 파일 전부와 크기로 정해져요.")
     data = (".properties", ".json", ".csv", ".txt", ".xml", ".yml", ".yaml", ".toml", ".lock", ".svg")  # 코드가 아닌 것
+    # 테스트 실행기(runtests.cpp)처럼 이름에 test가 들었는데 낱말 규칙에 안 걸리는 코드. 놓치면 '테스트 변경이 없음'이라고 잘못 적는다.
+    named = sorted(name for names in groups.values() for name in names
+                   if "test" in name.lower() and not is_test(name, cfg) and not name.lower().endswith(data + DOC_SUFFIXES)
+                   and not any(pattern.match(name) for pattern in cfg.exempt))
+    if named:
+        print("", f"**이름에 test가 들었지만 테스트로 보지 않는 파일: {len(named)}개**", "", sep="\n")
+        print("\n".join(f"- {code(name, 90)}" for name in named[:20]) + (f"\n- 외 {len(named) - 20}개" if len(named) > 20 else ""))
+        print("테스트 실행기나 테스트 스크립트라면 설정의 `paths.tests`에 적으세요. 그래야 이 파일만 바뀐 PR을 '테스트 변경이 없음'으로 "
+              "적지 않아요. 조건부 허용 통로도 이 파일을 테스트로 보고 크기 한도에서 빼니, 정말 테스트인 것만 적으세요.")
+    if cfg.with_tests:
+        # 조건부 통로는 새 테스트 파일을 CI가 이름으로 찾는 곳에 있을 때만 근거로 센다. 그 범위를 눈으로 확인하게 한다.
+        tests = sorted(name for names in groups.values() for name in names if is_test(name, cfg))
+        outside = [name for name in tests if not any(pattern.match(name) for pattern in cfg.discovered)]
+        print("", f"**새 테스트 파일을 조건부 통로의 근거로 세는 곳(`paths.discovered_tests`): 테스트 파일 {len(tests)}개 중 "
+              f"{len(tests) - len(outside)}개**", sep="\n")
+        if outside:
+            print("밖에 있는 테스트 파일 예: " + ", ".join(code(name, 70) for name in outside[:5])
+                  + (f" 외 {len(outside) - 5}개" if len(outside) > 5 else ""))
+        print("여기 밖에서 새로 생긴 테스트 파일은 근거로 세지 않아요(이미 있던 테스트 파일에 더한 줄은 세요). CI가 이름으로 찾아 "
+              "돌리는 곳만 적으세요(예: Maven `src/test/java/**/*Test.java`, pytest `tests/**/test_*.py`). 워크플로나 빌드 "
+              "파일에 하나씩 등록해야 도는 테스트는 적지 않아요.")
     lane = [name for (cls, _), names in groups.items() if cls == "conditional" for name in names
-            if not is_test(name) and not name.lower().endswith(data)]
+            if not is_test(name, cfg) and not name.lower().endswith(data)]
     found = []
     for name in lane:
         path = Path(repo, name)
@@ -933,12 +1128,21 @@ def sweep(repo, cfg, *, merge):
         result = classify(pr, cfg)
         ci = ci_status(repo, pr["head"])
         action = ""
-        if merge and result["tier"] == "auto" and ci == "passed":
-            done = gh(pull_endpoint(repo, pr["number"]) + "/merge", method="PUT",
-                      data={"sha": pr["head"], "merge_method": cfg.method})
-            action = "머지함" if (done or {}).get("merged") else "머지 실패"
+        if result["tier"] == "auto" and pr["base_ref"] != pr.get("default_branch"):
+            action = "기본 브랜치로 가는 PR이 아님"  # 설정은 기본 브랜치의 규칙이다
+        elif result["tier"] == "auto" and ci != "passed":
+            action = f"CI {ci}"
         elif result["tier"] == "auto":
-            action = "머지 가능" if ci == "passed" else f"CI {ci}"
+            ready, _ = merge_ready(repo, pr, ci)
+            fresh = refreshed(repo, pr) if merge and ready else None
+            if not ready:
+                action = "변경 요청 있음"
+            elif not merge:
+                action = "머지 가능"
+            elif not fresh or fresh["state"] != "open" or fresh["draft"] or classify(fresh, cfg)["tier"] != "auto":
+                action = "머지 직전에 바뀌어 건너뜀"
+            else:
+                action = "머지함" if merge_now(repo, fresh, cfg)[0] else "머지 실패"
         why = (result["reasons"] + result["blockers"])[0]
         rows.append((result["tier"], pr["number"], pr["title"], ci, why, action))
     order = {"critical": 0, "review": 1, "auto": 2}
@@ -988,6 +1192,11 @@ def main(argv=None):
     ci.add_argument("number", type=int)
     ci.add_argument("--head", required=True)
     ci.add_argument("--post", action="store_true")
+    mg = add("merge", "병합 워크플로용. head가 이 커밋인 PR을 다시 분류해서, enforce이고 auto이며 CI가 모두 통과했으면 "
+                      "머지한다 (--post: 라벨, 코멘트, 머지를 실제로 한다)")
+    mg.add_argument("repo")
+    mg.add_argument("--head", required=True)
+    mg.add_argument("--post", action="store_true")
     sw = add("sweep", "열린 PR을 등급별로 나열한다 (--merge: auto이고 CI가 통과한 PR을 머지)")
     sw.add_argument("--repo", required=True)
     sw.add_argument("--merge", action="store_true")
@@ -1001,10 +1210,14 @@ def main(argv=None):
             return 0
         if args.action in ("local", "preflight"):
             cfg = load_config(args.config) if args.config else load_config_at(args.repo, args.base, default_config)
-        elif args.action == "ci":
-            cfg = load_config(args.config or Path(__file__).resolve().parent / "config.toml")
+        elif args.action in ("ci", "merge"):
+            path = Path(args.config or Path(__file__).resolve().parent / "config.toml")
             ref = os.environ.get("PR_GATE_REF", "")
-            if ref and not args.config and "없음" not in cfg.source:
+            if ref and not path.is_file():
+                # 워크플로가 설정을 받지 못했다. 기본값으로 분류하면 저장소의 규칙과 다른 등급이 붙으니 멈춘다.
+                raise GateError(f"기본 브랜치({ref[:7]})의 config.toml이 없어요. 기본값으로 분류하지 않고 멈춰요.")
+            cfg = load_config(path)
+            if ref and not args.config:
                 # 워크플로가 받아 온 사본이다. 러너의 임시 경로 대신 어느 커밋의 설정인지 적는다.
                 cfg.source = f"{default_config}@{ref[:7]}"
         else:
@@ -1023,6 +1236,8 @@ def main(argv=None):
             return 0 if record["passed"] else 1
         elif args.action == "ci":
             run_ci(args.repo, args.number, args.head, cfg, post=args.post)
+        elif args.action == "merge":
+            run_merge(args.repo, args.head, cfg, post=args.post)
         elif args.action == "sweep":
             sweep(args.repo, cfg, merge=args.merge)
     except GateError as error:
