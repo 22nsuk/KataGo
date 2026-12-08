@@ -15,14 +15,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Check probe lifecycle and final-report regressions
-        run: python3 -m unittest discover -s python -p test_probe_kg_root_reuse.py -v
-      - name: Check Fox verifier optimization-mode rejection
-        run: python3 -m unittest discover -s python -p test_fox_sgf_filter_validation.py -v
-      - name: Check expected-output comparator and its rules
-        run: python3 -m unittest discover -s python -p test_kg_expected_outputs.py -v
-      - name: Check the local test runner and the units it reads from the test scripts
-        run: python3 -m unittest discover -s python -p test_kg_local_tests.py -v
+      # Every python/test_*.py runs, found by name (python/kg_python_tests.py), so a new test needs no step here.
+      - name: Check the Python unit tests (python/test_*.py with a unittest.TestCase)
+        run: python3 python/kg_python_tests.py unit
       - name: Install native CPU prerequisites
         run: sudo apt-get update -qq && sudo apt-get install -y libeigen3-dev zlib1g-dev libzip-dev ninja-build ccache
       - name: Cache C++ compilation
@@ -72,28 +67,8 @@ jobs:
             < tests/gtp/setparamserrors.txt \
             > "$RUNNER_TEMP/gtp-setparamserrors.stdout" 2> "$RUNNER_TEMP/gtp-setparamserrors.stderr"
           diff -u tests/results/gtp/setparamserrors.txt.stdout "$RUNNER_TEMP/gtp-setparamserrors.stdout"
-      - name: Check real NN startup, benchmark barriers, and respawns
-        run: python3 python/test_nn_startup.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/nn-startup-proof"
-      - name: Check Fox SGF exclusion, output, and accounting
-        run: python3 python/test_fox_sgf_filter.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/fox-filter-proof"
-      - name: Check training-data worker limits and empty input
-        run: python3 python/test_training_data_workers.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/training-workers-proof"
-      - name: Check SGF winners in training-data targets
-        run: python3 python/test_training_data_results.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/training-results-proof"
-      - name: Check training-data metadata error isolation and buffered output
-        run: python3 python/test_training_data_metadata.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/training-metadata-proof"
-      - name: Check samplesgfs error isolation, source filenames, and saved positions
-        run: python3 python/test_samplesgfs.py --engine "$RUNNER_TEMP/kg-build/katago" --output "$RUNNER_TEMP/samplesgfs-proof"
-      - name: Check GTP move filtering for both colors and analysis formats
-        run: python3 python/test_gtp_analysis_filter.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/analysis-filter-proof"
-      - name: Check GTP parameter discovery, updates, and exact state restoration
-        run: python3 python/test_gtp_parameter_commands.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/parameter-commands-proof"
-      - name: Check GTP resignation history by color, move, and komi
-        run: python3 python/test_gtp_resignation.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/resignation-proof"
-      - name: Check friendly-pass time budgets, cancellation, and accounting
-        run: python3 python/test_gtp_friendly_pass.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/friendly-pass-proof"
-      - name: Check move-delay cancellation and normal pacing
-        run: python3 python/test_gtp_move_delay.py --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/move-delay-proof"
+      - name: Check the Python engine tests (python/test_*.py that take --engine)
+        run: python3 python/kg_python_tests.py engine --engine "$RUNNER_TEMP/kg-build/katago" --model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz --output "$RUNNER_TEMP/python-tests"
       - name: Check both colors, threads, ownership, and root visit caps
         run: |
           for player in B W; do
@@ -108,17 +83,7 @@ jobs:
           name: root-reuse-proof
           path: |
             ${{ runner.temp }}/kg-proof/
-            ${{ runner.temp }}/fox-filter-proof/
-            ${{ runner.temp }}/training-workers-proof/
-            ${{ runner.temp }}/training-results-proof/
-            ${{ runner.temp }}/training-metadata-proof/
-            ${{ runner.temp }}/samplesgfs-proof/
-            ${{ runner.temp }}/analysis-filter-proof/
-            ${{ runner.temp }}/parameter-commands-proof/
-            ${{ runner.temp }}/resignation-proof/
-            ${{ runner.temp }}/friendly-pass-proof/
-            ${{ runner.temp }}/move-delay-proof/
-            ${{ runner.temp }}/nn-startup-proof/
+            ${{ runner.temp }}/python-tests/
             ${{ runner.temp }}/kg-runtests.log
             ${{ runner.temp }}/kg-runoutputtests.log
             ${{ runner.temp }}/kg-expected-outputs.diff

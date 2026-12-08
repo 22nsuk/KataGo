@@ -214,12 +214,19 @@ python3 -B -m unittest discover -s scripts -p test_windows_cuda_bundle.py -v
 상태 출력 없는 성공과 선택된 검사의 실패·취소·생략·결과 누락을 거부하는지 검사합니다.
 이 로컬 검사는 실제 플랫폼 CI 실행이나 중단 중 수행하지 않은 ONNX 검증을 대신하지 않습니다.
 
+Root 검사 job은 `python/test_*.py`를 이름으로 찾아 모두 실행합니다(`python/kg_python_tests.py`).
+`unittest.TestCase`를 정의한 파일은 엔진 빌드 전에, `--engine`을 받는 스크립트는 빌드한 Eigen 엔진과
+저장소의 테스트 모델로 실행하고 결과를 `root-reuse-proof` 아티팩트의 `python-tests/<파일 이름>`에
+남깁니다. 새 테스트는 워크플로에 단계를 더하지 않아도 실행됩니다. 둘 중 어느 쪽인지 알 수 없는 파일이
+있거나 찾은 테스트가 없으면 실패하며, 한 파일이 실패해도 나머지를 끝까지 실행한 뒤 실패를 모아 보고합니다.
+어떤 파일이 어떻게 실행되는지는 `python3 python/kg_python_tests.py --list`로 확인합니다.
+
 NN 초기화 회귀는 실제 Eigen 모델로 `benchmarknn`의 NN 작업 스레드 1개·4개를 실행해
 준비 완료와 측정 시작 장벽을 통과하는지 확인합니다. 이어 같은 `benchmark` 프로세스에서
 검색 스레드 수를 1→4→2로 바꾸어 NN 작업 스레드 종료·재생성 후에도 실제 탐색이 완료되는지
 검사합니다. 각 실행은 120초로 제한하며 실패·시간 초과 시 로그를 보존하고, 모두 통과한
 경우에만 엔진·모델 해시를 포함한 결과를 기록합니다. 증거는 `root-reuse-proof`의
-`nn-startup-proof`에 보관합니다. 이는 공통 시작·재시작 경로의 CPU 검증이며 cuDNN의
+`python-tests/test_nn_startup`에 보관합니다. 이는 공통 시작·재시작 경로의 CPU 검증이며 cuDNN의
 다중 GPU 초기화 문제를 실제 GPU에서 재현·해소했음을 뜻하지 않습니다.
 
 ```sh
@@ -254,7 +261,7 @@ WRN/PDA 하한·상한, 음의 0, 17자리 소수, 작은 지수 표기의 설�
 벗어난 double 값 4개는 다른 유효 설정과 함께 요청해도 전체 갱신이 거부되어야 합니다.
 명시적 0, GTP에서 무시되는 indexed 키, 잘못된 명령과 거부된 setter의 상태 보존도 검사합니다.
 기존 probe의 프로세스 종료·로그 검증을 재사용하며,
-CI의 `root-reuse-proof` 아티팩트에 `parameter-commands-proof` 결과를 함께 보관합니다.
+CI의 `root-reuse-proof` 아티팩트에 `python-tests/test_gtp_parameter_commands` 결과를 함께 보관합니다.
 
 ```sh
 python3 python/test_gtp_parameter_commands.py --engine build-eigen/katago \
@@ -280,7 +287,7 @@ python3 python/test_gtp_resignation.py --engine build-eigen/katago \
 
 설정과 GTP·stderr 로그를 실패 시에도 보존하며, 전체 검사와 정상 종료가 확인된 뒤에만
 엔진·모델 해시를 포함한 `result.json`을 기록합니다. CI의 `root-reuse-proof` 아티팩트에
-`resignation-proof` 결과를 함께 보관합니다.
+`python-tests/test_gtp_resignation` 결과를 함께 보관합니다.
 
 SGF 결과 회귀는 불완전 기보의 흑승·백승 표기가 실제 학습 목표에 반영되는지 검사합니다.
 점수 기보는 다음 차례가 흑인 경우와 백인 경우를 각각 정상 흑승·백승 기보 사이에 넣어
@@ -296,7 +303,7 @@ python3 python/test_training_data_results.py --engine build-eigen/katago \
 ```
 
 이 검사는 기존 네이티브 CI 단계에서 실행하며, 설정·기보·프로세스 로그와 결과를
-`root-reuse-proof` 아티팩트의 `training-results-proof`에 보관합니다.
+`root-reuse-proof` 아티팩트의 `python-tests/test_training_data_results`에 보관합니다.
 
 학습 데이터 메타데이터 회귀는 정상 흑승 기보, 불량 기보, 정상 백승 기보를 순서대로
 처리하고, 불량 기보를 건너뛴 뒤 두 정상 기보의 60개 행이 각각 한 번씩 NPZ에 보존되는지
