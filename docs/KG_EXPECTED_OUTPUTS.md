@@ -121,7 +121,7 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 | `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다. NN 평가 횟수는 Eigen에서는 가리지 않습니다. 포크 fixture가 Eigen 출력이고 Eigen에서는 이 횟수가 그대로 나오기 때문입니다(`analysis/outofturnhandicap.txt.stderr`의 13줄). Eigen으로 다시 만든 업스트림 출력 가운데 이 마스크 덕에 통과하던 것은 없었습니다 |
 | `build.distributed-*` | `BUILD_DISTRIBUTED=0` 빌드에서 안 나오는 1줄(`runOutputTests.txt`)과 `cmd/contribute_help.stdout`을 다룹니다 |
 | `stale.gtp-basic-search-debug` | 포크 탓으로 낡은 `gtp/basic.txt.{stderr,log}`를 커밋본 비교에서 뺍니다 |
-| `models.require-big-models` | 모델이 없어 못 만든 파일을 건너뜁니다 |
+| `models.require-big-models` | 로컬 실행 기록에서 모델이 없어 해당 명령을 생략한 것으로 확인된 파일만 건너뜁니다 |
 | `upstream.orphan-v100-files`, `upstream.orphan-bookhtml-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개와, `runoutputtests`가 더는 쓰지 않는 업스트림 book 페이지 16개를 비교하지 않습니다 |
 | `backend.eigen-canonical-fixtures` | Eigen이 아닌 백엔드에서는 포크 fixture를 커밋본과 비교하지 않습니다 |
 | `toolchain.eigen-float-rounding` | Eigen으로 다시 만든 포크 fixture 4개의 NN 수치가 끝자리에서 달라도 되게 합니다(위 "Eigen 수치의 끝자리") |
@@ -150,6 +150,9 @@ python3 python/kg_expected_outputs.py compare --mode vs-committed --backend eige
 `DIFFERENT`, `MISSING`, `UNTRACKED` 가운데 하나이고, `DIFFERENT`, `MISSING`, `UNTRACKED`가 실패입니다.
 `--trees`는 커밋본이 없는 파일(`*.log` 등)을 `NOT-COMMITTED`로 알리기만 합니다. `--git-changes`는
 git이 무시하는 파일은 보지 않고, 커밋되지도 무시되지도 않은 새 파일을 `UNTRACKED`로 실패시킵니다.
+모델 의존 파일도 실행 기록 없이 직접 비교하면 누락을 `MISSING`으로 판정합니다. 모델이 없는 실행은
+[로컬 테스트 실행기](KG_LOCAL_TESTS.md)의 `run`·`pair`·`compare`로 확인합니다.
+`skip-vs-committed`는 내용 차이만 허용하며, 알려진 orphan을 제외하는 `ignore-file` 규칙은 유지합니다.
 
 `gpu.*` 목록은 2026-12-06에 `8f1862b1`과 이 변경을 합친 트리로 한 PC에서 측정했습니다.
 CUDA는 RTX 4090(WSL, CUDA 12.0, cuDNN 9.19)이고, Eigen은 Ubuntu 24.04·gcc 13.3 빌드(AVX2 없음)입니다.
@@ -183,6 +186,22 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
    `compare ... --git-changes cpp/tests/results`로 판정합니다. 원본 차이는
    `git diff -- cpp/tests/results`로 봅니다. `run-fixtures`는 추적 파일을 덮어쓰므로 작업 중인
    트리가 아니라 깨끗한 사본에서 돌립니다.
+5. SGF 입력을 추가·삭제·이름 변경하면 `runOutputTests.txt`의 SGF 목록도 확인합니다. 깨끗한 사본의
+   `cpp/`에서 CI의 `Check native invariants`와 `Check committed outputs that do not depend on the GPU`
+   단계와 같이 `runoutputtests` stdout을 따로 저장하고, `run-fixtures` 뒤 다음 명령으로 비교합니다
+   (book 페이지도 CI처럼 먼저 비웁니다). 같은 입력 트리로 돌린 두 빌드의 `pair`만으로는 커밋된 목록의
+   누락을 잡을 수 없습니다.
+
+   ```sh
+   rm -r tests/results/bookhtml
+   "$KATAGO" runoutputtests > "$RUNNER_TEMP/kg-runoutputtests.log"
+   python3 ../python/kg_expected_outputs.py run-fixtures --katago "$KATAGO"
+   python3 ../python/kg_expected_outputs.py compare --mode vs-committed --backend eigen --build-distributed 0 \
+       --pair tests/results/runOutputTests.txt tests/results/runOutputTests.txt "$RUNNER_TEMP/kg-runoutputtests.log" \
+       --git-changes tests/results
+   ```
+
+   여기서 `KATAGO`는 Eigen 빌드의 실행 파일 절대 경로, `RUNNER_TEMP`는 사본 밖의 임시 폴더입니다.
 
 ## 업스트림을 병합할 때
 

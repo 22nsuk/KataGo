@@ -62,10 +62,10 @@ class CompareTest(unittest.TestCase):
         self.files = TempFiles()
         self.addCleanup(self.files.dir.cleanup)
 
-    def compare(self, rules, key, expected, actual, mode='vs-committed', env=None):
+    def compare(self, rules, key, expected, actual, mode='vs-committed', env=None, **kwargs):
         exp = self.files.write('exp/' + key, expected) if expected is not None else None
         act = self.files.write('act/' + key, actual) if actual is not None else None
-        return kg.compare_one(rules, mode, env or kg.Env(), key, exp, act)
+        return kg.compare_one(rules, mode, env or kg.Env(), key, exp, act, **kwargs)
 
     def test_build_distributed_line_is_dropped_only_for_builds_without_it(self):
         rules = minimal_rules({'id': 'b', 'kind': 'build-config', 'modes': ['vs-committed'],
@@ -108,10 +108,48 @@ class CompareTest(unittest.TestCase):
     def test_missing_outputs(self):
         rules = minimal_rules({'id': 'm', 'kind': 'missing-input', 'modes': ['vs-committed'],
                                'files': ['tests/results/big.txt'], 'action': 'skip-if-missing-models'})
-        self.assertEqual(self.compare(rules, 'tests/results/big.txt', '1\n', None).status, 'SKIPPED')
+        self.assertEqual(self.compare(rules, 'tests/results/big.txt', '1\n', None).status, 'MISSING')
+        self.assertEqual(self.compare(rules, 'tests/results/big.txt', '1\n', None,
+                                      actual_model_skipped=True).status, 'SKIPPED')
         self.assertEqual(self.compare(rules, 'tests/results/big.txt', '1\n', '2\n').status, 'DIFFERENT')
         self.assertEqual(self.compare(rules, 'tests/results/small.txt', '1\n', None).status, 'MISSING')
         self.assertEqual(self.compare(rules, 'tests/results/new.log', None, '1\n').status, 'NOT-COMMITTED')
+
+    def test_model_skip_is_per_absent_side(self):
+        key = 'tests/results/big.txt'
+        rules = minimal_rules({'id': 'm', 'kind': 'missing-input', 'modes': ['base-vs-head'],
+                               'files': [key], 'action': 'skip-if-missing-models'})
+        for expected, actual, bs, hs, status in (
+                ('x', None, False, False, 'MISSING'),
+                ('x', None, False, True, 'SKIPPED'),
+                (None, 'x', False, False, 'MISSING'),
+                (None, 'x', True, False, 'SKIPPED'),
+                (None, None, True, False, 'MISSING'),
+                (None, None, False, True, 'MISSING'),
+                (None, None, True, True, 'SKIPPED'),
+                ('x', 'y', True, True, 'DIFFERENT')):
+            with self.subTest(expected=expected, actual=actual, bs=bs, hs=hs):
+                self.assertEqual(self.compare(rules, key, expected, actual, mode='base-vs-head',
+                                              expected_model_skipped=bs, actual_model_skipped=hs).status, status)
+
+    def test_content_skip_does_not_hide_missing_output(self):
+        key = 'tests/results/gpu.txt'
+        rules = minimal_rules({'id': 'gpu', 'kind': 'gpu', 'modes': ['vs-committed'],
+                               'files': [key], 'action': 'skip-vs-committed'})
+        self.assertEqual(self.compare(rules, key, 'x', None).status, 'MISSING')
+        self.assertEqual(self.compare(rules, key, 'x', 'y').status, 'SKIPPED')
+
+    def test_missing_big_model_output_cli(self):
+        key = 'tests/results/runSearchTestsV9B40.txt'
+        expected = self.files.write('expected', 'baseline\n')
+        actual = self.files.root / 'missing'
+        for mode in ('vs-committed', 'base-vs-head', 'base-vs-head-cross-machine'):
+            with self.subTest(mode=mode):
+                proc = subprocess.run([sys.executable, str(REPO / 'python/kg_expected_outputs.py'),
+                                       'compare', '--mode', mode, '--pair', key, str(expected), str(actual)],
+                                      capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertRegex(proc.stdout, r'MISSING +tests/results/runSearchTestsV9B40\.txt')
 
     def test_trailing_newline_counts(self):
         rules = minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['nothing'],

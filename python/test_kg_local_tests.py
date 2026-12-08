@@ -89,6 +89,18 @@ class RepositoryScriptsTest(unittest.TestCase):
                                             if f'runcmdtests.sh:{number}' not in CMDTESTS_LEFT_OUT])
         self.assertEqual(unit.commands, [f'bash {lt.shebang_flags(original, "runcmdtests.sh")} {name}'])
         self.assertEqual(unit.results, 'committed')
+        self.assertEqual(unit.outputs, [])
+        # Every current downloaded-model line has two redirected streams and a logFile.
+        expected = sorted(f'tests/results/{stem}.{ext}'
+                          for stem in ('gtp/genmoveanalyze', 'gtp/searchcancellable', 'gtp/humansl', 'gtp/humansl2',
+                                       'analysis/humansl_sidetomove') for ext in ('stdout', 'stderr'))
+        expected += sorted(f'tests/results/{stem}.log'
+                           for stem in ('gtp/genmoveanalyze', 'gtp/searchcancellable', 'gtp/humansl', 'gtp/humansl2',
+                                        'analysis/humansl_sidetomove.txt'))
+        self.assertEqual(unit.model_skipped_outputs, sorted(expected))
+        with_models = lt.cmdtests_unit(lt.CPP_DIR, lambda path: True)
+        self.assertEqual(with_models.outputs, sorted(expected))
+        self.assertEqual(with_models.model_skipped_outputs, [])
 
     def test_runoutputtests_is_a_core_unit_that_writes_the_book_pages(self):
         unit = self.units('eigen')['runOutputTests']
@@ -275,7 +287,7 @@ case "$1" in
       *) echo ": backend thread 0: Model version 11"; echo ": backend thread 1: Model version 11" ;;
     esac
     echo "closest margin 1" ;;
-  runsearchtestsv8) echo "@VARIANT@$*"; echo "searched" >&2 ;;
+  runsearchtestsv8|runsearchtestsv9) echo "@VARIANT@$*"; echo "searched" >&2 ;;
   runnnevalcanarytests) echo "$*" ;;
   *) echo "unknown $1" >&2; exit 3 ;;
 esac
@@ -288,7 +300,10 @@ FAKE_RULES = {
                                 'numeric-tolerance')},
     'rules': [
         {'id': 'models', 'kind': 'k', 'modes': ['vs-committed', 'base-vs-head'], 'action': 'skip-if-missing-models',
-         'files': ['tests/results/gtp/big.stdout', 'tests/results/gtp/big.stderr'], 'reason': 'r', 'evidence': 'e'},
+         'files': ['tests/results/gtp/big.stdout', 'tests/results/gtp/big.stderr', 'tests/results/runSearchTestsV9B40.txt'],
+         'reason': 'r', 'evidence': 'e'},
+        {'id': 'gpu', 'kind': 'k', 'modes': ['vs-committed'], 'action': 'skip-vs-committed',
+         'files': ['tests/results/runSearchTestsV8.txt'], 'reason': 'r', 'evidence': 'e'},
         {'id': 'order', 'kind': 'k', 'modes': ['base-vs-head'], 'action': 'drop-lines', 'line_regex': 'backend thread',
          'files': ['tmp/nnreference_results/*.log'], 'reason': 'r', 'evidence': 'e'},
     ],
@@ -390,6 +405,8 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue(units['runSearchTestsV8']['substituted'])
         self.assertEqual(units['runSearchTestsV8']['duplicates'], ['runsearchtestslimited.sh:2'])
         self.assertEqual(units['runcmdtests']['left_out'], ['runcmdtests.sh:5'])
+        self.assertEqual(units['runcmdtests']['model_skipped_outputs'],
+                         ['tests/results/gtp/big.stderr', 'tests/results/gtp/big.stdout'])
         self.assertEqual(units['runcmdtests']['deleted'], ['tests/results/gtp/big.stdout'])
         self.assertEqual(units['runNNCanaryTests']['katago_runs'], 2)
         self.assertEqual((out / 'eigen/results/runNNCanaryTests.txt').read_text(),
@@ -397,13 +414,78 @@ class EndToEndTest(unittest.TestCase):
         self.assertTrue((out / 'eigen/extra/tmp/nnreference_results/m.log').is_file())
         self.assertFalse((out / 'eigen/work').exists() and any((out / 'eigen/work').iterdir()))
         report = (out / 'compare-committed.txt').read_text()
-        self.assertIn('SKIPPED 1', report)  # gtp/big.stdout, for want of its model
+        self.assertIn('SKIPPED 2', report)  # gtp/big.stdout (missing model), runSearchTestsV8.txt (content skip)
         self.assertNotIn('DIFFERENT', report)
         run = json.loads((out / 'run.json').read_text())
         self.assertEqual(run['source_tree_changed'], {})
         self.assertEqual(run['limits'], {'cpu': min(8, os.cpu_count() or 1)})
         history = json.loads((out.parent / 'durations.json').read_text())
         self.assertIn('runSearchTestsV8', history['eigen'])
+
+    def test_compare_missing_search_outputs_fails_before_rules(self):
+        self.tree.write('models/big.bin.gz', 'model\n')
+        self.tree.write('tests/results/runSearchTestsV9B40.txt',
+                        'runsearchtestsv9 models/big.bin.gz true true false\n')
+        out = self.root / 'out' / 'pair'
+        proc = self.runner('pair', '--base', str(self.base), '--head', str(self.base), '--cpp', str(self.tree.cpp),
+                           '--out', str(out), '--bundles', 'search')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        clean = self.runner('compare', '--committed', str(out / 'head'))
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+
+        (out / 'head/eigen/results/runSearchTestsV8.txt').unlink()
+        (out / 'head/eigen/results/runSearchTestsV9B40.txt').unlink()
+        committed = self.runner('compare', '--committed', str(out / 'head'))
+        self.assertEqual(committed.returncode, 2, committed.stdout + committed.stderr)
+        for name in ('runSearchTestsV8.txt', 'runSearchTestsV9B40.txt'):
+            self.assertRegex(committed.stdout, rf'MISSING +tests/results/{name}')
+
+        one_side = self.runner('compare', str(out / 'base'), str(out / 'head'))
+        self.assertEqual(one_side.returncode, 2, one_side.stdout + one_side.stderr)
+        self.assertRegex(one_side.stdout, r'MISSING +tests/results/runSearchTestsV9B40\.txt')
+        (out / 'base/eigen/results/runSearchTestsV9B40.txt').unlink()
+        both_sides = self.runner('compare', str(out / 'base'), str(out / 'head'))
+        self.assertEqual(both_sides.returncode, 2, both_sides.stdout + both_sides.stderr)
+        self.assertRegex(both_sides.stdout, r'MISSING +tests/results/runSearchTestsV9B40\.txt.*base and head')
+
+    def test_compare_distinguishes_skipped_and_missing_cmdtest_outputs(self):
+        # A rule for an eligible file alone does not prove that its line was omitted.
+        rules = json.loads(self.rules.read_text())
+        rules['rules'][0]['files'].append('tests/results/gtp/basic.stdout')
+        self.rules.write_text(json.dumps(rules), encoding='utf-8')
+        out = self.root / 'out' / 'run'
+        proc = self.runner('run', '--katago', str(self.base), '--cpp', str(self.tree.cpp), '--out', str(out),
+                           '--only', 'runcmdtests')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # Adding the model after the run does not change which command actually ran.
+        self.tree.write('models/big.bin.gz', 'model\n')
+        clean = self.runner('compare', '--committed', str(out))
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        self.assertIn('SKIPPED 1', clean.stdout)
+        (out / 'eigen/results/gtp/basic.stdout').unlink()
+        missing = self.runner('compare', '--committed', str(out))
+        self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
+        self.assertRegex(missing.stdout, r'MISSING +tests/results/gtp/basic\.stdout')
+        self.assertIn('SKIPPED 1', missing.stdout)  # only big.stdout was genuinely omitted
+
+    def test_executed_model_command_must_write_declared_log(self):
+        # The fake GTP command exits successfully without creating its configured logFile.
+        script = self.tree.cpp / 'runcmdtests.sh'
+        script.write_text(script.read_text().replace('-model models/big.bin.gz',
+                          '-model models/big.bin.gz -override-config "logFile=tests/results/gtp/big.log"'),
+                          encoding='utf-8')
+        self.tree.write('models/big.bin.gz', 'model\n')
+        rules = json.loads(self.rules.read_text())
+        rules['rules'][0]['files'].append('tests/results/gtp/big.log')
+        self.rules.write_text(json.dumps(rules), encoding='utf-8')
+        out = self.root / 'out' / 'pair'
+        proc = self.runner('pair', '--base', str(self.base), '--head', str(self.base), '--cpp', str(self.tree.cpp),
+                           '--out', str(out), '--only', 'runcmdtests')
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('did not write tests/results/gtp/big.log', proc.stdout)
+        again = self.runner('compare', str(out / 'base'), str(out / 'head'))
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+        self.assertRegex(again.stdout, r'MISSING +tests/results/gtp/big\.log.*base and head')
 
     def test_a_committed_page_no_longer_written_fails(self):
         self.tree.write('tests/results/bookhtml/old.html', 'page\n')
