@@ -4,11 +4,12 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, edited]
 
 # edited는 본문 수정이에요. 작성자가 PR 템플릿의 "민감한 곳"을 나중에 체크하면 다시 분류해요.
+# 이 워크플로는 라벨과 코멘트만 달고 머지하지 않아요. enforce에서 auto PR의 머지는 병합 워크플로(pr-risk-gate-merge.yml)가
+# 기본 브랜치의 파일로 다시 판정해서 해요.
 # 이벤트는 install.py가 골라요(바꾸려면 install.py --event).
 #   pull_request_target  기본 브랜치의 워크플로로 돌아요. PR이 이 파일을 고쳐도 그 PR의 판정에 쓰이지 않아요.
 #                        공개 저장소에서는 GitHub이 기본으로 막아요(2026-12-02부터). Settings → Actions → Policies에서 허용해야 해요.
-#   pull_request         어디서나 돌지만 이 파일은 PR 쪽 사본이에요. 그래서 라벨과 코멘트까지만 하고 자동 머지는 켜지 않아요.
-#                        포크에서 온 PR은 토큰이 읽기 전용이라 라벨 대신 실행 요약에 적어요.
+#   pull_request         어디서나 돌지만 이 파일은 PR 쪽 사본이에요. 포크에서 온 PR은 토큰이 읽기 전용이라 라벨 대신 실행 요약에 적어요.
 # 어느 쪽이든 gate.py와 config.toml은 기본 브랜치의 것을 API로 받아 쓰고, 어떤 코드도 체크아웃하지 않아요.
 permissions:
   contents: read
@@ -49,5 +50,6 @@ jobs:
               *) echo "$problem" >&2; exit 1 ;;
             esac
           fi
-          fetch config.toml || { rm -f "$dir/config.toml"; echo "::warning::config.toml을 받지 못해 기본값으로 분류해요."; }
+          # 설정을 못 받으면 멈춰요. 기본값으로 분류하면 저장소의 규칙과 다른 등급이 붙어요.
+          fetch config.toml || { echo "::error::기본 브랜치의 .github/pr-risk-gate/config.toml을 받지 못했어요."; exit 1; }
           PR_GATE_REF="$sha" python3 -I "$dir/gate.py" ci "$GITHUB_REPOSITORY" "$PR_NUMBER" --head "$PR_HEAD" --post

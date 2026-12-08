@@ -4,6 +4,7 @@ PyYAML is pinned in the lightweight plan job. BaseLoader avoids YAML 1.1 treatin
 GitHub's `on` key as a boolean. This is not a replacement for actionlint or CI.
 """
 import ast
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def load(path):
     return yaml.load((ROOT / path).read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+
+
+def python_tests(mode=None):
+    """The python/test_*.py files the CI runner finds by name, by how it runs them (unit, engine, unknown)."""
+    spec = importlib.util.spec_from_file_location('kg_python_tests', ROOT / 'python/kg_python_tests.py')
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    found = {key: [path.name for path in paths] for key, paths in runner.discover().items()}
+    return found[mode] if mode else found
 
 
 def shell_commands(script):
@@ -263,17 +273,41 @@ class PolicyTests(unittest.TestCase):
         self.assertLess(native.index('rm -r tests/results/bookhtml'),
                         min(i for i, command in enumerate(native) if ' runoutputtests ' in command))
         self.assertNotIn('[ -s ', check['run'])
-        self.assertIn('test_kg_expected_outputs.py', ' '.join(step.get('run', '') for step in steps))
+        # The runner finds python/test_kg_expected_outputs.py by name (test_root_reuse_runs_every_python_test_by_name).
+        self.assertIn('test_kg_expected_outputs.py', python_tests('unit'))
 
     def test_root_reuse_checks_the_local_test_runner(self):
         # python/test_kg_local_tests.py pins the units the runner reads from cpp/run*tests*.sh, so an upstream change
-        # to those scripts fails here until the runner is taught the new lines.
+        # to those scripts fails here until the runner is taught the new lines. It runs as a unit test, found by name.
+        self.assertIn('test_kg_local_tests.py', python_tests('unit'))
+
+    def test_root_reuse_runs_every_python_test_by_name(self):
         steps = load('.github/workflows/kg-root-reuse.yml')['jobs']['native-cpu']['steps']
-        command = 'python3 -m unittest discover -s python -p test_kg_local_tests.py -v'
-        holding = [step for step in steps if command in shell_commands(step.get('run', ''))]
-        self.assertEqual(len(holding), 1)
-        for key in ('if', 'continue-on-error', 'shell'):
-            self.assertNotIn(key, holding[0])
+        names = [step.get('name') for step in steps]
+
+        def position(command):
+            holding = [step for step in steps if command in shell_commands(step.get('run', ''))]
+            self.assertEqual(len(holding), 1, command)
+            for key in ('if', 'continue-on-error', 'shell'):
+                self.assertNotIn(key, holding[0])
+            return names.index(holding[0].get('name'))
+
+        unit = position('python3 python/kg_python_tests.py unit')
+        engine = position('python3 python/kg_python_tests.py engine --engine "$RUNNER_TEMP/kg-build/katago" '
+                          '--model cpp/tests/models/g170-b6c96-s175395328-d26788732.bin.gz '
+                          '--output "$RUNNER_TEMP/python-tests"')
+        build = names.index('Build this engine revision')
+        self.assertLess(unit, build)
+        self.assertGreater(engine, build)
+        # One way to run them: a step that named a test file would let a new test be left out of the runner.
+        for step in steps:
+            self.assertNotRegex(step.get('run', ''), r'python/test_\w+\.py|-p test_\w+\.py')
+        found = python_tests()
+        self.assertEqual(found['unknown'], [])
+        self.assertEqual(sorted(found['unit'] + found['engine']),
+                         sorted(path.name for path in (ROOT / 'python').glob('test_*.py')))
+        upload = [step for step in steps if step.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertIn('${{ runner.temp }}/python-tests/', upload[0]['with']['path'].splitlines())
 
     def test_cuda_cache_is_exact_profile_lock_and_builder_is_unconditional(self):
         workflow = load('.github/workflows/windows-cuda-bundles.yml')
