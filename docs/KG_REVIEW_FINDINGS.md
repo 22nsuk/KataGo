@@ -1,4 +1,6 @@
-# KG-next fork review
+# KG-next fork review (2026-10-07, historical)
+
+> **Historical record. Not updated.** This is the review of fork `master` at `0feaf24d`, kept as it was written. Present-tense statements below describe that commit, not the current tree; CI, packaging, tests, and upstream status have changed since. For the current state, read [KG_CI.md](KG_CI.md), [KG_WINDOWS_CUDA_BUNDLES.md](KG_WINDOWS_CUDA_BUNDLES.md), [KG_EXPECTED_OUTPUTS.md](KG_EXPECTED_OUTPUTS.md), and [KG_ROOT_REUSE.md](KG_ROOT_REUSE.md). Check any follow-up below against the current tree and upstream before acting on it.
 
 Review date: 2026-10-07; PR review clarification: 2026-10-08. Tree reviewed: [`0feaf24d35f75d6b424b7db3f24063d5a78fa1be`](https://github.com/22nsuk/KataGo/commit/0feaf24d35f75d6b424b7db3f24063d5a78fa1be) on `master`, compared with `lightvector/KataGo` at [`d91ea855110dae533f0aada947b2b7d78cc8a4e1`](https://github.com/lightvector/KataGo/commit/d91ea855110dae533f0aada947b2b7d78cc8a4e1). All delta counts and code observations below refer to these fixed commits, not a moving `master` or this documentation PR's head.
 

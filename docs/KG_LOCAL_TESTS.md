@@ -1,6 +1,6 @@
 # 로컬 테스트 실행기 (`python/kg_local_tests.py`)
 
-[포크 CI와 캐시 운영](KG_CI.md) · [기대 출력](KG_EXPECTED_OUTPUTS.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [검토 메모](KG_REVIEW_FINDINGS.md)
+[포크 CI와 캐시 운영](KG_CI.md) · [기대 출력](KG_EXPECTED_OUTPUTS.md) · [루트 탐색 재사용](KG_ROOT_REUSE.md) · [2026-10 검토 기록](KG_REVIEW_FINDINGS.md)
 
 엔진 테스트 스크립트(`cpp/runoutputtests.sh`, `cpp/runcmdtests.sh`, `cpp/runnnreferencetest.sh`,
 `cpp/runsearchtests*.sh`)와 `katago runtests`를 서로 독립된 단위로 나눠 동시에 돌리고, 결과를

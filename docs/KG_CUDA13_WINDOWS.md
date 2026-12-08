@@ -17,9 +17,14 @@ For a repeatable CUDA 13 profile, select and record these dependency versions:
 | CUDA Toolkit | 13.2.2, CUDA components 13.2.86, x64 Windows |
 | cuDNN | 9.24.0.43, x64 Windows package for CUDA 13 |
 | Host compiler | Visual Studio 2022, MSVC v143 14.44, x64 |
-| CMake | 4.1.3 or an explicitly recorded newer version |
+| CMake | 4.1.3 or an explicitly recorded newer version, with the Visual Studio generator |
 | zlib | 1.3.1, commit `51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf` |
 | Engine | The exact commit SHA checked out from this repository |
+
+This CMake version belongs to this manual recipe only. The hash-locked CI bundles
+are a different recipe: CMake 3.31.6 with Ninja 1.11.1.3, pinned in
+`.github/workflows/windows-cuda-bundles.yml`. To reproduce a bundle, follow the
+[bundle local build](KG_WINDOWS_CUDA_BUNDLES.md#local-build) instead.
 
 Install the selected CUDA, cuDNN, Visual Studio C++ toolset, and CMake first.
 Keep their original package filenames and checksums with the build record. Use a
