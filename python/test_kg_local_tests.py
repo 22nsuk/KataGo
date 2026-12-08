@@ -504,6 +504,32 @@ class EndToEndTest(unittest.TestCase):
         report = (out / 'compare-base-vs-head.txt').read_text()
         self.assertIn('SAME-AFTER-RULES 1', report)  # the nnreference log, threads in another order
         self.assertNotIn('MISSING', report)
+        again = self.runner('compare', str(out / 'base'), str(out / 'head'))
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+
+        empty = self.root / 'empty'
+        empty.mkdir()
+        for base, head, where in ((empty, out / 'head', 'head'), (out / 'base', empty, 'base')):
+            with self.subTest(only_in=where):
+                missing = self.runner('compare', str(base), str(head))
+                self.assertEqual(missing.returncode, 2, missing.stdout + missing.stderr)
+                self.assertRegex(missing.stdout, rf'MISSING +<eigen build>.*only in {where}')
+
+    def test_compare_without_any_sets_fails(self):
+        base, head = self.root / 'empty-base', self.root / 'empty-head'
+        base.mkdir()
+        head.mkdir()
+        for incomplete in (False, True):
+            with self.subTest(incomplete=incomplete):
+                if incomplete:
+                    # Backend folders can exist without a completed set manifest.
+                    (base / 'eigen' / 'results').mkdir(parents=True)
+                    (head / 'eigen' / 'results').mkdir(parents=True)
+                proc = self.runner('compare', str(base), str(head))
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(f'neither {base} nor {head} holds any set.json folders', proc.stderr)
+                self.assertNotIn('Traceback', proc.stderr)
+                self.assertFalse((head / 'compare-base-vs-head.txt').exists())
 
     def test_pair_reports_what_the_head_changed(self):
         out = self.root / 'out' / 'pair'

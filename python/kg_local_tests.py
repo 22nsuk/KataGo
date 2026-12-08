@@ -817,6 +817,8 @@ def sides(folder: Path) -> dict[str, Path]:
 def compare_base_head(rules: kg.Rules, base: Path, head: Path) -> list[tuple[str, list[kg.Result], list[str]]]:
     reports = []
     base_sets, head_sets = sides(base), sides(head)
+    if not base_sets and not head_sets:
+        raise ScriptError(f'neither {base} nor {head} holds any set.json folders')
     for name in sorted(set(base_sets) | set(head_sets)):
         notes = []
         if name not in base_sets or name not in head_sets:
