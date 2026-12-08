@@ -1,0 +1,167 @@
+name: Build and Test (macOS)
+
+# CI calls this outside the required ci-required gate, because GitHub sometimes assigns no
+# macOS runner for a whole run. A release confirms these jobs instead (docs/KG_CI.md).
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          brew install ninja ccache zlib libzip opencl-headers
+
+      - name: Cache C++ compilation
+        uses: ./.github/actions/ccache
+        with:
+          backend: opencl
+
+      - name: Configure CMake
+        working-directory: cpp
+        run: |
+          cmake . -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DUSE_BACKEND=OPENCL -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        working-directory: cpp
+        run: |
+          ninja
+      - name: Report compiler cache statistics
+        run: ccache --show-stats
+
+      - name: Run tests
+        working-directory: cpp
+        run: |
+          ./katago runtests
+      - name: Upload artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: katago-macos-opencl
+          path: cpp/katago
+          retention-days: 14
+
+  build-macos-metal:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          brew install ninja ccache zlib libzip protobuf abseil
+
+      - name: Cache C++ compilation
+        uses: ./.github/actions/ccache
+        with:
+          backend: metal
+
+      - name: Configure CMake
+        working-directory: cpp
+        run: |
+          cmake . -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DUSE_BACKEND=METAL -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        working-directory: cpp
+        run: |
+          ninja
+
+      - name: Report compiler cache statistics
+        run: ccache --show-stats
+
+      - name: Run tests
+        working-directory: cpp
+        run: |
+          ./katago runtests
+
+      - name: Check Metal genconfig retries unsupported device selections
+        working-directory: cpp
+        shell: bash
+        run: |
+          cfg="$RUNNER_TEMP/metal-genconfig.cfg"
+          echo 'numSearchThreads = 4' > "$cfg"
+          # Overwrite, use default search settings, correct the device list, then skip tuning.
+          printf '%s\n' y chinese '' '' '' '0,1,2' '100,0' '' y |
+            ./katago genconfig -output "$cfg" -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
+          grep -Fx 'numNNServerThreadsPerModel = 2' "$cfg"
+          grep -Fx 'metalDeviceToUseThread0 = 100' "$cfg"
+          grep -Fx 'metalDeviceToUseThread1 = 0' "$cfg"
+
+      - name: Check Metal deployment target and Core ML staging
+        working-directory: cpp
+        run: |
+          xcrun vtool -show-build ./katago | tee "$RUNNER_TEMP/katago-metal-build-version"
+          grep -Eq '^[[:space:]]*minos 13\.0(\.0)?$' "$RUNNER_TEMP/katago-metal-build-version"
+          export TMPDIR="$(mktemp -d "$RUNNER_TEMP/katago-coreml.XXXXXX")"
+          ./katago benchmarknn -config configs/gtp_example.cfg \
+            -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+            -override-config metalDeviceToUse=100,metalUseFP16=false \
+            -boardsize 9 -batch-size 1 -warmup 0 -iterations 1
+          shopt -s nullglob
+          bundles=("$TMPDIR"/katago_coreml/*.mlmodelc)
+          packages=("$TMPDIR"/katago_coreml/*.mlpackage)
+          [[ ${#bundles[@]} -gt 0 && ${#packages[@]} -eq 0 ]]
+
+      - name: Check MPSGraph batch shapes and mixed-device model reuse when a GPU is available
+        working-directory: cpp
+        shell: bash
+        run: |
+          gpu=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() != nil)')
+          if [[ "$gpu" == "false" ]]; then
+            echo "Skipping MPSGraph inference: this runner has no Metal device."
+            exit 0
+          fi
+          for pad in true false; do
+            log="$RUNNER_TEMP/mpsgraph-$pad.log"
+            ./katago testgpuerror -config configs/gtp_example.cfg \
+              -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+              -override-config "nnMaxBatchSize=4,metalPadBatch=$pad" -boardsize rectangle -quick 2>&1 | tee "$log"
+            # Each handle warms up with one real row. Check the spatial feed of that graph run.
+            rows=1
+            if [[ "$pad" == true ]]; then rows=4; fi
+            grep -Fx "Metal backend: First MPSGraph batch ran with $rows rows" "$log"
+          done
+
+          export TMPDIR="$(mktemp -d "$RUNNER_TEMP/katago-mixed.XXXXXX")"
+          log="$RUNNER_TEMP/metal-mixed.log"
+          ./katago benchmark -config configs/gtp_example.cfg \
+            -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
+            -override-config numNNServerThreadsPerModel=2,metalDeviceToUseThread0=0,metalDeviceToUseThread1=100,metalUseFP16=false \
+            -boardsize 9 -threads 1,8,16 -visits 16 -numpositions 1 -no-half-batch-size-test 2>&1 | tee "$log"
+          shapes=$(awk '/First MPSGraph batch ran with/ {print $(NF-1)}' "$log" | paste -sd, -)
+          [[ "$shapes" == 4,1,2,4 ]]
+          [[ $(grep -c 'Converting model to ' "$log") -eq 1 ]]
+          shopt -s nullglob
+          bundles=("$TMPDIR"/katago_coreml/*.mlmodelc)
+          packages=("$TMPDIR"/katago_coreml/*.mlpackage)
+          [[ ${#bundles[@]} -eq 1 && ${#packages[@]} -eq 0 ]]
+
+      - name: Upload artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: katago-macos-metal
+          path: cpp/katago
+          retention-days: 14
