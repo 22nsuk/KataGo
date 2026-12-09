@@ -60,6 +60,8 @@ review = [
   # 학습 데이터를 쓰는 코드. 틀려도 실행은 되고 데이터만 조용히 틀려요. 통로 밖에 둬요.
   "cpp/command/writetrainingdata.cpp", "cpp/dataio/trainingwrite.*", "cpp/dataio/numpywrite.*",
   "cpp/dataio/poswriter.*",
+  # writetrainingdata가 기보를 읽을 때 쓰는 포크 코드. writetrainingdata.cpp에서 옮겨 왔고 학습 데이터를 바꿔요.
+  "cpp/dataio/kgsgf.*",
 ]
 
 # 자동 머지해도 되는 파일. 폴더 통째(tests/**)보다 확장자까지 적는 쪽이 안전해요.
