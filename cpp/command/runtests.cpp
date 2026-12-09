@@ -178,6 +178,7 @@ int MainCmds::runoutputtests(const vector<string>& args) {
 
   Tests::runNNInputsV3V4Tests();
   Tests::runExcludeTerritoryAtariNNInputsTests();
+  Tests::runKgNNLessSearchTests();
   Tests::runNNLessSearchTests();
   Tests::runTrainingWriteTests();
   Tests::runPassAliveSuicideGameTests();

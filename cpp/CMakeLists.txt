@@ -1096,6 +1096,7 @@ add_executable(katago
   tests/testcommon.cpp
   tests/testconfig.cpp
   tests/testevalcache.cpp
+  tests/testkgsearchnonn.cpp
   tests/testmisc.cpp
   tests/testnnevalcanary.cpp
   tests/testbackendreference.cpp

@@ -15,6 +15,7 @@ class NNEvaluator;
 
 namespace Tests {
   void runEvalCacheTests();
+  void runKgNNLessSearchTests();
   //testboardbasic.cpp
   void runBoardIOTests();
   void runBoardBasicTests();
