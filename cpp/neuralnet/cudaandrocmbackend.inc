@@ -568,7 +568,7 @@ struct CudaHandles {
   enabled_t use1x1MatmulMode;
   // Whether attention blocks try the tensor-core mma flash kernel first (requires sm_80+).
   bool mmaAttentionEnabled;
-  // Whether the mma attention kernel first tries FP16 accumulation for QK dot products.
+  // Whether the mma attention kernel's matrix multiplies accumulate in FP16 instead of FP32.
   bool mmaAttentionFP16Accum;
   // Fuse each transformer block's masked residual add into the next block's pre-norm kernel.
   // Numerically identical to the unfused path, kept as an escape hatch for debugging and
@@ -5740,8 +5740,10 @@ struct ComputeContext {
   // CUTLASS fused FFN (dual GEMM + SwiGLU epilogue). Auto = on when the build has CUTLASS and
   // the GPU and model are eligible (FP16, sm_80+).
   enabled_t useFusedFFNMode;
-  // FP16 QK accumulation is opt-in: an overflow retry cannot recover finite rounding
-  // errors when large partial sums cancel. PV accumulation is always FP32.
+  // Whether the mma attention kernel accumulates in FP16. This is slightly faster on consumer
+  // GPUs and slightly less accurate. Off by default in this fork, unlike upstream: FP16 sums
+  // overflow for a model whose attention logits come near the FP16 limit described in
+  // cudaflashmma.cuh, and lose score differences when large partial sums cancel.
   bool mmaAttentionFP16Accum;
   // Whether FP16 forward passes are replayed as captured CUDA graphs (see ForwardGraphCache).
   // On by default. Turn it off to save the GPU memory that the graphs hold, or for debugging and
