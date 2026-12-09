@@ -1,0 +1,19 @@
+# The same cleanup phase, now with white's pass for ko at D5 made in turn, which printsgf writes as a pass marked
+# with a triangle at D5. Loading what printsgf wrote (tests/data/loadsgfpassforko.sgf) must give the same game: the
+# marked pass is made as the pass for ko, so white's second D5 is again a capture and not another pass for ko.
+boardsize 9
+kata-set-rules japanese
+set_position b c5 b d6 b d4 w f5 w e6 w e4 w d5
+play b pass
+play w pass
+play b e5
+play w d5
+play b j9
+play w d5
+showboard
+printsgf
+loadsgf tests/data/loadsgfpassforko.sgf
+showboard
+printsgf
+undo
+showboard

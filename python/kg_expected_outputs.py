@@ -32,7 +32,14 @@ SKIP_ACTIONS = {'ignore-file', 'skip-vs-committed', 'skip-if-missing-models'}
 LINE_ACTIONS = {'drop-lines', 'mask'}
 TOLERANCE_ACTIONS = {'numeric-tolerance'}
 ALL_ACTIONS = SKIP_ACTIONS | LINE_ACTIONS | TOLERANCE_ACTIONS
-FIXTURE_KEYS = {'description', 'gtp_loop', 'analysis_loop', 'lines_writing'}
+# Each list of fixture inputs in eigen_ci_fixtures, with the cpp/runcmdtests.sh loop that runs that folder's inputs and
+# the katago command the loop feeds them to. The loop writes the outputs to tests/results/<command>/.
+FIXTURE_LOOPS = {
+    'gtp_loop': ('tests/gtp/*', 'gtp'),
+    'gtpcleanupallowed_loop': ('tests/gtpcleanupallowed/*', 'gtp'),
+    'analysis_loop': ('tests/analysis/*.txt', 'analysis'),
+}
+FIXTURE_KEYS = {'description'} | set(FIXTURE_LOOPS)
 
 
 class RulesError(ValueError):
@@ -365,32 +372,20 @@ def loop_line(lines: list[str], loop_header: str, command: str) -> str:
     raise RulesError(f'cpp/runcmdtests.sh: no "./katago {command} ... < $CMDFILE" line in the {loop_header} loop')
 
 
-def line_writing(lines: list[str], output: str) -> str:
-    found = [line for line in lines if f'1> {output} ' in line + ' ' and './katago ' in line]
-    if len(found) != 1:
-        raise RulesError(f'cpp/runcmdtests.sh: expected one katago line writing {output}, found {len(found)}')
-    return found[0].strip()
-
-
 def fixture_commands(rules: Rules, cpp_dir: Path) -> list[tuple[str, dict[str, str]]]:
     """Each fixture's command line from cpp/runcmdtests.sh and the loop variables it needs."""
     lines = runcmdtests_lines(cpp_dir)
     fx = rules.fixtures
     commands = []
-    if fx.get('gtp_loop'):
-        template = loop_line(lines, 'tests/gtp/*', 'gtp')
-        for name in fx['gtp_loop']:
-            commands.append((template, {'CMDFILE': f'tests/gtp/{name}', 'BASENAME': name}))
-    if fx.get('analysis_loop'):
-        template = loop_line(lines, 'tests/analysis/*.txt', 'analysis')
-        for name in fx['analysis_loop']:
-            commands.append((template, {'CMDFILE': f'tests/analysis/{name}', 'BASENAME': name}))
-    for output in fx.get('lines_writing', []):
-        commands.append((line_writing(lines, output), {}))
+    for key, (loop_header, command) in FIXTURE_LOOPS.items():
+        if fx.get(key):
+            template = loop_line(lines, loop_header, command)
+            folder = loop_header.rsplit('/', 1)[0]
+            for name in fx[key]:
+                commands.append((template, {'CMDFILE': f'{folder}/{name}', 'BASENAME': name}))
     for _, variables in commands:
-        cmdfile = variables.get('CMDFILE')
-        if cmdfile and not (cpp_dir / cmdfile).is_file():
-            raise RulesError(f'fixture input {cmdfile} does not exist')
+        if not (cpp_dir / variables['CMDFILE']).is_file():
+            raise RulesError(f'fixture input {variables["CMDFILE"]} does not exist')
     return commands
 
 
@@ -408,7 +403,7 @@ def run_fixtures(rules: Rules, cpp_dir: Path, katago: Path) -> int:
     status = 0
     for line, variables in commands:
         env = dict(os.environ, KATAGO=str(katago.resolve()), **variables)
-        label = variables.get('CMDFILE') or line.split('1> ', 1)[1].split()[0]
+        label = variables['CMDFILE']
         print(f'running {label}', flush=True)
         # The loop variables come in through the environment, as the loop in runcmdtests.sh would set them.
         proc = subprocess.run(['bash', '-eu', '-c', use_engine(line)], cwd=cpp_dir, env=env)

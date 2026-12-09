@@ -135,7 +135,7 @@ Eigen 백엔드는 `inputsNHWC=false`와 FP16을 거절하고 `useNHWC`는 무�
 | `runsearchtests.sh:50` | `runsearchtestsv9` | b40 (`kata1-b40c256-…`) |
 | `runsearchtests.sh:51`, `runsearchtestsfp16.sh:26`, `runsearchtestslimited.sh:8` | `runsearchtestsv9` | b18 (`b18c384nbt-uec`) |
 | `runsearchtests.sh:56` | `runnnbatchingtest` | b28 |
-| `runcmdtests.sh:64,66,68,70,104` | `gtp`, `analysis` | b18 `b18c384nbt-uec`, 사람 모델 `b18c384nbt-humanv0`(어느 스크립트도 내려받지 않음). 이 줄만 빼고 돎 |
+| `runcmdtests.sh:43,45,47,49,83` | `gtp`, `analysis` | b18 `b18c384nbt-uec`, 사람 모델 `b18c384nbt-humanv0`(어느 스크립트도 내려받지 않음). 이 줄만 빼고 돎 |
 
 모델을 `cpp/models/`에 두면 실행기가 그 줄도 돌립니다. b28·b40은 Eigen에서 오래 걸릴 수 있어
 네 벌의 시간이 늘 수 있습니다(재지 않음).

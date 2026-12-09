@@ -186,6 +186,8 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
 1. 업스트림 입력 파일(`cpp/tests/gtp/*.txt` 등)에 명령을 덧붙이지 말고 새 입력 파일을 만듭니다.
    업스트림 파일에 덧붙이면 그 결과 파일에 A5000 값과 다른 백엔드 값이 섞입니다.
    `rawnnrestart.txt`와 `printsgfrestart.txt`는 그렇게 섞여 있던 것을 떼어 낸 것입니다.
+   `cpp/runcmdtests.sh`에도 줄을 더하지 않습니다. 정리 단계가 필요한 명령(`preventCleanupPhase=false`)은
+   그 설정으로 도는 업스트림 루프의 폴더 `cpp/tests/gtpcleanupallowed/`에 입력 파일로 둡니다.
 2. Eigen 빌드로 결과를 만들고 `.stdout`, `.stderr`와 테스트가 쓰는 파일(`*.printsgf` 등)을
    커밋합니다. `.log`는 `.gitignore`의 `*.log`에 걸리므로 포크 fixture에서는 커밋하지 않습니다.
 3. 입력 이름을 규칙 파일의 `eigen_ci_fixtures`에 넣습니다. 그러면 CI가 비교합니다. 결과에 NN

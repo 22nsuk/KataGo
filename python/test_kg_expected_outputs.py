@@ -315,14 +315,11 @@ class RepositoryRulesTest(unittest.TestCase):
         write, such as printsgf output. Not the .log files, which .gitignore keeps out of the comparison."""
         fx = self.rules.fixtures
         outputs = set()
-        for folder, loop in (('gtp', 'gtp_loop'), ('analysis', 'analysis_loop')):
+        for loop, (loop_header, command) in kg.FIXTURE_LOOPS.items():
             for name in fx.get(loop, []):
-                outputs |= {f'tests/results/{folder}/{name}.stdout', f'tests/results/{folder}/{name}.stderr'}
-                text = (kg.CPP_DIR / 'tests' / folder / name).read_text(encoding='utf-8')
+                outputs |= {f'tests/results/{command}/{name}.stdout', f'tests/results/{command}/{name}.stderr'}
+                text = (kg.CPP_DIR / loop_header.rsplit('/', 1)[0] / name).read_text(encoding='utf-8')
                 outputs |= set(RESULTS_PATH.findall(text))
-        lines = kg.runcmdtests_lines(kg.CPP_DIR)
-        for output in fx.get('lines_writing', []):
-            outputs |= set(RESULTS_PATH.findall(kg.line_writing(lines, output)))
         return {o for o in outputs if not o.endswith('.log')}
 
     def test_named_files_exist(self):
@@ -349,22 +346,17 @@ class RepositoryRulesTest(unittest.TestCase):
 
     def test_eigen_fixtures_come_from_runcmdtests(self):
         commands = kg.fixture_commands(self.rules, kg.CPP_DIR)
-        self.assertEqual(len(commands), sum(len(self.rules.fixtures.get(k, []))
-                                            for k in ('gtp_loop', 'analysis_loop', 'lines_writing')))
+        self.assertEqual(len(commands), sum(len(self.rules.fixtures.get(k, [])) for k in kg.FIXTURE_LOOPS))
         for line, _ in commands:
             self.assertIn('"$KATAGO" ', kg.use_engine(line))
             self.assertIn('forDeterministicTesting=true', line)
 
     def test_eigen_fixture_outputs_are_committed(self):
-        for name in self.rules.fixtures.get('gtp_loop', []):
-            for ext in ('stdout', 'stderr'):
-                self.assertTrue((kg.CPP_DIR / 'tests' / 'results' / 'gtp' / f'{name}.{ext}').is_file(), (name, ext))
-        for name in self.rules.fixtures.get('analysis_loop', []):
-            for ext in ('stdout', 'stderr'):
-                self.assertTrue((kg.CPP_DIR / 'tests' / 'results' / 'analysis' / f'{name}.{ext}').is_file(),
-                                (name, ext))
-        for output in self.rules.fixtures.get('lines_writing', []):
-            self.assertTrue((kg.CPP_DIR / output).is_file(), output)
+        for loop, (_, command) in kg.FIXTURE_LOOPS.items():
+            for name in self.rules.fixtures.get(loop, []):
+                for ext in ('stdout', 'stderr'):
+                    self.assertTrue((kg.CPP_DIR / 'tests' / 'results' / command / f'{name}.{ext}').is_file(),
+                                    (name, ext))
 
     def test_tolerance_is_only_for_the_regenerated_eigen_fixtures(self):
         # Numbers may move only in files the Eigen CI job regenerates on whatever CPU the runner has. Everything
@@ -443,23 +435,26 @@ class RunFixturesTest(unittest.TestCase):
             'do',
             '    ./katago gtp -config c 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr < $CMDFILE ',
             'done',
-            "echo -e 'x' | ./katago gtp -override-config \"logFile=tests/results/gtp/one.log\" 1> tests/results/gtp/one.stdout 2> tests/results/gtp/one.stderr",
+            'for CMDFILE in tests/gtpcleanupallowed/*',
+            'do',
+            '    ./katago gtp -config c, preventCleanupPhase=false 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr < $CMDFILE ',
+            'done',
             '']))
         files.write('cpp/tests/gtp/a.txt', 'input-a\n')
+        files.write('cpp/tests/gtpcleanupallowed/b.txt', 'input-b\n')
         engine = files.write('bin/fake-katago', '#!/bin/bash\necho "args: $*"\ncat\n')
         engine.chmod(0o755)
         rules = minimal_rules({'id': 'x', 'kind': 'k', 'modes': ['vs-committed'], 'files': ['a'],
                                'action': 'ignore-file'},
-                              fixtures={'gtp_loop': ['a.txt'], 'lines_writing': ['tests/results/gtp/one.stdout']})
+                              fixtures={'gtp_loop': ['a.txt'], 'gtpcleanupallowed_loop': ['b.txt']})
         self.assertEqual(kg.run_fixtures(rules, cpp, engine), 0)
         self.assertEqual((cpp / 'tests/results/gtp/a.txt.stdout').read_text(), 'args: gtp -config c\ninput-a\n')
-        self.assertTrue((cpp / 'tests/results/gtp/one.stdout').read_text().endswith('x\n'))
+        self.assertEqual((cpp / 'tests/results/gtp/b.txt.stdout').read_text(),
+                         'args: gtp -config c, preventCleanupPhase=false\ninput-b\n')
 
     def test_missing_loop_is_an_error(self):
         with self.assertRaises(kg.RulesError):
             kg.loop_line(['#!/bin/bash'], 'tests/gtp/*', 'gtp')
-        with self.assertRaises(kg.RulesError):
-            kg.line_writing(['./katago gtp 1> a 2> b', './katago gtp 1> a 2> c'], 'a')
 
 
 if __name__ == '__main__':

@@ -590,7 +590,7 @@
     }
   ],
   "eigen_ci_fixtures": {
-    "description": "Fork fixtures the Eigen CI job regenerates with the command lines of cpp/runcmdtests.sh and compares with the committed files through compare --git-changes: byte for byte, except the NN numbers of the files toolchain.eigen-float-rounding names, which may move within its tolerance. No other rule may apply to their outputs there (python/test_kg_expected_outputs.py). gtp_loop and analysis_loop name inputs under tests/gtp and tests/analysis; lines_writing names the stdout file of a single katago line of the script.",
+    "description": "Fork fixtures the Eigen CI job regenerates with the command lines of cpp/runcmdtests.sh and compares with the committed files through compare --git-changes: byte for byte, except the NN numbers of the files toolchain.eigen-float-rounding names, which may move within its tolerance. No other rule may apply to their outputs there (python/test_kg_expected_outputs.py). gtp_loop, gtpcleanupallowed_loop and analysis_loop name inputs under tests/gtp, tests/gtpcleanupallowed and tests/analysis, which the script's loops over those folders run.",
     "gtp_loop": [
       "loadsgfencore.txt",
       "loadsgfhandicap.txt",
@@ -601,13 +601,13 @@
       "searchoutofturn.txt",
       "set_player_to_move.txt"
     ],
+    "gtpcleanupallowed_loop": [
+      "loadsgfpassforko.txt",
+      "outofturnkorecapture.txt",
+      "printsgfcleanup.txt"
+    ],
     "analysis_loop": [
       "outofturnhandicap.txt"
-    ],
-    "lines_writing": [
-      "tests/results/gtp/printsgfcleanup.stdout",
-      "tests/results/gtp/outofturnkorecapture.stdout",
-      "tests/results/gtp/loadsgfpassforko.stdout"
     ]
   }
 }
