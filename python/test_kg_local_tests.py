@@ -38,8 +38,8 @@ NEED_DOWNLOADS = {'runNNOnTinyBoardTestB28', 'runNNBatchingTestNHWCB28', 'runSea
 EIGEN_SUBSTITUTED = {'runSearchTests-iNCHW-cNCHW', 'runSearchTests-r4-iNCHW-cNCHW', 'runSearchTestsV3-g2-iNCHW-cNCHW',
                      'runSearchTestsV3-g2-s5', 'runNNOnTinyBoardTest', 'runNNSymmetriesTest', 'runSearchTestsV8',
                      'runSearchTestsV8Bin', 'runSearchTestsV9', 'runNNBatchingTest'}
-CMDTESTS_LEFT_OUT = ['runcmdtests.sh:55', 'runcmdtests.sh:57', 'runcmdtests.sh:59', 'runcmdtests.sh:61',
-                     'runcmdtests.sh:95']
+CMDTESTS_LEFT_OUT = ['runcmdtests.sh:64', 'runcmdtests.sh:66', 'runcmdtests.sh:68', 'runcmdtests.sh:70',
+                     'runcmdtests.sh:104']
 
 
 class RepositoryScriptsTest(unittest.TestCase):
@@ -106,6 +106,8 @@ class RepositoryScriptsTest(unittest.TestCase):
         unit = self.units('eigen')['runOutputTests']
         self.assertEqual(unit.bundle, 'core')
         self.assertEqual(unit.outputs, ['tests/results/runOutputTests.txt', 'tests/results/bookhtml/'])
+        self.assertEqual(unit.results, 'empty')
+        self.assertEqual(unit.collected, ('.sgf', '.SGF', '.cfg'))
         self.assertEqual(unit.stderr_key, 'runOutputTests:stderr')
         self.assertTrue(unit.sources[0].startswith('runoutputtests.sh:'))
 
@@ -577,6 +579,22 @@ class EndToEndTest(unittest.TestCase):
                          (self.tree.cpp / 'tests/results/gtp/basic.stdout').read_text())
         self.assertEqual((work / 'derived.sh').read_text(), 'echo hi\n')
         self.assertTrue(os.access(work / 'katago', os.X_OK))
+
+    def test_runoutputtests_starts_with_the_committed_files_it_lists(self):
+        # runoutputtests prints every SGF and cfg under tests, so a committed SGF under tests/results is in the
+        # committed runOutputTests.txt (upstream's gtp/cleanupallowed_roundtrip.sgf). Nothing else starts there.
+        self.tree.write('tests/results/gtp/roundtrip.sgf', '(;FF[4])\n')
+        self.tree.write('tests/results/gtp/upper.SGF', '(;FF[4])\n')
+        self.tree.write('tests/results/sub/x.cfg', 'a = 1\n')
+        work = self.root / 'work'
+        unit = lt.Unit('u', 'core', [], [], collected=('.sgf', '.SGF', '.cfg'))
+        lt.make_work_folder(work, self.tree.cpp, self.base, self.root / 'k.tsv', unit)
+        results = work / 'tests/results'
+        self.assertEqual(sorted(p.relative_to(results).as_posix() for p in results.rglob('*') if p.is_file()),
+                         ['gtp/roundtrip.sgf', 'gtp/upper.SGF', 'sub/x.cfg'])
+        plain = self.root / 'plain'
+        lt.make_work_folder(plain, self.tree.cpp, self.base, self.root / 'k.tsv', lt.Unit('v', 'core', [], []))
+        self.assertEqual(list((plain / 'tests/results').iterdir()), [])
 
 
 if __name__ == '__main__':

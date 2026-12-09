@@ -1012,7 +1012,8 @@ PlayUtils::BenchmarkResults PlayUtils::benchmarkSearchOnPositionsAndPrint(
   Board board;
   Player nextPla;
   BoardHistory hist;
-  sgf.setupInitialBoardAndHist(initialRules, board, nextPla, hist, Search::resolveHistoryModes(params, nnEval));
+  const bool useBeganInEncorePhase = false;
+  sgf.setupInitialBoardAndHist(initialRules, board, nextPla, hist, Search::resolveHistoryModes(params, nnEval), useBeganInEncorePhase);
 
   int moveNum = 0;
 
@@ -1131,7 +1132,7 @@ Loc PlayUtils::maybeCleanupBeforePass(
     cleanupBeforePass == enabled_t::True ? true :
     cleanupBeforePass == enabled_t::False ? false :
     (rules.friendlyPassOk == false && rules.scoringRule == Rules::SCORING_AREA);
-  if(doCleanupBeforePass && moveLoc == Board::PASS_LOC && hist.isFinalPhase() && !hist.hasButton) {
+  if(doCleanupBeforePass && moveLoc == Board::PASS_LOC && hist.isFinalPhase() && !hist.scoringState.hasButton) {
     const Board& board = bot->getRootBoard();
     const Search* search = bot->getSearch();
     const Color* safeArea = search->rootSafeArea;
@@ -1189,7 +1190,7 @@ Loc PlayUtils::maybeFriendlyPass(
       !bot->isRestrictedRootMove(pla,Board::PASS_LOC) &&
       rules.scoringRule == Rules::SCORING_AREA &&
       hist.isFinalPhase() &&
-      !hist.hasButton &&
+      !hist.scoringState.hasButton &&
       hist.passWouldEndPhase(board,pla) &&
       hist.moveHistory.size() > 0 &&
       hist.moveHistory[hist.moveHistory.size()-1].pla == getOpp(pla) &&

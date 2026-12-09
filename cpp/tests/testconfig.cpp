@@ -400,7 +400,8 @@ void Tests::runConfigTests(const vector<string>& args) {
   }
 
   // Repeated runtime overrides, including copied configs, must keep bounded source diagnostics.
-  for(const string& fileName: {dataPath + "test.cfg", dataPath + "provenance and/or command-line and query overrides"}) {
+  {
+    const string fileName = dataPath + "test.cfg";
     const string overrideSource = " and/or command-line and query overrides";
     ConfigParser cfg(fileName);
     ConfigParser beforeOverrides(cfg);

@@ -61,7 +61,7 @@ trtUseFP16 = false
 : Model name: g170-b6c96-s175395328-d26788732
 : GTP ready, beginning main protocol loop
 : Controller: printsgf
-: = (;FF[4]GM[1]SZ[19]PB[]PW[]HA[0]KM[7.5]RU[TrompTaylor]PL[B])
+: = (;FF[4]GM[1]SZ[19]PB[]PW[]HA[0]KM[7.5]RU[TrompTaylor])
 : Controller: boardsize 7
 : GPU -1 finishing, processed 0 rows 0 batches
 : Cleaned up old neural net and bot
@@ -120,23 +120,23 @@ trtUseFP16 = false
 : Changed rules to TrompTaylor
 : = 
 : Controller: printsgf -
-: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[TrompTaylor]PL[B];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[])
+: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[TrompTaylor];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[])
 : Controller: kata-set-rules chinese
 : Changed rules to Chinese
 : = 
 : Controller: printsgf -
-: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[Chinese]PL[B];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[])
+: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[Chinese];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[])
 : Controller: play b pass
 : = 
 : Controller: kata-set-rules tromp-taylor
 : Changed rules to TrompTaylor
 : = 
 : Controller: printsgf -
-: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[TrompTaylor]RE[B+20]PL[B];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[];B[]C[result=B+20])
+: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[TrompTaylor]RE[B+20];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[];B[]C[result=B+20])
 : Controller: kata-set-rules chinese
 : Changed rules to Chinese
 : = 
 : Controller: printsgf -
-: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[Chinese]RE[B+7]PL[B];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[];B[]C[result=B+7])
+: = (;FF[4]GM[1]SZ[7]PB[]PW[]HA[0]KM[0]RU[Chinese]RE[B+7];B[da];W[ea];B[db];W[eb];B[dc];W[ec];B[dd];W[ed];B[de];W[ee];B[df];W[ef];B[dg];W[eg];B[be];W[fd];B[fc];W[fb];B[bc];W[];B[]C[result=B+7])
 : GPU -1 finishing, processed 268 rows 268 batches
 : All cleaned up, quitting

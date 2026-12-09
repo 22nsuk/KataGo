@@ -191,7 +191,7 @@ static void runBonusPointsButtonTest() {
     BoardHistory scoredHist = endHist;
     if(!scoredHist.isGameFinished)
       scoredHist.endAndScoreGameNow(board);
-    finalWhiteBonus = scoredHist.whiteBonusScore;
+    finalWhiteBonus = scoredHist.scoringState.whiteBonusScore;
 
     vector<PolicyTargetMove> policyTarget;
     policyTarget.push_back(PolicyTargetMove(Board::PASS_LOC,1));
@@ -1535,7 +1535,7 @@ xxxxxxxx.
     Board board;
     Player nextPla;
     BoardHistory hist;
-    sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+    sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
     for(size_t i = 0; i<moves.size(); i++) {
       if(i % 10 == 0) {
         bool doEndGameIfAllPassAlive = true;

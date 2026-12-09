@@ -1380,8 +1380,8 @@ int MainCmds::analysis(const vector<string>& args) {
 
         Player movePla = moveHistory[turnNumber].pla;
         Loc moveLoc = moveHistory[turnNumber].loc;
-        //The same game goes on after a move out of turn, so keep its handicap, bonus points and button.
-        hist.restartIfOutOfTurn(board,movePla);
+        if(movePla != nextPla)
+          hist.restartWithPlayerToMove(board,movePla);
 
         bool suc = hist.makeBoardMoveTolerant(board,moveLoc,movePla,preventEncore);
         if(!suc) {

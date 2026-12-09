@@ -2694,7 +2694,7 @@ Last moves pass pass pass pass
         out << " ";
         for(int y = 0; y<board.y_size; y++)
           for(int x = 0; x<board.x_size; x++)
-            out << (int)(hist.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
+            out << (int)(hist.scoringState.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
 
         out << endl;
 
@@ -2708,7 +2708,7 @@ Last moves pass pass pass pass
         makeMoveAssertLegal(hist, board, move, nextPla, __LINE__);
         nextPla = getOpp(nextPla);
       }
-      out << "White bonus score " << hist.whiteBonusScore << endl;
+      out << "White bonus score " << hist.scoringState.whiteBonusScore << endl;
       printGameResult(out,hist);
     };
 
@@ -3424,14 +3424,14 @@ isResignation: 0
 
       for(int y = 0; y<board.y_size; y++)
         for(int x = 0; x<board.x_size; x++)
-          out << (int)(hist.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
+          out << (int)(hist.scoringState.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
       out << endl;
       for(int y = 0; y<board.y_size; y++)
         for(int x = 0; x<board.x_size; x++)
-          out << (int)(hist2.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
+          out << (int)(hist2.scoringState.secondEncoreStartColors[Location::getLoc(x,y,board.x_size)]);
       out << endl;
 
-      out << hist.whiteBonusScore << " " << hist2.whiteBonusScore << endl;
+      out << hist.scoringState.whiteBonusScore << " " << hist2.scoringState.whiteBonusScore << endl;
       out << hist.isGameFinished << " " << hist2.isGameFinished << endl;
       out << (int)hist.winner << " " << (int)hist2.winner << endl;
       out << hist.finalWhiteMinusBlackScore << " " << hist2.finalWhiteMinusBlackScore << endl;
@@ -5387,6 +5387,10 @@ Last moves pass pass pass pass H7 G9 F9 H7
         Board board2 = boards[i];
         BoardHistory hist2(board2,nextPla,rules[j],0,BoardHistoryModes(false,false));
         KoHashTable* table = new KoHashTable();
+        //Updating a table after every move must give exactly what a full recompute gives.
+        KoHashTable* updatedTable = new KoHashTable();
+        updatedTable->recompute(hist2);
+        KoHashTable* recomputedTable = new KoHashTable();
 
         Rand rand(baseRand.nextUInt64());
         int k;
@@ -5423,6 +5427,12 @@ Last moves pass pass pass pass H7 G9 F9 H7
           makeMoveAssertLegal(hist2, board2, move, nextPla, __LINE__, table);
           nextPla = getOpp(nextPla);
 
+          updatedTable->updateAfterMove(hist2);
+          recomputedTable->recompute(hist2);
+          testAssert(updatedTable->firstTurnIdxWithKoHistory == recomputedTable->firstTurnIdxWithKoHistory);
+          testAssert(updatedTable->koHashHistorySortedByLowBits == recomputedTable->koHashHistorySortedByLowBits);
+          testAssert(std::equal(updatedTable->idxTable, updatedTable->idxTable + KoHashTable::TABLE_SIZE, recomputedTable->idxTable));
+
           bool justRecomputed = false;
           if(rand.nextBool(0.10)) {
             table->recompute(hist2);
@@ -5444,6 +5454,8 @@ Last moves pass pass pass pass H7 G9 F9 H7
           }
         }
         delete table;
+        delete updatedTable;
+        delete recomputedTable;
       }
     }
   }
@@ -5526,8 +5538,8 @@ koPOSITIONALscoreAREAtaxALLsui1komi23
     Rules buttonRules = Rules::parseRules("aga-button");
     hist.clear(board,P_BLACK,buttonRules,0);
     BoardHistory fresh(board,P_BLACK,buttonRules,0,BoardHistoryModes(false,false));
-    testAssert(hist.hasButton);
-    testAssert(hist.hasButton == fresh.hasButton);
+    testAssert(hist.scoringState.hasButton);
+    testAssert(hist.scoringState.hasButton == fresh.scoringState.hasButton);
     testAssert(
       BoardHistory::getSituationRulesAndKoHash(board,hist,P_BLACK,0.5) ==
       BoardHistory::getSituationRulesAndKoHash(board,fresh,P_BLACK,0.5)

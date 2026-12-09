@@ -87,8 +87,8 @@ struct Search {
 
   //rootPla is always rootHistory.presumedNextMovePla. setPosition, the one place where both come from outside,
   //requires it, and makeMove and setPlayerAndClearHistory keep it. So a move is out of turn for this search
-  //(movePla != rootPla) exactly when BoardHistory::restartIfOutOfTurn takes it to be, which is what replays the
-  //engine's moves elsewhere, such as GTP loadsgf and printsgf. The NN evaluator requires the same of what it is given.
+  //(movePla != rootPla) exactly when it is out of turn for rootHistory, and setPlayerAndClearHistory restarts the
+  //history (BoardHistory::restartWithPlayerToMove) before it. The NN evaluator requires the same of what it is given.
   Player rootPla;
   Board rootBoard;
   BoardHistory rootHistory;
@@ -283,6 +283,8 @@ struct Search {
   //setPlayerAndClearHistory afterwards, or pass that player to the search.
   void setPosition(Player pla, const Board& board, const BoardHistory& history);
 
+  //Makes pla the player to move by restarting the history at the current position (BoardHistory::restartWithPlayerToMove).
+  //pla must not already be the player to move.
   void setPlayerAndClearHistory(Player pla);
   void setPlayerIfNew(Player pla);
   void setKomiIfNew(float newKomi); //Does not clear history, does clear search unless komi is equal.
@@ -323,8 +325,8 @@ struct Search {
   bool makeMove(Loc moveLoc, Player movePla);
   bool makeMove(Loc moveLoc, Player movePla, bool preventEncore);
 
-  //isLegalTolerant also specially handles players moving multiple times in a row: it answers for the history
-  //that makeMove starts over before such a move.
+  //isLegalTolerant also specially handles players moving multiple times in a row: such a move must be legal ignoring
+  //ko on the current board, since the history is restarted before it is made.
   bool isLegalTolerant(Loc moveLoc, Player movePla) const;
   bool isLegalStrict(Loc moveLoc, Player movePla) const;
 

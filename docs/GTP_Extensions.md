@@ -19,7 +19,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
       * This fork's extension. Names the player to move in a position that no move has been played in yet, such as one from `set_position`. `COLOR` is `b`/`black` or `w`/`white`.
       * The color becomes the game's starting player to move, like the `PL` property of an SGF file. `undo`, rule changes and `printsgf` keep it, and commands that take an optional color, such as `kata-raw-nn` and `kata-analyze`, use it when the color is omitted. In a position without moves, naming the player who is already to move changes nothing and keeps the search tree.
       * Fails, reports a normal GTP error message, and changes nothing once a move has been played, whether by `play`, `genmove` or the moves of a file loaded by `loadsgf`. The player to move then follows from the moves. After `undo` back to no moves, the command works again.
-      * Clients can detect it with `list_commands` or `known_command kg-set-player-to-move`. A search for the player to move can reuse its tree, and a search for the other player cannot (see [KG_ROOT_REUSE.md](KG_ROOT_REUSE.md)), so a client that restores a White-to-move position from stones alone should name White with this command.
+      * Clients can detect it with `list_commands` or `known_command kg-set-player-to-move`. A search for the player not to move searches a history restarted at the current position, without ko or pass history, and going back to the player to move starts over from an empty tree (see [KG_ROOT_REUSE.md](KG_ROOT_REUSE.md)). So a client that restores a White-to-move position from stones alone should name White with this command.
    * `clear_cache`
       * Clears the search tree and the NN cache. Can be used to force KataGo to re-search a position freshly, re-randomizing the search on that position, or to free up memory.
    * `stop`
@@ -127,7 +127,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
          * `pvVisits true` - Output the number of visits spent in the position after each move in each principal variation.
          * `pvEdgeVisits true` - Output the number of visits spent following each move in each principal variation.
          * `noResultValue true` - Output the predicted probability that the game ends in a no-result for each move.
-         * `reuseRootTree true` - This fork's opt-in extension for preserving searched children when changing first-ply `allow` or `avoid` restrictions. Enable it only after `list_commands` or `known_command` advertises `kg-reuse-root-tree`; querying that command returns the version `root-only-v1`. See [the reuse contract and regression](KG_ROOT_REUSE.md). Other settings that normally clear the search still do so. Reuse applies only to analysis for the player to move; analysis for the other player starts from an empty tree on every request.
+         * `reuseRootTree true` - This fork's opt-in extension for preserving searched children when changing first-ply `allow` or `avoid` restrictions. Enable it only after `list_commands` or `known_command` advertises `kg-reuse-root-tree`; querying that command returns the version `root-only-v1`. See [the reuse contract and regression](KG_ROOT_REUSE.md). Other settings that normally clear the search still do so. Analysis for the player not to move restarts the game's history at the current position. Its first request starts from an empty tree, and repeated requests for that player can reuse it until another command needs the game (see [KG_ROOT_REUSE.md](KG_ROOT_REUSE.md)).
       * Output format:
          * Outputted lines look like `info move E4 visits 487 utility -0.0408357 winrate 0.480018 scoreMean -0.611848 scoreStdev 24.7058 scoreLead -0.611848 scoreSelfplay -0.515178 prior 0.221121 lcb 0.477221 utilityLcb -0.0486664 order 0 pv E4 E3 F3 D3 F4 P4 P3 O3 Q3 O4 K3 Q6 S6 E16 E17 info move P16 visits 470 utility -0.0414945 winrate 0.479712 scoreMean -0.63075 scoreStdev 24.7179 scoreLead -0.63075 scoreSelfplay -0.5221 prior 0.220566 lcb 0.47657 utilityLcb -0.0502929 order 1 pv P16 P17 O17 Q17 O16 E17 H17 D15 C15 D14 C13 D13 C12 D12 info move E16 visits 143 utility -0.0534071 winrate 0.474509 scoreMean -0.729858 scoreStdev 24.7991 scoreLead -0.729858 scoreSelfplay -0.735747 prior 0.104652 lcb 0.470674 utilityLcb -0.0641425 order 2 pv E16 P4 P3 O3 Q3 O4 E3 H3 D5 C5`
          * Or, for example, if options like `rootInfo` and `ownership` are specified, they may look like: `info move E4 <same info for E4 as above> info move P16 <same info for P16 as above> info move E16 <same info for E16 as above> rootInfo visits 1101 <winrate, utility, other properties of root> ownership <361 floats predicting ownership of each board point>`
@@ -268,7 +268,7 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
 
   * `kata-set-params PARAMS`
      * Set multiple parameters at once. `PARAMS` should be a JSON dictionary of parameter names and values.
-     * All settings are validated before any are applied. Invalid JSON or a rejected setting returns a GTP error and leaves all current parameter settings unchanged, including those used by subsequent commands.
+     * All settings are validated before any are applied. Invalid JSON or a rejected setting returns a GTP error and leaves all current parameter settings unchanged.
 
   * `kata-get-models`
      * Returns a JSON array with information about the loaded models (main model and human SL model if available).
@@ -284,9 +284,9 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
      * Prints the result, in some user-readable format.
      * Will halt any ongoing search, may have the side effect of clearing the nn cache.
   * `printsgf [FILENAME]`
-     * Dumps the current position as a static sgf file to FILENAME, or as output if FILENAME missing or "-".
-     * The root node gives the starting player to move as `PL`, so `loadsgf` of a file without moves restores the same player to move.
-     * `loadsgf` of a file with moves also starts the game from the `PL` player and takes a first move by the other player out of turn, as `play` does. The position after the moves is the same as without `PL`, and `undo` back to the start gives the same player to move as the game that was written. `loadsgf FILE 1`, which loads none of the moves, leaves the player of the first move to move.
+     * Dumps the current game as a static sgf file to FILENAME, or as output if FILENAME missing or "-". The sgf contains the game from its starting position through all moves made, under the current rules.
+     * The root node gives the starting player to move as `PL` when a reader could not take it from the first move or, in a game without moves, from the setup stones (all black means white to move). So `loadsgf` of what `printsgf` wrote starts with the same player to move, including after `kg-set-player-to-move`.
+     * `loadsgf` starts the game from the `PL` player when the file gives one, also when loading none of the moves, and takes a first move by the other player out of turn, as `play` does. `undo` back to the start then gives the same player to move as the game that was written.
 
 ----
 

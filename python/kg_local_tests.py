@@ -52,6 +52,10 @@ BUNDLES = ('core', 'search', 'fp16', 'limited')
 WHOLE_SCRIPTS = ('runcmdtests.sh', 'runnnreferencetest.sh')
 # Files a subcommand writes besides its tee output: runoutputtests writes the book pages (cpp/tests/testbook.cpp).
 FOLDER_OUTPUTS = {'runoutputtests': ['tests/results/bookhtml/']}
+# runoutputtests lists every SGF and cfg under tests (cpp/tests/testmisc.cpp, cpp/dataio/files.cpp), the committed
+# ones under tests/results among them, such as upstream's gtp/cleanupallowed_roundtrip.sgf. Its work folder's
+# tests/results starts with those files only.
+COLLECTED_SUFFIXES = {'runoutputtests': ('.sgf', '.SGF', '.cfg')}
 
 # Subcommands whose arguments are MODEL inputsNHWC useNHWC [SYMMETRY] useFP16: the number after the subcommand
 # (cpp/command/runtests.cpp). Eigen refuses inputsNHWC=false and FP16 and ignores useNHWC
@@ -85,6 +89,7 @@ class Unit:
     commands: list[str]                # shell lines, run in order in the unit's work folder
     outputs: list[str] = field(default_factory=list)  # files it must write, relative to cpp/; a folder ends in /
     results: str = 'empty'             # tests/results starts empty, or as a copy of the committed one
+    collected: tuple[str, ...] = ()    # with 'empty': suffixes of the committed results files it starts with anyway
     models: list[str] = field(default_factory=list)
     substituted: bool = False
     skip: str = ''
@@ -212,7 +217,8 @@ def parse_line_script(cpp: Path, name: str, bundle: str, stderr_key: str, backen
         if clash:
             raise ScriptError(f'{where}: writes {out}, as unit {clash.id} ({clash.sources[0]}) does')
         unit = Unit(uid, bundle, [where], list(commands), outputs=[out] + FOLDER_OUTPUTS.get(sub, []), models=models,
-                    substituted=substituted, skip=skip, stderr_key=stderr_key.format(id=uid))
+                    substituted=substituted, skip=skip, stderr_key=stderr_key.format(id=uid),
+                    collected=COLLECTED_SUFFIXES.get(sub, ()))
         units.append(unit)
         by_command[commands] = unit
         writers[out] = unit
@@ -412,7 +418,8 @@ exit $status
 def make_work_folder(work: Path, cpp: Path, katago: Path, katago_log: Path, unit: Unit) -> None:
     """A folder that looks like cpp/ to the scripts: the top-level entries are links, tests/ is real folders whose
     small files are copies (runoutputtests does not follow folder links and touches the times of some test models)
-    and whose large files (models) are links, and tests/results starts empty or as a copy of the committed one."""
+    and whose large files (models) are links, and tests/results starts empty, empty but for the committed files
+    whose names end in unit.collected, or as a copy of the committed one."""
     work.mkdir(parents=True)
     for entry in sorted(os.listdir(cpp)):
         if entry not in NOT_LINKED and entry != 'tests':
@@ -434,6 +441,13 @@ def make_work_folder(work: Path, cpp: Path, katago: Path, katago_log: Path, unit
         shutil.copytree(tests / 'results', work / 'tests' / 'results', symlinks=True)
     else:
         (work / 'tests' / 'results').mkdir()
+        if unit.collected:
+            # Unchanged, these copies are not outputs: only files that differ from the snapshot before the run are.
+            for source in sorted((tests / 'results').rglob('*')):
+                if source.is_file() and source.name.endswith(unit.collected):
+                    target = work / 'tests' / 'results' / source.relative_to(tests / 'results')
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
     wrapper = work / 'katago'
     wrapper.write_text(WRAPPER.format(real=shlex.quote(str(katago)), log=shlex.quote(str(katago_log))),
                        encoding='utf-8')

@@ -33,7 +33,7 @@ Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scori
 B stones captured: 1
 W stones captured: 1
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B];B[];W[];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[];W[];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
 
 = 
 
@@ -54,7 +54,7 @@ Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scori
 B stones captured: 1
 W stones captured: 1
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B];B[];W[];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[7.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[];W[];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
 
 = 
 

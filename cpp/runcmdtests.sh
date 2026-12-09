@@ -9,6 +9,15 @@ do
     ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/$BASENAME.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false" < $CMDFILE 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr
 done
 
+# Same as above, but allowing the cleanup phases, for passes for ko, games that begin in a cleanup phase, and how
+# rule changes, undo and moves or searches out of turn treat them.
+for CMDFILE in tests/gtpcleanupallowed/*
+do
+    echo $CMDFILE
+    BASENAME=$(basename "$CMDFILE")
+    ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/$BASENAME.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false, preventCleanupPhase=false" < $CMDFILE 1> tests/results/gtp/$BASENAME.stdout 2> tests/results/gtp/$BASENAME.stderr
+done
+
 # Territory scoring only reaches a real game end (rather than a search-estimated score) when the
 # cleanup phases are allowed, so this one needs preventCleanupPhase=false and cannot be a plain
 # tests/gtp/ file sharing the config above. Scores a seki whose ko mouth at F6 is a point for black
@@ -32,10 +41,10 @@ echo tests/results/gtp/outofturnkorecapture
 echo -e 'boardsize 9\nkata-set-rules japanese\nset_position b c5 b d6 b d4 w f5 w e6 w e4 w d5\nplay b pass\nplay w pass\nplay b e5\nplay w a1\nplay w e5\nloadsgf tests/data/outofturnkorecapture.sgf\nprintsgf' | ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/outofturnkorecapture.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, preventCleanupPhase=false, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false" 1> tests/results/gtp/outofturnkorecapture.stdout 2> tests/results/gtp/outofturnkorecapture.stderr
 
 # The same cleanup phase, now with white's pass for ko at D5 made in turn, which printsgf writes as a pass marked
-# with a triangle at D5. Loading what printsgf wrote (tests/data/cleanuppassforko.sgf) must give the same game: the
+# with a triangle at D5. Loading what printsgf wrote (tests/data/loadsgfpassforko.sgf) must give the same game: the
 # marked pass is made as the pass for ko, so white's second D5 is again a capture and not another pass for ko.
 echo tests/results/gtp/loadsgfpassforko
-echo -e 'boardsize 9\nkata-set-rules japanese\nset_position b c5 b d6 b d4 w f5 w e6 w e4 w d5\nplay b pass\nplay w pass\nplay b e5\nplay w d5\nplay b j9\nplay w d5\nshowboard\nprintsgf\nloadsgf tests/data/cleanuppassforko.sgf\nshowboard\nprintsgf\nundo\nshowboard' | ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/loadsgfpassforko.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, preventCleanupPhase=false, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false" 1> tests/results/gtp/loadsgfpassforko.stdout 2> tests/results/gtp/loadsgfpassforko.stderr
+echo -e 'boardsize 9\nkata-set-rules japanese\nset_position b c5 b d6 b d4 w f5 w e6 w e4 w d5\nplay b pass\nplay w pass\nplay b e5\nplay w d5\nplay b j9\nplay w d5\nshowboard\nprintsgf\nloadsgf tests/data/loadsgfpassforko.sgf\nshowboard\nprintsgf\nundo\nshowboard' | ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/loadsgfpassforko.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, preventCleanupPhase=false, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false" 1> tests/results/gtp/loadsgfpassforko.stdout 2> tests/results/gtp/loadsgfpassforko.stderr
 
 echo tests/results/gtp/defaultkomitt
 echo 'genmove_debug b' | ./katago gtp -config configs/gtp_example.cfg -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz -override-config "logFile=tests/results/gtp/defaultkomitt.log, logDir=, logTimeStamp=false, maxVisits=100, maxPlayouts=10000, numSearchThreads=1, nnRandomize=false, rootSymmetryPruning=false, nnRandSeed=forTesting, searchRandSeed=forTesting, forDeterministicTesting=true, cudaUseFP16 = false, trtUseFP16 = false, openclUseFP16 = false, cudaUseNHWC = false, rules=, scoringRule=AREA,koRule=POSITIONAL,multiStoneSuicideLegal=false,taxRule=NONE,hasButton=false" 1> tests/results/gtp/defaultkomitt.stdout 2> tests/results/gtp/defaultkomitt.stderr

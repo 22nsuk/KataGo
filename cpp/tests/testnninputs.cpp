@@ -200,7 +200,7 @@ void Tests::runNNInputsV3V4Tests() {
       BoardHistory hist;
       Rules initialRules = Rules::getTrompTaylorish();
       initialRules = sgf->getRulesOrFailAllowUnspecified(initialRules);
-      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
       vector<Move>& moves = sgf->moves;
 
       for(size_t i = 0; i<moves.size(); i++) {
@@ -259,7 +259,7 @@ void Tests::runNNInputsV3V4Tests() {
       BoardHistory hist;
       Rules initialRules = Rules::getTrompTaylorish();
       initialRules = sgf->getRulesOrFailAllowUnspecified(initialRules);
-      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
       vector<Move>& moves = sgf->moves;
 
       for(size_t i = 0; i<moves.size(); i++) {
@@ -319,7 +319,7 @@ void Tests::runNNInputsV3V4Tests() {
       BoardHistory hist;
       Rules initialRules = Rules::getTrompTaylorish();
       initialRules = sgf->getRulesOrFailAllowUnspecified(initialRules);
-      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
       vector<Move>& moves = sgf->moves;
 
       for(size_t i = 0; i<moves.size(); i++) {
@@ -378,7 +378,7 @@ void Tests::runNNInputsV3V4Tests() {
       BoardHistory hist;
       Rules initialRules = Rules::getTrompTaylorish();
       initialRules = sgf->getRulesOrFailAllowUnspecified(initialRules);
-      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
       vector<Move>& moves = sgf->moves;
 
       for(size_t i = 0; i<moves.size(); i++) {
@@ -637,7 +637,7 @@ xxx..xx
       BoardHistory hist;
       Rules initialRules = Rules(Rules::KO_SIMPLE, Rules::SCORING_TERRITORY, Rules::TAX_SEKI, false, false, Rules::WHB_ZERO, false, 0.0f);
       initialRules = sgf->getRulesOrFailAllowUnspecified(initialRules);
-      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
 
       int nnXLen = 6;
       int nnYLen = 6;
@@ -714,7 +714,7 @@ xxx..xx
       BoardHistory hist;
       Rules initialRules;
       initialRules = sgf->getRulesOrFailAllowUnspecified(initialRules);
-      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false));
+      sgf->setupInitialBoardAndHist(initialRules, board, nextPla, hist,BoardHistoryModes(false,false),false);
       vector<Move>& moves = sgf->moves;
 
       int nnXLen = 13;
@@ -826,7 +826,7 @@ o.xoo.x
             string actualNCHW = run(false);
             expect(name,actualNHWC,actualNCHW);
             cout << "Rules: " << hist.rules << endl;
-            cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.whiteBonusScore << endl;
+            cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.scoringState.whiteBonusScore << endl;
             cout << "Encore phase: " << hist.encorePhase << endl;
             for(int i = 0; i<hist.moveHistory.size(); i++)
               cout << Location::toString(hist.moveHistory[i].loc,board) << " ";
@@ -1412,7 +1412,7 @@ ooxooxo
             Player nextPla;
             BoardHistory hist;
             Rules rules = sgf->getRulesOrFailAllowUnspecified(rulesToUse);
-            sgf->setupInitialBoardAndHist(rules, board, nextPla, hist,BoardHistoryModes(false,false));
+            sgf->setupInitialBoardAndHist(rules, board, nextPla, hist,BoardHistoryModes(false,false),false);
 
             int nnXLen = 9;
             int nnYLen = 9;
@@ -1641,7 +1641,7 @@ o.xoo.x
         string actualNCHW = run(false);
         expect(name,actualNHWC,actualNCHW);
         cout << "Rules: " << hist.rules << endl;
-        cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.whiteBonusScore << endl;
+        cout << "Komi and Bonus: " << hist.rules.komi << " " << hist.scoringState.whiteBonusScore << endl;
         cout << "Encore phase: " << hist.encorePhase << endl;
         for(int i = 0; i<hist.moveHistory.size(); i++)
           cout << Location::toString(hist.moveHistory[i].loc,board) << " ";

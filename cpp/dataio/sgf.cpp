@@ -492,8 +492,8 @@ float SgfNode::getKomiOrDefault(float defaultKomi) const {
   if(!suc)
     propertyFail("Could not parse komi in sgf");
   //Also rejects NaN. Checked before anything converts komi to an integer, which would be undefined for huge values.
-  //The range of komi accepted elsewhere is checked at the end instead, because foxwq and SGFC encode komi such as
-  //7.5 as KM[750], which is decoded below.
+  //Only a coarse bound here: foxwq and SGFC files write komi such as 7.5 as KM[750], which is decoded below, so the
+  //range accepted elsewhere is checked at the end, on the decoded komi.
   if(!(komi >= -1e6f && komi <= 1e6f))
     propertyFail("Komi in sgf is out of range: " + getSingleProperty("KM"));
 
@@ -1956,9 +1956,7 @@ Rules CompactSgf::getRulesOrWarn(const Rules& defaultRules, const std::function<
 }
 
 
-//Self-play games that start directly in a cleanup phase record it as "beganInEncorePhase=<phase>" in the root comment.
-//Returns 0 if there is no such entry.
-static int getBeganInEncorePhase(const SgfNode& rootNode) {
+int CompactSgf::getBeganInEncorePhase() const {
   if(!rootNode.hasProperty("C"))
     return 0;
   const string key = "beganInEncorePhase=";
@@ -1973,7 +1971,9 @@ static int getBeganInEncorePhase(const SgfNode& rootNode) {
   return 0;
 }
 
-void CompactSgf::setupInitialBoardAndHist(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes) const {
+void CompactSgf::setupInitialBoardAndHist(
+  const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, const BoardHistoryModes& modes, bool useBeganInEncorePhase
+) const {
   Color plPlayer = rootNode.getPLSpecifiedColor();
   if(plPlayer == P_BLACK || plPlayer == P_WHITE)
     nextPla = plPlayer;
@@ -2001,7 +2001,7 @@ void CompactSgf::setupInitialBoardAndHist(const Rules& initialRules, Board& boar
   if(!suc)
     throw StringError("setupInitialBoardAndHist: initial board position contains invalid stones or zero-liberty stones");
   //The cleanup phases exist only under territory scoring. If the caller chose other rules, start in the main phase.
-  int encorePhase = initialRules.scoringRule == Rules::SCORING_TERRITORY ? getBeganInEncorePhase(rootNode) : 0;
+  int encorePhase = (useBeganInEncorePhase && initialRules.scoringRule == Rules::SCORING_TERRITORY) ? getBeganInEncorePhase() : 0;
   hist = BoardHistory(board,nextPla,initialRules,encorePhase,modes);
   if(hist.initialTurnNumber < board.numStonesOnBoard())
     hist.initialTurnNumber = board.numStonesOnBoard();
@@ -2048,12 +2048,13 @@ void CompactSgf::playMovesTolerant(Board& board, Player& nextPla, BoardHistory& 
 }
 
 void CompactSgf::setupBoardAndHistAssumeLegal(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, const BoardHistoryModes& modes) const {
-  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes);
+  const bool useBeganInEncorePhase = true;
+  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes, useBeganInEncorePhase);
   playMovesAssumeLegal(board, nextPla, hist, turnIdx);
 }
 
 void CompactSgf::setupBoardAndHistTolerant(const Rules& initialRules, Board& board, Player& nextPla, BoardHistory& hist, int64_t turnIdx, bool preventEncore, const BoardHistoryModes& modes) const {
-  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes);
+  setupInitialBoardAndHist(initialRules, board, nextPla, hist, modes, !preventEncore);
   playMovesTolerant(board, nextPla, hist, turnIdx, preventEncore);
 }
 
@@ -2162,22 +2163,19 @@ void WriteSgf::writeSgf(
   );
 }
 
-//Write the game that is initialBoard followed by moves, with the rules, handicap and result of endHist.
-//If restartIfOutOfTurn, the moves were made on a history that starts over at a move out of turn, and are replayed
-//on one here, to find the moves that were passes for ko in the game.
-static void writeSgfOfMoves(
+//Writes the game given by initialBoard, initialPla, initialEncorePhase and moves, as described for writeSgfForMoves.
+static void writeSgfHelper(
   ostream& out, const string& bName, const string& wName,
-  const Board& initialBoard, Player initialPla, int initialEncorePhase,
-  const std::vector<Move>& moves, const std::vector<bool>& preventEncoreByMove, bool restartIfOutOfTurn,
-  bool writeInitialPla,
   const BoardHistory& endHist,
+  const Board& initialBoard, Player initialPla, int initialEncorePhase, int handicapForSgf,
+  const vector<Move>& moves, const vector<Loc>& passForKoLocs,
   const FinishedGameData* gameData,
   bool tryNicerRulesString,
   bool omitResignPlayerMove,
   double overrideFinishedWhiteScore,
   const std::vector<std::string>& extraComments
 ) {
-  testAssert(preventEncoreByMove.size() == moves.size());
+  testAssert(moves.size() == passForKoLocs.size());
   const Rules& rules = endHist.rules;
 
   int xSize = initialBoard.x_size;
@@ -2189,16 +2187,7 @@ static void writeSgfOfMoves(
     out << "SZ[" << xSize << ":" << ySize << "]";
   out << "PB[" << bName << "]";
   out << "PW[" << wName << "]";
-
-  if(gameData != NULL) {
-    out << "HA[" << gameData->handicapForSgf << "]";
-  }
-  else {
-    BoardHistory histCopy(endHist);
-    //Always use true for computing the handicap value that goes into an sgf
-    histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
-    out << "HA[" << histCopy.computeNumHandicapStones() << "]";
-  }
+  out << "HA[" << handicapForSgf << "]";
 
   out << "KM[" << rules.komi << "]";
   out << "RU[" << (tryNicerRulesString ? rules.toStringNoKomiMaybeNice() : rules.toStringNoKomi()) << "]";
@@ -2237,9 +2226,7 @@ static void writeSgfOfMoves(
   }
 
   //Readers take the first player from the first move, or if there are no moves, assume white if the setup stones
-  //are all black and black otherwise. Record it explicitly when that would be wrong, and always when asked to
-  //(writeInitialPla): without PL, a reader with no moves to go by guesses from the stones and can guess wrong.
-  //The game written is initialBoard and moves, which after a restart are not endHist's own.
+  //are all black and black otherwise. Record it explicitly only when that would be wrong.
   {
     const bool firstMoveIsOmittedResign =
       omitResignPlayerMove && moves.size() == 1 && endHist.isGameFinished && endHist.isResignation &&
@@ -2249,7 +2236,7 @@ static void writeSgfOfMoves(
       inferredPla = moves[0].pla;
     else
       inferredPla = (hasAB && !hasAW) ? P_WHITE : P_BLACK;
-    if(writeInitialPla || inferredPla != initialPla)
+    if(inferredPla != initialPla)
       out << "PL[" << (initialPla == P_WHITE ? "W" : "B") << "]";
   }
 
@@ -2300,8 +2287,6 @@ static void writeSgfOfMoves(
   }
 
   //Self-play game data records this above. Otherwise record it here, so that reading the SGF back starts in that phase.
-  //This is the phase the moves written start from: a restart sets endHist's own initialEncorePhase to the phase
-  //it restarted in, which is not where this SGF starts.
   if(gameData == NULL && initialEncorePhase != 0) {
     if(commentOut.str().length() > 0)
       commentOut << ",";
@@ -2318,18 +2303,12 @@ static void writeSgfOfMoves(
     out << "C[" << commentOut.str() << "]";
 
   string comment;
-  Board board(initialBoard);
-  //Replay faithfully under the same BoardHistoryModes the game was played with, and for each move the same
-  //preventEncore, so that passes that did not start the encore in the game do not start it here.
-  BoardHistory hist(board,initialPla,endHist.rules,initialEncorePhase,endHist.modes);
   for(size_t i = 0; i<moves.size(); i++) {
     comment.clear();
     out << ";";
 
     Loc loc = moves[i].loc;
     Player pla = moves[i].pla;
-    if(restartIfOutOfTurn)
-      hist.restartIfOutOfTurn(board,pla);
 
     bool isResignMove = endHist.isGameFinished && endHist.isResignation && endHist.winner == getOpp(pla) && i+1 == moves.size();
     if(!(omitResignPlayerMove && isResignMove)) {
@@ -2337,17 +2316,12 @@ static void writeSgfOfMoves(
         out << "B[";
       else
         out << "W[";
-
-      bool isPassForKo = hist.isPassForKo(board,loc,pla);
-      if(isPassForKo)
-        writeSgfLoc(out,Board::PASS_LOC,xSize,ySize);
-      else
-        writeSgfLoc(out,loc,xSize,ySize);
+      writeSgfLoc(out,loc,xSize,ySize);
       out << "]";
 
-      if(isPassForKo) {
+      if(passForKoLocs[i] != Board::NULL_LOC) {
         out << "TR[";
-        writeSgfLoc(out,loc,xSize,ySize);
+        writeSgfLoc(out,passForKoLocs[i],xSize,ySize);
         out << "]";
         comment += "Pass for ko";
       }
@@ -2421,9 +2395,6 @@ static void writeSgfOfMoves(
 
     if(comment.length() > 0)
       out << "C[" << comment << "]";
-
-    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL,preventEncoreByMove[i]);
-
   }
   out << ")";
 }
@@ -2437,56 +2408,64 @@ void WriteSgf::writeSgf(
   double overrideFinishedWhiteScore,
   const std::vector<std::string>& extraComments
 ) {
-  const bool restartIfOutOfTurn = false;
-  const bool writeInitialPla = false;
-  writeSgfOfMoves(
-    out,
-    bName,
-    wName,
-    endHist.initialBoard,
-    endHist.initialPla,
-    endHist.initialEncorePhase,
-    endHist.moveHistory,
-    endHist.preventEncoreHistory,
-    restartIfOutOfTurn,
-    writeInitialPla,
-    endHist,
-    gameData,
-    tryNicerRulesString,
-    omitResignPlayerMove,
-    overrideFinishedWhiteScore,
-    extraComments
+  int handicapForSgf;
+  if(gameData != NULL)
+    handicapForSgf = gameData->handicapForSgf;
+  else {
+    BoardHistory histCopy(endHist);
+    //Always use true for computing the handicap value that goes into an sgf
+    histCopy.setAssumeMultipleStartingBlackMovesAreHandicap(true);
+    handicapForSgf = histCopy.computeNumHandicapStones();
+  }
+
+  //BoardHistory records a pass for ko as a move at the ko. Write it as a marked pass.
+  //Replay faithfully from the same initial state the game was played from.
+  vector<Move> moves;
+  vector<Loc> passForKoLocs;
+  Board board(endHist.initialBoard);
+  BoardHistory hist = endHist.copyToInitial();
+  for(size_t i = 0; i<endHist.moveHistory.size(); i++) {
+    Loc loc = endHist.moveHistory[i].loc;
+    Player pla = endHist.moveHistory[i].pla;
+    if(hist.isPassForKo(board,loc,pla)) {
+      moves.push_back(Move(Board::PASS_LOC,pla));
+      passForKoLocs.push_back(loc);
+    }
+    else {
+      moves.push_back(Move(loc,pla));
+      passForKoLocs.push_back(Board::NULL_LOC);
+    }
+    hist.makeBoardMoveAssumeLegal(board,loc,pla,NULL);
+  }
+
+  writeSgfHelper(
+    out,bName,wName,endHist,endHist.initialBoard,endHist.initialPla,endHist.initialEncorePhase,handicapForSgf,
+    moves,passForKoLocs,gameData,tryNicerRulesString,omitResignPlayerMove,overrideFinishedWhiteScore,extraComments
   );
 }
 
-void WriteSgf::writeSgfOfEngineGame(
+void WriteSgf::writeSgfForMoves(
   ostream& out, const string& bName, const string& wName,
-  const Board& initialBoard, Player initialPla, int initialEncorePhase,
-  const std::vector<Move>& moves, bool preventEncore,
   const BoardHistory& endHist,
+  const Board& initialBoard, Player initialPla, int initialEncorePhase,
+  const vector<Move>& moves, const vector<Loc>& passForKoLocs,
   bool tryNicerRulesString,
   double overrideFinishedWhiteScore
 ) {
-  const bool restartIfOutOfTurn = true;
-  const bool writeInitialPla = true;
-  const FinishedGameData* gameData = NULL;
-  const bool omitResignPlayerMove = false;
-  writeSgfOfMoves(
-    out,
-    bName,
-    wName,
-    initialBoard,
-    initialPla,
-    initialEncorePhase,
-    moves,
-    std::vector<bool>(moves.size(),preventEncore),
-    restartIfOutOfTurn,
-    writeInitialPla,
-    endHist,
-    gameData,
-    tryNicerRulesString,
-    omitResignPlayerMove,
-    overrideFinishedWhiteScore,
-    std::vector<std::string>()
+  //Count handicap stones from the game being written, which may differ from the one endHist was made from. Count them
+  //the way endHist does, so that the handicap agrees with the result.
+  int handicapForSgf;
+  {
+    BoardHistory hist(initialBoard,initialPla,endHist.rules,0,endHist.modes);
+    hist.setAssumeMultipleStartingBlackMovesAreHandicap(endHist.assumeMultipleStartingBlackMovesAreHandicap);
+    hist.setOverrideNumHandicapStones(endHist.overrideNumHandicapStones);
+    for(size_t i = 0; i<moves.size() && !hist.scoringState.handicapCountIsFinal(); i++)
+      hist.scoringState.updateHandicapCountAfterMove(moves[i].loc,moves[i].pla);
+    handicapForSgf = hist.computeNumHandicapStones();
+  }
+
+  writeSgfHelper(
+    out,bName,wName,endHist,initialBoard,initialPla,initialEncorePhase,handicapForSgf,
+    moves,passForKoLocs,NULL,tryNicerRulesString,false,overrideFinishedWhiteScore,std::vector<std::string>()
   );
 }

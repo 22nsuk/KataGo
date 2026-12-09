@@ -28,15 +28,22 @@ the capability query.
 
 ## Contract
 
-Reuse is available only to a search for the player to move. A GTP analysis request
-for the other player, such as `kata-analyze W` while Black is to move, discards the
-existing tree and searches from an empty tree. The engine then goes back to the game,
-so an identical repeat starts from an empty tree again, and so does the next search
-for the player to move. `set_position` leaves Black to move, so in a position set up that
-way White's analysis gets no reuse unless White is first named as the player to move with
-`kg-set-player-to-move w`. Clients detect that command in `list_commands`, as they do
-`kg-reuse-root-tree`. It works only before any move has been played; after a move, the
-player to move follows from the moves.
+A GTP search or analysis request for the player not to move, such as `kata-analyze W`
+while Black is to move, restarts the game's history at the current position with that
+player to move, as a move out of turn does, and its first request searches from an empty
+tree. The engine keeps that restarted position, and its tree, until a command needs the
+game itself. Searches for the same player and `play` by that player do not, and neither do
+commands that read no game state (`commandsNotNeedingBotSync` in `cpp/command/gtp.cpp`,
+which includes `kg-reuse-root-tree` and `kata-get-param-state`). So repeated requests for
+that player can reuse the tree under the rules below. A request for the player to move, or
+any other command, first rebuilds the game from its record, after which the next search
+starts from an empty tree.
+
+The restarted history has no ko or pass history. `set_position` leaves Black to move, so in
+a position set up that way White's analysis searches such a restart unless White is first
+named as the player to move with `kg-set-player-to-move w`. Clients detect that command in
+`list_commands`, as they do `kg-reuse-root-tree`. It works only before any move has been
+played; after a move, the player to move follows from the moves.
 
 With the position, player, and search configuration unchanged, a changed restriction
 can retain the tree only when both the previous and next black/white restriction
@@ -183,7 +190,8 @@ shared entries, and resumption after clearing masks or playing a move. Ordinary 
 first-ply searches continue to exercise compatible cache reuse and child promotion.
 GTP checks exercise empty-list and inactive-color requests
 as well as komi, rule, and player invalidation of a warmed tree. They also check that
-repeated searches for the player not to move each start from an empty tree.
+the first search for the player not to move starts from an empty tree, that repeated
+searches for that player keep it, and that going back to the player to move starts over.
 Symmetry regressions cover pass-only and inactive-color restrictions, excluding a
 nonrepresentative, equivalent empty/all-zero masks, retained children and visits,
 representative changes, sticky pruning disablement, and resets on clearing or playing

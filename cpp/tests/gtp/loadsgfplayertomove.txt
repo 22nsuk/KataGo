@@ -16,7 +16,7 @@ showboard
 printsgf
 undo
 showboard
-# Loading none of the moves leaves the player of the first move to move.
+# Loading none of the moves still starts from the PL player, as the game that was written did.
 loadsgf tests/results/gtp/loadsgfplayertomove_white.printsgf 1
 showboard
 # Black stones only with Black to move, White moves first, under territory scoring. The SGF reader alone takes

@@ -234,11 +234,7 @@ void Search::setPlayerAndClearHistory(Player pla) {
   clearSearch();
   rootPla = pla;
   plaThatSearchIsFor = C_EMPTY;
-  rootBoard.clearSimpleKoLoc();
-  //The same game goes on, whether we get multiple moves in a row by some player or search for the player not
-  //to move, so keep its turn number, and its handicap, bonus points and button rather than counting them again
-  //from the board.
-  rootHistory.restartKeepingGameState(rootBoard,rootPla);
+  rootHistory.restartWithPlayerToMove(rootBoard,rootPla);
   applyHistoryModesToRootHistory();
 
   rootKoHashTable->recompute(rootHistory);
@@ -458,16 +454,11 @@ void Search::clearSearch() {
 }
 
 bool Search::isLegalTolerant(Loc moveLoc, Player movePla) const {
-  if(movePla != rootPla && (movePla == P_BLACK || movePla == P_WHITE)) {
-    //makeMove starts the history over before a move out of turn, so that is the history to ask. The root's own
-    //history can answer differently: in the encore it takes a move onto a stone whose capture is blocked for ko
-    //as a pass for ko, and once the history has started over nothing is blocked and the move would land on the
-    //stone.
-    Board board = rootBoard;
-    BoardHistory hist = rootHistory;
-    board.clearSimpleKoLoc();
-    hist.restartKeepingGameState(board,movePla);
-    return hist.isLegalTolerant(board,moveLoc,movePla);
+  //A move by the player not to move is made after restarting the history (setPlayerAndClearHistory), which removes
+  //all ko recapture blocks, so it can never be a pass for ko and must be an ordinary legal move.
+  if(movePla != rootPla) {
+    const bool multiStoneSuicideLegal = true;
+    return rootBoard.isLegalIgnoringKo(moveLoc,movePla,multiStoneSuicideLegal);
   }
   return rootHistory.isLegalTolerant(rootBoard,moveLoc,movePla);
 }
@@ -499,7 +490,7 @@ bool Search::makeMove(Loc moveLoc, Player movePla, bool preventEncore) {
   //Compute these first so we can know if we need to set forceNonTerminal below.
   rootHistory.makeBoardMoveAssumeLegal(rootBoard,moveLoc,rootPla,rootKoHashTable,preventEncore);
   rootPla = getOpp(rootPla);
-  rootKoHashTable->recompute(rootHistory);
+  rootKoHashTable->updateAfterMove(rootHistory);
 
   if(rootNode != NULL) {
     SearchNode* child = NULL;
