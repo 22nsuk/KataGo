@@ -1,0 +1,20 @@
+# With preventCleanupPhase=false, two black passes in a row would start the cleanup phase if the game were
+# one history, where black's ko capture at E5 would block white from retaking at D5. The engine starts its
+# history over at the second pass, so it stays in the main phase and white does retake. printsgf must then
+# write the whole game with white's D5 as a move and not as a pass for ko, which takes replaying the moves on
+# a history that starts over at the second pass too.
+boardsize 9
+kata-set-rules japanese
+set_position b c5 b d6 b d4 w f5 w e6 w e4 w d5
+play b pass
+play b pass
+play w j9
+play b e5
+play w a1
+play b a2
+play w d5
+printsgf
+play b j1
+play w j2
+play b e5
+printsgf

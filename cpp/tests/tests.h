@@ -15,6 +15,9 @@ class NNEvaluator;
 
 namespace Tests {
   void runEvalCacheTests();
+  void runKgNNLessSearchTests();
+  void runKgBackendPolicyTests();
+  void runKgConfigTests(const std::string& dataPath);
   //testboardbasic.cpp
   void runBoardIOTests();
   void runBoardBasicTests();

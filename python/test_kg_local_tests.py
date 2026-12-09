@@ -38,8 +38,8 @@ NEED_DOWNLOADS = {'runNNOnTinyBoardTestB28', 'runNNBatchingTestNHWCB28', 'runSea
 EIGEN_SUBSTITUTED = {'runSearchTests-iNCHW-cNCHW', 'runSearchTests-r4-iNCHW-cNCHW', 'runSearchTestsV3-g2-iNCHW-cNCHW',
                      'runSearchTestsV3-g2-s5', 'runNNOnTinyBoardTest', 'runNNSymmetriesTest', 'runSearchTestsV8',
                      'runSearchTestsV8Bin', 'runSearchTestsV9', 'runNNBatchingTest'}
-CMDTESTS_LEFT_OUT = ['runcmdtests.sh:64', 'runcmdtests.sh:66', 'runcmdtests.sh:68', 'runcmdtests.sh:70',
-                     'runcmdtests.sh:104']
+CMDTESTS_LEFT_OUT = ['runcmdtests.sh:43', 'runcmdtests.sh:45', 'runcmdtests.sh:47', 'runcmdtests.sh:49',
+                     'runcmdtests.sh:83']
 
 
 class RepositoryScriptsTest(unittest.TestCase):

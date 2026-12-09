@@ -1052,6 +1052,7 @@ add_executable(katago
   dataio/loadmodel.cpp
   dataio/homedata.cpp
   dataio/files.cpp
+  dataio/kgsgf.cpp
   neuralnet/nninputs.cpp
   neuralnet/sgfmetadata.cpp
   neuralnet/modelversion.cpp
@@ -1096,6 +1097,9 @@ add_executable(katago
   tests/testcommon.cpp
   tests/testconfig.cpp
   tests/testevalcache.cpp
+  tests/testkgbackendpolicy.cpp
+  tests/testkgconfig.cpp
+  tests/testkgsearchnonn.cpp
   tests/testmisc.cpp
   tests/testnnevalcanary.cpp
   tests/testbackendreference.cpp

@@ -1,0 +1,14 @@
+# With preventCleanupPhase=false, the two passes start the cleanup phase, where black's ko capture at E5 blocks
+# white from retaking, and a white move at E5 in turn is a pass for ko. White moves out of turn here, and the
+# engine starts its history over at such a move, after which nothing is blocked and E5 is just black's stone.
+# So the move is illegal, for play and for an SGF with the same moves, and neither changes the game.
+boardsize 9
+kata-set-rules japanese
+set_position b c5 b d6 b d4 w f5 w e6 w e4 w d5
+play b pass
+play w pass
+play b e5
+play w a1
+play w e5
+loadsgf tests/data/outofturnkorecapture.sgf
+printsgf
