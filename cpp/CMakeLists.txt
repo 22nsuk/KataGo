@@ -1052,6 +1052,7 @@ add_executable(katago
   dataio/loadmodel.cpp
   dataio/homedata.cpp
   dataio/files.cpp
+  dataio/kgsgf.cpp
   neuralnet/nninputs.cpp
   neuralnet/sgfmetadata.cpp
   neuralnet/modelversion.cpp
