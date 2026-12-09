@@ -4,6 +4,11 @@
 Most cases start with one side far behind on a 9x9 board with stones of both colors.
 This avoids the handicap-game resignation delay, without depending on extreme
 komi or on the model's choice of a particular move.
+
+The win/loss history belongs to the GTP game record, one result for each turn. Only a
+search for the side to move in the record is kept: a search for the other player, such
+as after consecutive moves by one color, is not comparable with the others and does not
+count toward resignation (upstream 24eb2edf).
 """
 
 import argparse
@@ -32,6 +37,9 @@ class ResignationCase:
                   if f'{column}{row}' not in ('B2', 'H2')]
         stones += [f'{self.player} {move}' for move in ('A8', 'B8', 'A9', 'B9')]
         self.probe.command('set_position ' + ' '.join(stones))
+        # set_position leaves Black to move. Name the losing player instead, so that its
+        # searches are for the side to move and count toward resignation.
+        self.probe.command(f'kg-set-player-to-move {self.player}')
 
     def search(self, resigned=False, *, player=None, command='kata-search_analyze', winning=False):
         player = player or self.player
@@ -66,14 +74,26 @@ class ResignationCase:
     def play(self, move, *, player=None):
         self.probe.command(f'play {player or self.player} {move}')
 
+    def turn(self, move, reply):
+        # The losing player's move and the other player's reply, after which the losing
+        # player is to move again.
+        self.play(move)
+        self.play(reply, player=self.opponent)
+
 
 def check_same_color_turns(case):
-    # Consecutive moves by one color reset Search's internal history. The GTP
-    # history still advances, so the third distinct position must count.
+    # Consecutive moves by one color restart Search's history, while the GTP record keeps
+    # the game and its move count. The searches after C8 and D8 are for the player not to
+    # move, so they are not recorded, and the third losing search does not resign.
     case.search()
     case.play('C8')
     case.search()
     case.play('D8')
+    case.search()
+    # Back on the losing player's turn, the first search above is the only earlier result.
+    case.play('J9', player=case.opponent)
+    case.search()
+    case.turn('E8', 'H9')
     case.search(resigned=True)
 
 
@@ -95,6 +115,7 @@ def check_mixed_evaluations(case):
             side = case.player if row < 5 or (row == 5 and column < 'E') else case.opponent
             stones.append(f'{side} {column}{row}')
     case.probe.command('set_position ' + ' '.join(stones))
+    case.probe.command(f'kg-set-player-to-move {case.player}')
     case.search(winning=True)
     case.play('pass')
     case.play('E5', player=case.opponent)
@@ -121,60 +142,58 @@ def check_interleaved_searches(case):
 
 def check_same_position(case):
     # Reach the minimum move count first, so it cannot hide duplicate entries.
-    case.play('J9', player=case.opponent)
-    case.play('A7')
+    case.turn('A7', 'J9')
     for command in ('kata-search', 'kata-search_analyze') * 3:
         case.search(command=command)
-    case.play('C8')
+    case.turn('C8', 'H9')
     for command in ('kata-search_analyze', 'kata-search', 'kata-search_analyze'):
         case.search(command=command)
-    case.play('D8')
+    case.turn('D8', 'G9')
     case.search(resigned=True)
 
 
-def check_opposite_color_replaces(case):
+def check_opposite_color_not_recorded(case):
     case.search()
-    # There is one entry per position, including when a different color searches
-    # it again. This must replace, rather than retain, the losing side's entry.
+    # A search for the other color at the same position is for the player not to move.
+    # It is not recorded, so the losing side's result stays and still counts.
     case.search(player=case.opponent)
-    case.play('C8')
+    case.turn('C8', 'J9')
     case.search()
-    case.play('J9', player=case.opponent)
-    case.search()
-    case.play('D8')
+    case.turn('D8', 'H9')
     case.search(resigned=True)
 
 
 def check_same_komi(case):
     case.search()
-    case.play('C8')
+    case.turn('C8', 'J9')
     case.probe.command('komi 7.5')
     case.search()
-    case.play('D8')
+    case.turn('D8', 'H9')
     case.probe.command('komi 7.50')
     case.search(resigned=True)
 
 
 def check_changed_komi(case):
     case.search()
-    case.play('C8')
+    case.turn('C8', 'J9')
     case.search()
-    case.play('D8')
+    case.turn('D8', 'H9')
     case.probe.command('komi 8.5')
     assert float(case.probe.command('get_komi')) == 8.5
+    # With the old komi this would be the third losing result.
     case.search()
     # Advance distinct positions while preserving the clearly losing fixture.
-    case.play('J9', player=case.opponent)
+    case.turn('E8', 'G9')
     case.search()
-    case.play('H9', player=case.opponent)
+    case.turn('F8', 'J8')
     case.search(resigned=True)
 
 
 def check_rejected_komi(case):
     case.search()
-    case.play('C8')
+    case.turn('C8', 'J9')
     case.search()
-    case.play('D8')
+    case.turn('D8', 'H9')
     for argument in ('nan', 'inf', '0.25', 'invalid', '10000000', '7.5 extra'):
         text = f'komi {argument}'
         try:
@@ -189,21 +208,24 @@ def check_rejected_komi(case):
 
 def check_undo(case):
     case.search()
-    case.play('C8')
+    case.turn('C8', 'J9')
     case.search()
-    case.play('D8')
+    case.turn('D8', 'H9')
     case.probe.command('undo')
+    case.probe.command('undo')
+    # Undo keeps the results of the turns still in the game. Back at the second search's
+    # position, a new search replaces its result.
     case.search()
-    case.play('D8')
-    case.search()
-    case.play('E8')
+    case.turn('D8', 'H9')
     case.search(resigned=True)
 
 
 def check_set_position(case):
     case.search()
-    case.play('C8')
+    case.turn('C8', 'J9')
     case.search()
+    # A new position starts a new record. Results kept from the old game would make
+    # the search after J9 in check_same_color_turns the third losing one.
     case.setup()
     check_same_color_turns(case)
 
@@ -249,7 +271,7 @@ CASES = (
     ('mixed-evaluations', check_mixed_evaluations),
     ('interleaved-searches', check_interleaved_searches),
     ('same-position', check_same_position),
-    ('opposite-color-replaces', check_opposite_color_replaces),
+    ('opposite-color-not-recorded', check_opposite_color_not_recorded),
     ('same-komi', check_same_komi),
     ('changed-komi', check_changed_komi),
     ('rejected-komi', check_rejected_komi),

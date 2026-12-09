@@ -527,22 +527,19 @@ def run(executable: Path, model: Path, output: Path, player: str = "B", threads:
                 previous = probe.warm_bounded(restrictions, warm_minimum)
                 probe.command(command)
                 bounded_reset(restrictions, previous, command)
-            # Reuse is promised only for the player to move. A search for the other player
-            # starts from an empty tree, and so does each identical repeat of it, because the
-            # engine goes back to the game after every such search. The first request is also
-            # a player change away from the warm tree; a repeat would instead hold the
-            # previous request's visits plus new playouts if the engine kept that tree.
+            # A search for the player not to move restarts the game's history for that player, as
+            # a move out of turn does, so its first request starts from an empty tree; it is also a
+            # player change away from the warm tree. The engine keeps that restarted position and
+            # its tree for further requests for the same player, so each repeat holds the previous
+            # request's visits plus new playouts. A request for the player to move rebuilds the game
+            # from its record, which starts the tree over (docs/KG_ROOT_REUSE.md).
             previous = probe.warm_bounded('', warm_minimum)
             probe.player = 'W' if player == 'B' else 'B'
             out_of_turn = bounded_reset('', previous, 'Changed analysis player')
-            for _ in range(2):
-                repeated = probe.bounded_search('')
-                assert VISIT_BUDGET <= repeated['visits'] <= reset_upper_bound, (
-                    'A search for the player not to move must start from an empty tree', out_of_turn, repeated)
-                results.append({**repeated, 'resetFromVisits': out_of_turn['visits'],
-                                'resetReason': 'Repeated search for the player not to move'})
-                out_of_turn = repeated
+            out_of_turn = probe.warm_bounded('', warm_minimum, out_of_turn['visits'])
+            results.append(out_of_turn)
             probe.player = player
+            bounded_reset('', out_of_turn, 'Analysis back to the player to move')
             probe.command('kata-set-rules chinese')
             # A position restored from stones alone keeps the tree for the player named to
             # move, White included. The game above then comes back for the checks below.

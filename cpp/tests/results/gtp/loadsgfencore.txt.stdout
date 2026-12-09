@@ -6,18 +6,17 @@
  8 . . . . . . . . .
  7 . . . . . . . . .
  6 . . . X O . . . .
- 5 . . X O1. O . . .
+ 5 . . X O3. O . . .
  4 . . . X O . . . .
  3 . . . . . . . . .
  2 . . . . . . . . .
  1 . . . . . . . . .
 Next player: Black
-Game phase: 1
 Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
 B stones captured: 1
 W stones captured: 1
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[ee];W[];B[ia];W[de])
 
 = 
 
@@ -27,18 +26,17 @@ W stones captured: 1
  8 . . . . . . . . .
  7 . . . . . . . . .
  6 . . . X O . . . .
- 5 . . X .2X1O . . .
+ 5 . . X . X1O . . .
  4 . . . X O . . . .
  3 . . . . . . . . .
  2 . . . . . . . . .
  1 . . . . . . . . .
 Next player: White
-Game phase: 1
 Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
 B stones captured: 0
 W stones captured: 1
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[B]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef];B[ee];W[];B[ia])
 
 = 
 
@@ -48,16 +46,15 @@ W stones captured: 1
  8 . . . . . . . . .
  7 . . . . . . . . .
  6 . . . X O . . . .
- 5 . . X O1. O . . .
+ 5 . . X O3. O . . .
  4 . . . X O . . . .
  3 . . . . . . . . .
  2 . . . . . . . . .
  1 . . . . . . . . .
 Next player: Black
-Game phase: 1
 Rules: {"friendlyPassOk":false,"hasButton":false,"ko":"SIMPLE","komi":6.5,"scoring":"TERRITORY","suicide":false,"tax":"SEKI","whiteHandicapBonus":"0"}
 B stones captured: 1
 W stones captured: 1
 
-= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[W]C[beganInEncorePhase=1];B[ee];W[]TR[de]C[Pass for ko];B[ia];W[de])
+= (;FF[4]GM[1]SZ[9]PB[]PW[]HA[0]KM[6.5]RU[Japanese]AB[dd][ce][df]AW[ed][de][fe][ef]PL[W];B[ee];W[];B[ia];W[de])
 

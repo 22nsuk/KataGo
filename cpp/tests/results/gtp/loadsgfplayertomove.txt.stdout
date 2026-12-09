@@ -81,7 +81,7 @@ W stones captured: 0
  3 . . X . . . . . .
  2 . . . . . . . . .
  1 . . . . . . . . .
-Next player: Black
+Next player: White
 Rules: {"friendlyPassOk":true,"hasButton":false,"ko":"SIMPLE","komi":7.5,"scoring":"AREA","suicide":false,"tax":"NONE","whiteHandicapBonus":"N"}
 B stones captured: 0
 W stones captured: 0

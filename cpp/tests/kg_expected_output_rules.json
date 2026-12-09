@@ -207,23 +207,6 @@
       ]
     },
     {
-      "id": "stale.gtp-basic-search-debug",
-      "kind": "stale-fork",
-      "modes": [
-        "vs-committed"
-      ],
-      "files": [
-        "tests/results/gtp/basic.txt.stderr",
-        "tests/results/gtp/basic.txt.log"
-      ],
-      "action": "skip-vs-committed",
-      "reason": "Fork b4088055 keeps the turn number across a history restart, so the kata-search_debug w block after kata-search b now shows MoveNum 1 where upstream's RTX A5000 file shows 0. Fixing the block needs RTX A5000 values; the fork leaves the files as upstream has them and checks them base-vs-head.",
-      "evidence": [
-        "cpp/tests/gtp/basic.txt: kata-search b, then kata-search_debug w",
-        "upstream 52df93bf and the fork on one RTX 4090: MoveNum 0 vs 1, \"NN rows: 0\" vs 1, in this block only"
-      ]
-    },
-    {
       "id": "models.require-big-models",
       "kind": "missing-input",
       "modes": [
@@ -240,6 +223,7 @@
         "tests/results/gtp/humansl.log",
         "tests/results/gtp/humansl.stderr",
         "tests/results/gtp/humansl.stdout",
+        "tests/results/gtp/humansl2.log",
         "tests/results/gtp/humansl2.stderr",
         "tests/results/gtp/humansl2.stdout",
         "tests/results/gtp/searchcancellable.log",
@@ -390,7 +374,10 @@
         "tests/results/analysis/symmetry_with_pruning.txt.log",
         "tests/results/gtp/avoidcorners.log",
         "tests/results/gtp/avoidcorners.stderr",
+        "tests/results/gtp/basic.txt.log",
+        "tests/results/gtp/basic.txt.stderr",
         "tests/results/gtp/basic.txt.stdout",
+        "tests/results/gtp/cleanupallowed.txt.log",
         "tests/results/gtp/defaultkomibutton.log",
         "tests/results/gtp/defaultkomibutton.stderr",
         "tests/results/gtp/defaultkomiterr.log",
@@ -399,6 +386,7 @@
         "tests/results/gtp/defaultkomitt.stderr",
         "tests/results/gtp/ending.txt.log",
         "tests/results/gtp/ending.txt.stderr",
+        "tests/results/gtp/focus.txt.log",
         "tests/results/gtp/focus.txt.stdout",
         "tests/results/gtp/forcedkomi.log",
         "tests/results/gtp/forcedkomi.stderr",
@@ -407,6 +395,8 @@
         "tests/results/gtp/handicap.txt.stdout",
         "tests/results/gtp/nologconfig.log",
         "tests/results/gtp/nologconfig.stderr",
+        "tests/results/gtp/offturnsearch.txt.log",
+        "tests/results/gtp/offturnsearch.txt.stdout",
         "tests/results/gtp/passalivemode.txt.log",
         "tests/results/gtp/passalivemode.txt.stderr",
         "tests/results/gtp/printsgf.txt.log",
@@ -455,7 +445,8 @@
       "evidence": [
         "upstream outputs that still differ on an RTX 4090 after the masks above (docs/KG_EXPECTED_OUTPUTS.md)",
         "upstream fd0723fd built on the RTX 4090 gives the same differences from its own committed files",
-        "re-measured after the merge of upstream f680522b (tree d30e7fbe, PR #67) on the same RTX 4090: 86 files differ without the gpu.* rules, all listed; runNNSymmetriesTestFP16, runSearchTestsFP16-iNHWC-cNHWC, runSearchTestsFP16-r4-iNHWC-cNHWC and runTinyNNTests differed only in the CUDA graph log wording, which upstream 6d976245 regenerated, and were removed (2026-12-08)"
+        "re-measured after the merge of upstream f680522b (tree d30e7fbe, PR #67) on the same RTX 4090: 86 files differ without the gpu.* rules, all listed; runNNSymmetriesTestFP16, runSearchTestsFP16-iNHWC-cNHWC, runSearchTestsFP16-r4-iNHWC-cNHWC and runTinyNNTests differed only in the CUDA graph log wording, which upstream 6d976245 regenerated, and were removed (2026-12-08)",
+        "re-measured after the merge of upstream 80918916 (U6, 2026-12-09) on the same RTX 4090: the merge and upstream 80918916 built the same way write byte-identical upstream result files under tests/results (match games aside), and without the gpu.* rules they differ from the committed files in the files listed. Added then: gtp/basic.txt.log, gtp/basic.txt.stderr, gtp/cleanupallowed.txt.log, gtp/focus.txt.log, gtp/offturnsearch.txt.log, gtp/offturnsearch.txt.stdout"
       ]
     },
     {
@@ -497,7 +488,11 @@
         "tests/results/cmd/benchmark_help.stdout",
         "tests/results/gtp/avoidcorners.log",
         "tests/results/gtp/avoidcorners.stderr",
+        "tests/results/gtp/basic.txt.log",
+        "tests/results/gtp/basic.txt.stderr",
         "tests/results/gtp/basic.txt.stdout",
+        "tests/results/gtp/cleanupallowed.txt.log",
+        "tests/results/gtp/cleanupsgf.txt.log",
         "tests/results/gtp/defaultkomibutton.log",
         "tests/results/gtp/defaultkomibutton.stderr",
         "tests/results/gtp/defaultkomiterr.log",
@@ -508,6 +503,7 @@
         "tests/results/gtp/ending.txt.stderr",
         "tests/results/gtp/excludeterritorymode.txt.log",
         "tests/results/gtp/excludeterritoryscore.log",
+        "tests/results/gtp/focus.txt.log",
         "tests/results/gtp/focus.txt.stdout",
         "tests/results/gtp/forcedkomi.log",
         "tests/results/gtp/forcedkomi.stderr",
@@ -519,6 +515,8 @@
         "tests/results/gtp/misc.txt.stdout",
         "tests/results/gtp/nologconfig.log",
         "tests/results/gtp/nologconfig.stderr",
+        "tests/results/gtp/offturnsearch.txt.log",
+        "tests/results/gtp/offturnsearch.txt.stdout",
         "tests/results/gtp/passalivemode.txt.log",
         "tests/results/gtp/passalivemode.txt.stderr",
         "tests/results/gtp/printsgf.txt.log",
@@ -533,6 +531,7 @@
         "tests/results/gtp/setparams.txt.log",
         "tests/results/gtp/setparams.txt.stderr",
         "tests/results/gtp/setparams.txt.stdout",
+        "tests/results/gtp/setparamserrors.txt.log",
         "tests/results/gtp/time.txt.log",
         "tests/results/sampletest-hint/0.hintposes.txt",
         "tests/results/sampletest-hint/log.log",
@@ -544,7 +543,8 @@
       "action": "skip-vs-committed",
       "reason": "The same for the Eigen backend's runcmdtests.sh outputs. Its runsearchtests.sh outputs are in gpu.nn-dependent-search-files-eigen.",
       "evidence": [
-        "upstream runcmdtests outputs that still differ on the local Eigen build after the masks above (docs/KG_EXPECTED_OUTPUTS.md)"
+        "upstream runcmdtests outputs that still differ on the local Eigen build after the masks above (docs/KG_EXPECTED_OUTPUTS.md)",
+        "re-measured after the merge of upstream 80918916 (U6, 2026-12-09) on the local Eigen build: the merge and upstream 80918916 built the same way write byte-identical upstream result files under tests/results (match games aside), and without the gpu.* rules they differ from the committed files in the files listed, plus gtp/humansl2.log (models.require-big-models). Added then: gtp/basic.txt.{stderr,log} (upstream c8a7d0c7 regenerated them with the turn number kept, so stale.gtp-basic-search-debug went away), gtp/cleanupallowed.txt.log, gtp/cleanupsgf.txt.log, gtp/focus.txt.log, gtp/offturnsearch.txt.{stdout,log} and gtp/setparamserrors.txt.log, all new upstream files or new upstream logs"
       ]
     },
     {

@@ -135,7 +135,7 @@ Eigen 백엔드는 `inputsNHWC=false`와 FP16을 거절하고 `useNHWC`는 무�
 | `runsearchtests.sh:50` | `runsearchtestsv9` | b40 (`kata1-b40c256-…`) |
 | `runsearchtests.sh:51`, `runsearchtestsfp16.sh:26`, `runsearchtestslimited.sh:8` | `runsearchtestsv9` | b18 (`b18c384nbt-uec`) |
 | `runsearchtests.sh:56` | `runnnbatchingtest` | b28 |
-| `runcmdtests.sh:49,51,53,55,89` | `gtp`, `analysis` | b18 `b18c384nbt-uec`, 사람 모델 `b18c384nbt-humanv0`(어느 스크립트도 내려받지 않음). 이 줄만 빼고 돎 |
+| `runcmdtests.sh:64,66,68,70,104` | `gtp`, `analysis` | b18 `b18c384nbt-uec`, 사람 모델 `b18c384nbt-humanv0`(어느 스크립트도 내려받지 않음). 이 줄만 빼고 돎 |
 
 모델을 `cpp/models/`에 두면 실행기가 그 줄도 돌립니다. b28·b40은 Eigen에서 오래 걸릴 수 있어
 네 벌의 시간이 늘 수 있습니다(재지 않음).
@@ -156,7 +156,9 @@ Eigen 백엔드는 `inputsNHWC=false`와 FP16을 거절하고 `useNHWC`는 무�
 - `tests/`는 실제 폴더입니다. 1 MiB 이상 파일(모델)은 링크, 그보다 작은 파일은 복사합니다.
   `runoutputtests`는 폴더 링크를 따라가지 않고(`collectFiles`), 시험 모델의 수정 시각을 바꿉니다.
 - `tests/results/`는 빈 폴더로 시작하고, `runcmdtests.sh`만 커밋된 결과의 사본으로 시작합니다
-  (`rm tests/results/match.txt`에 `-f`가 없음).
+  (`rm tests/results/match.txt`에 `-f`가 없음). `runoutputtests`는 커밋된 결과 가운데 SGF와 cfg만 넣고
+  시작합니다. 이 명령은 `tests` 아래의 SGF와 cfg를 모두 찍으므로, 업스트림이 커밋한
+  `gtp/cleanupallowed_roundtrip.sgf`도 커밋된 `runOutputTests.txt`에 있습니다.
 - `./katago`는 실제 바이너리를 `exec -a "$0"`로 부르는 래퍼로, katago 프로세스마다 시작·끝·종료 코드를
   남깁니다.
 - 끝나면 바뀐 파일을 출력 폴더로 옮깁니다. 성공한 단위의 작업 폴더는 지우고(`--keep-work`로 남김),

@@ -12,7 +12,7 @@
 | 무엇 | 값의 출처 | 포크가 하는 일 |
 | --- | --- | --- |
 | 업스트림이 가진 파일 대부분 | 업스트림 관리자 장비의 RTX A5000 CUDA, `BUILD_DISTRIBUTED=1` 빌드 | 고치지 않습니다. 업스트림 병합 때 업스트림 것을 그대로 받습니다 |
-| 업스트림 파일 가운데 포크 코드가 NN 수치와 무관하게 바꾸는 줄 | 포크 | 그 줄만 고칩니다. 예: `gtp/printsgf.txt.{stdout,log}`의 `PL[...]` 4줄, `runOutputTests.txt`의 포크 테스트 부분 |
+| 업스트림 파일 가운데 포크 코드가 NN 수치와 무관하게 바꾸는 줄 | 포크 | 그 줄만 고칩니다. 예: `runOutputTests.txt`의 포크 테스트 부분 |
 | 포크가 만든 fixture | Eigen 백엔드 | 새 파일로 두고 Eigen 출력을 커밋합니다. CI가 Eigen으로 다시 만들어 비교합니다. NN 수치는 러너의 컴파일러와 컴파일 대상에 따라 끝자리가 움직이므로 허용 오차 안에서, 나머지는 바이트까지 같아야 합니다 |
 
 업스트림은 출력을 CI에서 비교하지 않고, 관리자가 장비나 드라이버를 바꿀 때마다 통째로
@@ -120,7 +120,6 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 | `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, batched NN 오차, 무작위 시드, 다중 스레드 배치 수, Eigen nnreference 로그의 서버 스레드 시작 줄 순서)을 빼거나 지웁니다 |
 | `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다. NN 평가 횟수는 Eigen에서는 가리지 않습니다. 포크 fixture가 Eigen 출력이고 Eigen에서는 이 횟수가 그대로 나오기 때문입니다(`analysis/outofturnhandicap.txt.stderr`의 13줄). Eigen으로 다시 만든 업스트림 출력 가운데 이 마스크 덕에 통과하던 것은 없었습니다 |
 | `build.distributed-*` | `BUILD_DISTRIBUTED=0` 빌드에서 안 나오는 1줄(`runOutputTests.txt`)과 `cmd/contribute_help.stdout`을 다룹니다 |
-| `stale.gtp-basic-search-debug` | 포크 탓으로 낡은 `gtp/basic.txt.{stderr,log}`를 커밋본 비교에서 뺍니다 |
 | `models.require-big-models` | 로컬 실행 기록에서 모델이 없어 해당 명령을 생략한 것으로 확인된 파일만 건너뜁니다 |
 | `upstream.orphan-v100-files`, `upstream.orphan-bookhtml-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개와, `runoutputtests`가 더는 쓰지 않는 업스트림 book 페이지 16개를 비교하지 않습니다 |
 | `backend.eigen-canonical-fixtures` | Eigen이 아닌 백엔드에서는 포크 fixture를 커밋본과 비교하지 않습니다 |
@@ -169,6 +168,19 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
 그래프 로그 문구만 달랐습니다. 업스트림 `6d976245`이 새 문구로 다시 만든 뒤로는 커밋본과 같아서
 2026-12-08에 목록에서 뺐습니다.
 
+업스트림 `80918916`까지 병합한 뒤(U6, 2026-12-09) 같은 PC에서 병합 트리와 업스트림 `80918916`을 같은
+설정으로 빌드해 core 묶음을 돌렸습니다. 두 빌드의 업스트림 결과 파일은 Eigen과 RTX 4090 모두에서 바이트까지
+같았습니다(match 대국 제외). `gpu.*` 목록을 빼고 커밋본과 비교하니 목록 밖에서 다른 것은 업스트림이 새로
+커밋한 결과 파일과, 업스트림 `c8a7d0c7`이 다시 만든 `gtp/basic.txt.{stderr,log}`뿐이었습니다.
+- Eigen 목록에 8개를 더했습니다: `gtp/basic.txt.{stderr,log}`, `gtp/cleanupallowed.txt.log`,
+  `gtp/cleanupsgf.txt.log`, `gtp/focus.txt.log`, `gtp/offturnsearch.txt.{stdout,log}`,
+  `gtp/setparamserrors.txt.log`.
+- RTX 4090 목록에는 그 가운데 6개를 더했습니다. `cleanupsgf.txt.log`와 `setparamserrors.txt.log`는 4090에서
+  마스크 뒤 커밋본과 같았습니다.
+- `gtp/humansl2.log`는 b18 모델이 있어야 만들어지므로 `models.require-big-models`에 넣었습니다.
+- 업스트림이 `basic.txt`를 수 번호를 유지한 채 다시 만들었으므로(`MoveNum: 1`) 규칙
+  `stale.gtp-basic-search-debug`는 지웠습니다. 이제 남는 차이는 NN 수치와 그 수치를 따라 바뀐 수뿐입니다.
+
 ## 포크 fixture를 추가하거나 고칠 때
 
 1. 업스트림 입력 파일(`cpp/tests/gtp/*.txt` 등)에 명령을 덧붙이지 말고 새 입력 파일을 만듭니다.
@@ -196,7 +208,7 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
 ## 업스트림을 병합할 때
 
 - 업스트림이 바꾼 결과 파일은 업스트림 것을 받습니다. 충돌은 포크가 줄을 고친 파일
-  (`runOutputTests.txt`, `gtp/printsgf.txt.{stdout,log}` 등)에서만 납니다. 업스트림 값을 받은 뒤
+  (`runOutputTests.txt` 등)에서만 납니다. 업스트림 값을 받은 뒤
   포크의 줄을 다시 적용합니다.
 - 업스트림이 `cpp/runcmdtests.sh`의 루프 줄 모양을 바꾸면 `run-fixtures`가 실패합니다. 줄을 찾지
   못해 실패하기도 하고, 찾은 줄을 실행하다 실패하기도 합니다. 예를 들어 리다이렉션을 `\` 다음 줄로
@@ -209,7 +221,6 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
 
 | 파일 | 원인 | 처리 |
 | --- | --- | --- |
-| `gtp/basic.txt.{stderr,log}`의 `kata-search_debug w` 블록 | 포크 `b4088055`가 history를 다시 시작할 때 수 번호를 유지해 `MoveNum`이 0에서 1로 바뀜 | 고치려면 A5000 값이 필요해 그대로 둡니다. 규칙 `stale.gtp-basic-search-debug` |
 | `cmd/contribute_help.stdout`, `runOutputTests.txt`의 1줄 | 업스트림은 `BUILD_DISTRIBUTED=1`로 만듦 | 지우지 않고 규칙으로 다룹니다(지우면 병합 때 충돌 후보가 됨) |
 | `runSearchTests-*-fp16.txt` 4개 | 2018년 V100 값이고 어느 스크립트도 만들지 않음 | 업스트림 소유라 그대로 둡니다 |
 | `bookhtml/`의 페이지 63개 가운데 16개 | 업스트림 `95520970`(2023-09-17)이 만든 페이지인데, `518fa301`(2025-01-04)이 책 테스트를 바꾸며 새 페이지 24개만 커밋하고 이것들은 지우지 않음. 업스트림 `52df93bf`도 같은 63개와 같은 책 코드를 가짐 | 업스트림 소유라 그대로 둡니다. 규칙 `upstream.orphan-bookhtml-files`. 나머지 47개는 CI가 빈 폴더에서 다시 쓰게 해 바이트까지 비교합니다 |
@@ -228,9 +239,12 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
 4. 포크 fixture는 Eigen 기준으로 두고 CI에서 비교합니다. 업스트림 파일에 섞여 있던 것
    (`gtp/rawnn.txt`, `gtp/printsgf.txt`의 포크 추가분)은 새 입력 파일로 떼어 냈고, 업스트림 파일은
    업스트림과 같거나(`rawnn.txt.*`) 백엔드 무관한 `PL[...]` 4줄만 다릅니다(`printsgf.txt.*`).
+   업스트림 GTP 게임 기록 재설계를 병합한 뒤(U6)로는 `printsgf`가 업스트림 것이라 `printsgf.txt.*`도
+   업스트림 파일 그대로입니다.
 5. b18·b28·b40 모델(약 642 MB)은 지금 받지 않습니다.
 6. V100 파일 4개는 그대로 둡니다.
-7. `gtp/basic.txt`의 낡은 블록은 그대로 두고 커밋본 비교에서 뺍니다.
+7. `gtp/basic.txt`의 낡은 블록은 그대로 두고 커밋본 비교에서 뺍니다. 업스트림 `c8a7d0c7`이 이 블록을
+   같은 수 번호로 다시 만들었으므로, U6 병합 뒤 규칙을 지우고 두 파일을 `gpu.*` 목록으로 옮겼습니다.
 8. CUDA 그래프 로그 문구는 업스트림이 결과 파일을 다시 만들 때까지 규칙으로 가리기로 했습니다.
    업스트림 `6d976245`이 그 15개 파일을 새 문구로 다시 만들었으므로, 업스트림 `f680522b` 병합(PR #67)
    뒤 2026-12-08에 규칙 `stale.cuda-graph-log-wording`을 지웠습니다.

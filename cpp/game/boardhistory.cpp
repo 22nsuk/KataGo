@@ -43,6 +43,43 @@ bool BoardHistoryModes::operator!=(const BoardHistoryModes& other) const {
   return !(*this == other);
 }
 
+BoardHistory::ScoringState::ScoringState()
+  :whiteBonusScore(0.0f),
+   hasButton(false),
+   setupBlackStones(0),
+   openingBlackMoves(0),
+   handicapStage(HANDICAP_OPENING)
+{
+  std::fill(secondEncoreStartColors, secondEncoreStartColors+Board::MAX_ARR_SIZE, C_EMPTY);
+}
+
+bool BoardHistory::ScoringState::handicapCountIsFinal() const {
+  return handicapStage == HANDICAP_FINAL;
+}
+
+void BoardHistory::ScoringState::updateHandicapCountAfterMove(Loc moveLoc, Player movePla) {
+  if(handicapStage == HANDICAP_FINAL)
+    return;
+  if(movePla == P_BLACK) {
+    if(handicapStage == HANDICAP_AFTER_WHITE_MOVE)
+      handicapStage = HANDICAP_FINAL;
+    else {
+      if(moveLoc != Board::PASS_LOC && moveLoc != Board::NULL_LOC)
+        openingBlackMoves += 1;
+      handicapStage = HANDICAP_OPENING;
+    }
+  }
+  else {
+    if(handicapStage == HANDICAP_OPENING)
+      handicapStage = (moveLoc == Board::PASS_LOC) ? HANDICAP_AFTER_WHITE_PASS : HANDICAP_AFTER_WHITE_MOVE;
+    else {
+      //White moved twice in a row.
+      openingBlackMoves = 0;
+      handicapStage = HANDICAP_FINAL;
+    }
+  }
+}
+
 BoardHistory::BoardHistory()
   :rules(),
    moveHistory(),
@@ -53,12 +90,9 @@ BoardHistory::BoardHistory()
    initialPla(P_BLACK),
    initialEncorePhase(0),
    initialTurnNumber(0),
+   initialScoringState(),
    assumeMultipleStartingBlackMovesAreHandicap(false),
-   initialHandicapCount(),
-   handicapCount(),
    overrideNumHandicapStones(-1),
-   initialWhiteBonusScore(0.0f),
-   initialHasButton(false),
    modes(),
    recentBoards(),
    currentRecentBoardIdx(0),
@@ -71,9 +105,8 @@ BoardHistory::BoardHistory()
    numConsecValidTurnsThisGame(0),
    koRecapBlockHash(),
    koCapturesInEncore(),
-   whiteBonusScore(0.0f),
+   scoringState(),
    whiteHandicapBonusScore(0.0f),
-   hasButton(false),
    isPastNormalPhaseEnd(false),
    isGameFinished(false),winner(C_EMPTY),finalWhiteMinusBlackScore(0.0f),
    isScored(false),isNoResult(false),isResignation(false)
@@ -81,7 +114,6 @@ BoardHistory::BoardHistory()
   std::fill(wasEverOccupiedOrPlayed, wasEverOccupiedOrPlayed+Board::MAX_ARR_SIZE, false);
   std::fill(superKoBanned, superKoBanned+Board::MAX_ARR_SIZE, false);
   std::fill(koRecapBlocked, koRecapBlocked+Board::MAX_ARR_SIZE, false);
-  std::fill(secondEncoreStartColors, secondEncoreStartColors+Board::MAX_ARR_SIZE, C_EMPTY);
 }
 
 BoardHistory::~BoardHistory()
@@ -97,12 +129,9 @@ BoardHistory::BoardHistory(const Board& board, Player pla, const Rules& r, int e
    initialPla(),
    initialEncorePhase(0),
    initialTurnNumber(0),
+   initialScoringState(),
    assumeMultipleStartingBlackMovesAreHandicap(false),
-   initialHandicapCount(),
-   handicapCount(),
    overrideNumHandicapStones(-1),
-   initialWhiteBonusScore(0.0f),
-   initialHasButton(false),
    modes(modes_),
    recentBoards(),
    currentRecentBoardIdx(0),
@@ -115,9 +144,8 @@ BoardHistory::BoardHistory(const Board& board, Player pla, const Rules& r, int e
    numConsecValidTurnsThisGame(0),
    koRecapBlockHash(),
    koCapturesInEncore(),
-   whiteBonusScore(0.0f),
+   scoringState(),
    whiteHandicapBonusScore(0.0f),
-   hasButton(false),
    isPastNormalPhaseEnd(false),
    isGameFinished(false),winner(C_EMPTY),finalWhiteMinusBlackScore(0.0f),
    isScored(false),isNoResult(false),isResignation(false)
@@ -125,7 +153,6 @@ BoardHistory::BoardHistory(const Board& board, Player pla, const Rules& r, int e
   std::fill(wasEverOccupiedOrPlayed, wasEverOccupiedOrPlayed+Board::MAX_ARR_SIZE, false);
   std::fill(superKoBanned, superKoBanned+Board::MAX_ARR_SIZE, false);
   std::fill(koRecapBlocked, koRecapBlocked+Board::MAX_ARR_SIZE, false);
-  std::fill(secondEncoreStartColors, secondEncoreStartColors+Board::MAX_ARR_SIZE, C_EMPTY);
 
   clear(board,pla,rules,ePhase);
 }
@@ -140,12 +167,9 @@ BoardHistory::BoardHistory(const BoardHistory& other)
    initialPla(other.initialPla),
    initialEncorePhase(other.initialEncorePhase),
    initialTurnNumber(other.initialTurnNumber),
+   initialScoringState(other.initialScoringState),
    assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
-   initialHandicapCount(other.initialHandicapCount),
-   handicapCount(other.handicapCount),
    overrideNumHandicapStones(other.overrideNumHandicapStones),
-   initialWhiteBonusScore(other.initialWhiteBonusScore),
-   initialHasButton(other.initialHasButton),
    modes(other.modes),
    recentBoards(),
    currentRecentBoardIdx(other.currentRecentBoardIdx),
@@ -158,9 +182,8 @@ BoardHistory::BoardHistory(const BoardHistory& other)
    numConsecValidTurnsThisGame(other.numConsecValidTurnsThisGame),
    koRecapBlockHash(other.koRecapBlockHash),
    koCapturesInEncore(other.koCapturesInEncore),
-   whiteBonusScore(other.whiteBonusScore),
+   scoringState(other.scoringState),
    whiteHandicapBonusScore(other.whiteHandicapBonusScore),
-   hasButton(other.hasButton),
    isPastNormalPhaseEnd(other.isPastNormalPhaseEnd),
    isGameFinished(other.isGameFinished),winner(other.winner),finalWhiteMinusBlackScore(other.finalWhiteMinusBlackScore),
    isScored(other.isScored),isNoResult(other.isNoResult),isResignation(other.isResignation)
@@ -169,7 +192,6 @@ BoardHistory::BoardHistory(const BoardHistory& other)
   std::copy(other.wasEverOccupiedOrPlayed, other.wasEverOccupiedOrPlayed+Board::MAX_ARR_SIZE, wasEverOccupiedOrPlayed);
   std::copy(other.superKoBanned, other.superKoBanned+Board::MAX_ARR_SIZE, superKoBanned);
   std::copy(other.koRecapBlocked, other.koRecapBlocked+Board::MAX_ARR_SIZE, koRecapBlocked);
-  std::copy(other.secondEncoreStartColors, other.secondEncoreStartColors+Board::MAX_ARR_SIZE, secondEncoreStartColors);
 }
 
 
@@ -186,12 +208,9 @@ BoardHistory& BoardHistory::operator=(const BoardHistory& other)
   initialPla = other.initialPla;
   initialEncorePhase = other.initialEncorePhase;
   initialTurnNumber = other.initialTurnNumber;
+  initialScoringState = other.initialScoringState;
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
-  initialHandicapCount = other.initialHandicapCount;
-  handicapCount = other.handicapCount;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
-  initialWhiteBonusScore = other.initialWhiteBonusScore;
-  initialHasButton = other.initialHasButton;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
   currentRecentBoardIdx = other.currentRecentBoardIdx;
@@ -208,10 +227,8 @@ BoardHistory& BoardHistory::operator=(const BoardHistory& other)
   std::copy(other.koRecapBlocked, other.koRecapBlocked+Board::MAX_ARR_SIZE, koRecapBlocked);
   koRecapBlockHash = other.koRecapBlockHash;
   koCapturesInEncore = other.koCapturesInEncore;
-  std::copy(other.secondEncoreStartColors, other.secondEncoreStartColors+Board::MAX_ARR_SIZE, secondEncoreStartColors);
-  whiteBonusScore = other.whiteBonusScore;
+  scoringState = other.scoringState;
   whiteHandicapBonusScore = other.whiteHandicapBonusScore;
-  hasButton = other.hasButton;
   isPastNormalPhaseEnd = other.isPastNormalPhaseEnd;
   isGameFinished = other.isGameFinished;
   winner = other.winner;
@@ -233,12 +250,9 @@ BoardHistory::BoardHistory(BoardHistory&& other) noexcept
   initialPla(other.initialPla),
   initialEncorePhase(other.initialEncorePhase),
   initialTurnNumber(other.initialTurnNumber),
+  initialScoringState(other.initialScoringState),
   assumeMultipleStartingBlackMovesAreHandicap(other.assumeMultipleStartingBlackMovesAreHandicap),
-  initialHandicapCount(other.initialHandicapCount),
-  handicapCount(other.handicapCount),
   overrideNumHandicapStones(other.overrideNumHandicapStones),
-  initialWhiteBonusScore(other.initialWhiteBonusScore),
-  initialHasButton(other.initialHasButton),
   modes(other.modes),
   recentBoards(),
   currentRecentBoardIdx(other.currentRecentBoardIdx),
@@ -251,9 +265,8 @@ BoardHistory::BoardHistory(BoardHistory&& other) noexcept
   numConsecValidTurnsThisGame(other.numConsecValidTurnsThisGame),
   koRecapBlockHash(other.koRecapBlockHash),
   koCapturesInEncore(std::move(other.koCapturesInEncore)),
-  whiteBonusScore(other.whiteBonusScore),
+  scoringState(other.scoringState),
   whiteHandicapBonusScore(other.whiteHandicapBonusScore),
-  hasButton(other.hasButton),
   isPastNormalPhaseEnd(other.isPastNormalPhaseEnd),
   isGameFinished(other.isGameFinished),winner(other.winner),finalWhiteMinusBlackScore(other.finalWhiteMinusBlackScore),
   isScored(other.isScored),isNoResult(other.isNoResult),isResignation(other.isResignation)
@@ -262,7 +275,6 @@ BoardHistory::BoardHistory(BoardHistory&& other) noexcept
   std::copy(other.wasEverOccupiedOrPlayed, other.wasEverOccupiedOrPlayed+Board::MAX_ARR_SIZE, wasEverOccupiedOrPlayed);
   std::copy(other.superKoBanned, other.superKoBanned+Board::MAX_ARR_SIZE, superKoBanned);
   std::copy(other.koRecapBlocked, other.koRecapBlocked+Board::MAX_ARR_SIZE, koRecapBlocked);
-  std::copy(other.secondEncoreStartColors, other.secondEncoreStartColors+Board::MAX_ARR_SIZE, secondEncoreStartColors);
 }
 
 BoardHistory& BoardHistory::operator=(BoardHistory&& other) noexcept
@@ -276,12 +288,9 @@ BoardHistory& BoardHistory::operator=(BoardHistory&& other) noexcept
   initialPla = other.initialPla;
   initialEncorePhase = other.initialEncorePhase;
   initialTurnNumber = other.initialTurnNumber;
+  initialScoringState = other.initialScoringState;
   assumeMultipleStartingBlackMovesAreHandicap = other.assumeMultipleStartingBlackMovesAreHandicap;
-  initialHandicapCount = other.initialHandicapCount;
-  handicapCount = other.handicapCount;
   overrideNumHandicapStones = other.overrideNumHandicapStones;
-  initialWhiteBonusScore = other.initialWhiteBonusScore;
-  initialHasButton = other.initialHasButton;
   modes = other.modes;
   std::copy(other.recentBoards, other.recentBoards+NUM_RECENT_BOARDS, recentBoards);
   currentRecentBoardIdx = other.currentRecentBoardIdx;
@@ -298,10 +307,8 @@ BoardHistory& BoardHistory::operator=(BoardHistory&& other) noexcept
   std::copy(other.koRecapBlocked, other.koRecapBlocked+Board::MAX_ARR_SIZE, koRecapBlocked);
   koRecapBlockHash = other.koRecapBlockHash;
   koCapturesInEncore = std::move(other.koCapturesInEncore);
-  std::copy(other.secondEncoreStartColors, other.secondEncoreStartColors+Board::MAX_ARR_SIZE, secondEncoreStartColors);
-  whiteBonusScore = other.whiteBonusScore;
+  scoringState = other.scoringState;
   whiteHandicapBonusScore = other.whiteHandicapBonusScore;
-  hasButton = other.hasButton;
   isPastNormalPhaseEnd = other.isPastNormalPhaseEnd;
   isGameFinished = other.isGameFinished;
   winner = other.winner;
@@ -325,8 +332,6 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   initialEncorePhase = ePhase;
   initialTurnNumber = 0;
   assumeMultipleStartingBlackMovesAreHandicap = false;
-  initialHandicapCount = HandicapCount(board);
-  handicapCount = initialHandicapCount;
   overrideNumHandicapStones = -1;
   //Deliberately does NOT reset modes - see boardhistory.h.
 
@@ -355,9 +360,6 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   std::fill(koRecapBlocked, koRecapBlocked+Board::MAX_ARR_SIZE, false);
   koRecapBlockHash = Hash128();
   koCapturesInEncore.clear();
-  whiteBonusScore = 0.0f;
-  whiteHandicapBonusScore = 0.0f;
-  hasButton = rules.hasButton && ePhase == 0;
   isPastNormalPhaseEnd = false;
   isGameFinished = false;
   winner = C_EMPTY;
@@ -371,69 +373,70 @@ void BoardHistory::clear(const Board& board, Player pla, const Rules& r, int ePh
   testAssert(encorePhase >= 0 && encorePhase <= 2);
   if(encorePhase > 0)
     testAssert(rules.scoringRule == Rules::SCORING_TERRITORY);
-  //Update the few parameters that depend on encore
-  if(encorePhase == 2)
-    std::copy(board.colors, board.colors+Board::MAX_ARR_SIZE, secondEncoreStartColors);
-  else
-    std::fill(secondEncoreStartColors, secondEncoreStartColors+Board::MAX_ARR_SIZE, C_EMPTY);
 
   //Push hash for the new board state
   koHashHistory.push_back(getKoHash(rules,board,pla,encorePhase,koRecapBlockHash));
 
+  //Compute the scoring state for a game starting from this board
+  scoringState = ScoringState();
+  scoringState.hasButton = rules.hasButton && ePhase == 0;
+  if(encorePhase == 2)
+    std::copy(board.colors, board.colors+Board::MAX_ARR_SIZE, scoringState.secondEncoreStartColors);
+  int numBlackStones = 0;
+  int numWhiteStones = 0;
+  for(int y = 0; y<board.y_size; y++) {
+    for(int x = 0; x<board.x_size; x++) {
+      Loc loc = Location::getLoc(x,y,board.x_size);
+      if(board.colors[loc] == C_BLACK)
+        numBlackStones += 1;
+      else if(board.colors[loc] == C_WHITE)
+        numWhiteStones += 1;
+    }
+  }
   if(rules.scoringRule == Rules::SCORING_TERRITORY) {
     //Chill 1 point for every move played
-    for(int y = 0; y<board.y_size; y++) {
-      for(int x = 0; x<board.x_size; x++) {
-        Loc loc = Location::getLoc(x,y,board.x_size);
-        if(board.colors[loc] == P_BLACK)
-          whiteBonusScore += 1.0f;
-        else if(board.colors[loc] == P_WHITE)
-          whiteBonusScore -= 1.0f;
-      }
-    }
+    scoringState.whiteBonusScore += (float)(numBlackStones - numWhiteStones);
     //If white actually played extra moves that got captured so we don't see them,
     //then chill for those too
     int netWhiteCaptures = board.numWhiteCaptures - board.numBlackCaptures;
-    whiteBonusScore -= (float)netWhiteCaptures;
+    scoringState.whiteBonusScore -= (float)netWhiteCaptures;
   }
-  whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
-  initialWhiteBonusScore = whiteBonusScore;
-  initialHasButton = hasButton;
-}
-
-void BoardHistory::restartKeepingGameState(const Board& board, Player pla) {
-  //clear() assigns the rules it is given to this history's own.
-  const Rules gameRules = rules;
-  const int64_t gameTurnNumber = initialTurnNumber + (int64_t)moveHistory.size();
-  const bool gameAssumeMultipleStartingBlackMovesAreHandicap = assumeMultipleStartingBlackMovesAreHandicap;
-  const int gameOverrideNumHandicapStones = overrideNumHandicapStones;
-  const HandicapCount gameHandicapCount = handicapCount;
-  const float gameWhiteBonusScore = whiteBonusScore;
-  const bool gameHasButton = hasButton;
-
-  clear(board,pla,gameRules,encorePhase);
-  initialTurnNumber = gameTurnNumber;
-  assumeMultipleStartingBlackMovesAreHandicap = gameAssumeMultipleStartingBlackMovesAreHandicap;
-  overrideNumHandicapStones = gameOverrideNumHandicapStones;
-  if(rules.scoringRule == Rules::SCORING_AREA)
-    setInitialGameState(gameHandicapCount,gameWhiteBonusScore,gameHasButton);
+  //If we set up in a nontrivial position, then consider it a non-handicap game.
+  if(numWhiteStones > 0)
+    scoringState.handicapStage = ScoringState::HANDICAP_FINAL;
   else
-    setInitialGameState(gameHandicapCount,whiteBonusScore,hasButton);
+    scoringState.setupBlackStones = numBlackStones;
+  initialScoringState = scoringState;
+  whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
 }
 
-void BoardHistory::restartIfOutOfTurn(Board& board, Player pla) {
-  if(pla == presumedNextMovePla)
-    return;
+void BoardHistory::restartWithPlayerToMove(Board& board, Player pla) {
+  testAssert(pla != presumedNextMovePla);
+  const Rules rulesToKeep = rules;
+  const int encorePhaseToKeep = encorePhase;
+  const int64_t turnNumber = getCurrentTurnNumber();
+  const ScoringState scoringStateToKeep = scoringState;
+  const bool assumeMultipleStartingBlackMovesAreHandicapToKeep = assumeMultipleStartingBlackMovesAreHandicap;
+  const int overrideNumHandicapStonesToKeep = overrideNumHandicapStones;
+
   board.clearSimpleKoLoc();
-  restartKeepingGameState(board,pla);
+  clear(board,pla,rulesToKeep,encorePhaseToKeep);
+  setInitialTurnNumber(turnNumber);
+  initialScoringState = scoringStateToKeep;
+  scoringState = scoringStateToKeep;
+  assumeMultipleStartingBlackMovesAreHandicap = assumeMultipleStartingBlackMovesAreHandicapToKeep;
+  overrideNumHandicapStones = overrideNumHandicapStonesToKeep;
+  whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
 }
 
 BoardHistory BoardHistory::copyToInitial() const {
   BoardHistory hist(initialBoard, initialPla, rules, initialEncorePhase, modes);
   hist.setInitialTurnNumber(initialTurnNumber);
-  hist.setAssumeMultipleStartingBlackMovesAreHandicap(assumeMultipleStartingBlackMovesAreHandicap);
-  hist.setOverrideNumHandicapStones(overrideNumHandicapStones);
-  hist.setInitialGameState(initialHandicapCount,initialWhiteBonusScore,initialHasButton);
+  hist.initialScoringState = initialScoringState;
+  hist.scoringState = initialScoringState;
+  hist.assumeMultipleStartingBlackMovesAreHandicap = assumeMultipleStartingBlackMovesAreHandicap;
+  hist.overrideNumHandicapStones = overrideNumHandicapStones;
+  hist.whiteHandicapBonusScore = (float)hist.computeWhiteHandicapBonus();
   return hist;
 }
 
@@ -451,20 +454,6 @@ void BoardHistory::setOverrideNumHandicapStones(int n) {
   whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
 }
 
-void BoardHistory::setInitialGameState(const HandicapCount& newHandicapCount, float newWhiteBonusScore, bool newHasButton) {
-  //These describe the initial board, so moves made since would have to be replayed on top of them.
-  testAssert(moveHistory.size() == 0);
-  //As in clear(), the button can only be available if the rules have one.
-  testAssert(!newHasButton || rules.hasButton);
-  initialHandicapCount = newHandicapCount;
-  handicapCount = newHandicapCount;
-  initialWhiteBonusScore = newWhiteBonusScore;
-  initialHasButton = newHasButton;
-  whiteBonusScore = newWhiteBonusScore;
-  hasButton = newHasButton;
-  whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
-}
-
 void BoardHistory::setModes(const BoardHistoryModes& modes_) {
   modes = modes_;
 }
@@ -473,110 +462,28 @@ bool BoardHistory::suicideLegalForPassAlive() const {
   return rules.multiStoneSuicideLegal || modes.alwaysComputePassAliveUnderSuicideRules;
 }
 
-HandicapCount::HandicapCount()
-  :startBoardNumBlackStones(0),
-   startBoardNumWhiteStones(0),
-   blackNonPassTurnsToStart(0),
-   runState(RUN_OPEN)
-{}
-
-HandicapCount::HandicapCount(const Board& startBoard)
-  :startBoardNumBlackStones(0),
-   startBoardNumWhiteStones(0),
-   blackNonPassTurnsToStart(0),
-   runState(RUN_OPEN)
-{
-  for(int y = 0; y<startBoard.y_size; y++) {
-    for(int x = 0; x<startBoard.x_size; x++) {
-      Loc loc = Location::getLoc(x,y,startBoard.x_size);
-      if(startBoard.colors[loc] == C_BLACK)
-        startBoardNumBlackStones += 1;
-      else if(startBoard.colors[loc] == C_WHITE)
-        startBoardNumWhiteStones += 1;
-    }
-  }
-}
-
-void HandicapCount::addMove(Loc moveLoc, Player movePla) {
-  //Find the length of the initial sequence of black moves - treat a string of consecutive black
-  //moves at the start of the game as "handicap"
-  //This is necessary because when loading sgfs or on some servers, (particularly with free placement)
-  //handicap is implemented by having black just make a bunch of moves in a row.
-  //But if white makes multiple moves in a row after that, then the plays are probably not handicap, someone's setting
-  //up a problem position by having black play all moves in a row then white play all moves in a row.
-  if(runState == RUN_DECIDED)
-    return;
-  if(movePla != P_BLACK) {
-    //Two white moves in a row? Re-set count and quit out.
-    if(runState != RUN_OPEN) {
-      blackNonPassTurnsToStart = 0;
-      runState = RUN_DECIDED;
-    }
-    //White move is a single isolated pass? Assume that it's still a handicap game, it's just that the black
-    //moves are interleaved with white passes. Ignore it and continue, unless white moves again.
-    else if(moveLoc == Board::PASS_LOC)
-      runState = RUN_WHITE_PASSED;
-    //Otherwise we have a normal white move, which ends the sequence unless white moves again.
-    else
-      runState = RUN_WHITE_MOVED;
-    return;
-  }
-  if(runState == RUN_WHITE_MOVED) {
-    runState = RUN_DECIDED;
-    return;
-  }
-  runState = RUN_OPEN;
-  if(moveLoc != Board::PASS_LOC && moveLoc != Board::NULL_LOC)
-    blackNonPassTurnsToStart += 1;
-}
-
-bool HandicapCount::isDecided() const {
-  return runState == RUN_DECIDED;
-}
-
-int HandicapCount::numHandicapStones(bool assumeMultipleStartingBlackMovesAreHandicap) const {
-  //If we set up in a nontrivial position, then consider it a non-handicap game.
-  if(startBoardNumWhiteStones != 0)
-    return 0;
-  //Add in additional counted stones
-  int blackTurnAdvantage = startBoardNumBlackStones;
-  if(assumeMultipleStartingBlackMovesAreHandicap)
-    blackTurnAdvantage += blackNonPassTurnsToStart;
-
-  //If there was only one black move/stone to start, then it was a regular game
-  if(blackTurnAdvantage <= 1)
-    return 0;
-  return blackTurnAdvantage;
-}
-
-bool HandicapCount::operator==(const HandicapCount& other) const {
-  return
-    startBoardNumBlackStones == other.startBoardNumBlackStones &&
-    startBoardNumWhiteStones == other.startBoardNumWhiteStones &&
-    blackNonPassTurnsToStart == other.blackNonPassTurnsToStart &&
-    runState == other.runState;
-}
-bool HandicapCount::operator!=(const HandicapCount& other) const {
-  return !(*this == other);
-}
-
 int BoardHistory::numHandicapStonesOnBoard(const Board& b) {
-  return HandicapCount(b).numHandicapStones(false);
+  int numBlackStones = 0;
+  for(int y = 0; y<b.y_size; y++) {
+    for(int x = 0; x<b.x_size; x++) {
+      Loc loc = Location::getLoc(x,y,b.x_size);
+      if(b.colors[loc] == C_WHITE)
+        return 0;
+      if(b.colors[loc] == C_BLACK)
+        numBlackStones += 1;
+    }
+  }
+  return numBlackStones <= 1 ? 0 : numBlackStones;
 }
 
 int BoardHistory::computeNumHandicapStones() const {
   if(overrideNumHandicapStones >= 0)
     return overrideNumHandicapStones;
-  return handicapCount.numHandicapStones(assumeMultipleStartingBlackMovesAreHandicap);
-}
-
-int BoardHistory::computeNumHandicapStones(
-  const Board& initialBoard, const std::vector<Move>& moveHistory, bool assumeMultipleStartingBlackMovesAreHandicap
-) {
-  HandicapCount count(initialBoard);
-  for(size_t i = 0; i<moveHistory.size(); i++)
-    count.addMove(moveHistory[i].loc,moveHistory[i].pla);
-  return count.numHandicapStones(assumeMultipleStartingBlackMovesAreHandicap);
+  int numHandicapStones = scoringState.setupBlackStones;
+  if(assumeMultipleStartingBlackMovesAreHandicap)
+    numHandicapStones += scoringState.openingBlackMoves;
+  //If there was only one black move/stone to start, then it was a regular game
+  return numHandicapStones <= 1 ? 0 : numHandicapStones;
 }
 
 int BoardHistory::computeWhiteHandicapBonus() const {
@@ -615,21 +522,9 @@ void BoardHistory::printDebugInfo(ostream& out, const Board& board) const {
   out << "Approx consec valid turns this game " << numConsecValidTurnsThisGame << endl;
   out << "Rules " << rules << endl;
   out << "Ko recap block hash " << koRecapBlockHash << endl;
-  out << "White bonus score " << whiteBonusScore << endl;
+  out << "White bonus score " << scoringState.whiteBonusScore << endl;
   out << "White handicap bonus score " << whiteHandicapBonusScore << endl;
-  out << "Has button " << hasButton << endl;
-  //Only for a history restarted mid-game that kept the game's state, see restartKeepingGameState.
-  const bool initialGameStateIsFromInitialBoard =
-    initialHandicapCount == HandicapCount(initialBoard) &&
-    (rules.scoringRule != Rules::SCORING_AREA || (initialWhiteBonusScore == 0.0f && initialHasButton == rules.hasButton));
-  if(!initialGameStateIsFromInitialBoard) {
-    out << "Initial handicap count start board B " << initialHandicapCount.startBoardNumBlackStones
-        << " W " << initialHandicapCount.startBoardNumWhiteStones
-        << " black turns to start " << initialHandicapCount.blackNonPassTurnsToStart
-        << " run state " << initialHandicapCount.runState << endl;
-    out << "Initial white bonus score " << initialWhiteBonusScore << endl;
-    out << "Initial has button " << initialHasButton << endl;
-  }
+  out << "Has button " << scoringState.hasButton << endl;
   out << "Presumed next pla " << PlayerIO::playerToString(presumedNextMovePla) << endl;
   out << "Past normal phase end " << isPastNormalPhaseEnd << endl;
   out << "Game result " << isGameFinished << " " << PlayerIO::playerToString(winner) << " "
@@ -713,7 +608,7 @@ float BoardHistory::whiteKomiAdjustmentForDraws(double drawEquivalentWinsForWhit
 }
 
 float BoardHistory::currentSelfKomi(Player pla, double drawEquivalentWinsForWhite) const {
-  float whiteKomiAdjusted = whiteBonusScore + whiteHandicapBonusScore + rules.komi + whiteKomiAdjustmentForDraws(drawEquivalentWinsForWhite);
+  float whiteKomiAdjusted = scoringState.whiteBonusScore + whiteHandicapBonusScore + rules.komi + whiteKomiAdjustmentForDraws(drawEquivalentWinsForWhite);
 
   if(pla == P_WHITE)
     return whiteKomiAdjusted;
@@ -801,11 +696,11 @@ int BoardHistory::countTerritoryAreaScoreWhiteMinusBlack(const Board& board, Col
         //Checking encorePhase < 2 allows us to get the correct score if we directly end the game before the second
         //encore such that we never actually fill secondEncoreStartColors. This matters for premature termination
         //of the game like ending due to a move limit and such.
-        if(board.colors[loc] == C_WHITE && (encorePhase < 2 || secondEncoreStartColors[loc] == C_WHITE)) {
+        if(board.colors[loc] == C_WHITE && (encorePhase < 2 || scoringState.secondEncoreStartColors[loc] == C_WHITE)) {
           score += 1;
           area[loc] = C_WHITE;
         }
-        if(board.colors[loc] == C_BLACK && (encorePhase < 2 || secondEncoreStartColors[loc] == C_BLACK)) {
+        if(board.colors[loc] == C_BLACK && (encorePhase < 2 || scoringState.secondEncoreStartColors[loc] == C_BLACK)) {
           score -= 1;
           area[loc] = C_BLACK;
         }
@@ -845,12 +740,12 @@ void BoardHistory::endAndScoreGameNow(const Board& board, Color area[Board::MAX_
   else
     ASSERT_UNREACHABLE;
 
-  if(hasButton) {
-    hasButton = false;
-    whiteBonusScore += (presumedNextMovePla == P_WHITE ? 0.5f : -0.5f);
+  if(scoringState.hasButton) {
+    scoringState.hasButton = false;
+    scoringState.whiteBonusScore += (presumedNextMovePla == P_WHITE ? 0.5f : -0.5f);
   }
 
-  setFinalScoreAndWinner(boardScore + whiteBonusScore + whiteHandicapBonusScore + rules.komi);
+  setFinalScoreAndWinner(boardScore + scoringState.whiteBonusScore + whiteHandicapBonusScore + rules.komi);
   isScored = true;
   isNoResult = false;
   isResignation = false;
@@ -890,11 +785,11 @@ void BoardHistory::endGameIfAllPassAlive(const Board& board) {
   if(rules.taxRule == Rules::TAX_ALL)
     endAndScoreGameNow(board);
   else {
-    if(hasButton) {
-      hasButton = false;
-      whiteBonusScore += (presumedNextMovePla == P_WHITE ? 0.5f : -0.5f);
+    if(scoringState.hasButton) {
+      scoringState.hasButton = false;
+      scoringState.whiteBonusScore += (presumedNextMovePla == P_WHITE ? 0.5f : -0.5f);
     }
-    setFinalScoreAndWinner(boardScore + whiteBonusScore + whiteHandicapBonusScore + rules.komi);
+    setFinalScoreAndWinner(boardScore + scoringState.whiteBonusScore + whiteHandicapBonusScore + rules.komi);
     isScored = true;
     isNoResult = false;
     isResignation = false;
@@ -1093,10 +988,10 @@ void BoardHistory::makeBoardMoveAssumeLegal(Board& board, Loc moveLoc, Player mo
   bool isSpightlikeEndingPass = false;
   if(moveLoc != Board::PASS_LOC)
     consecutiveEndingPasses = 0;
-  else if(hasButton) {
+  else if(scoringState.hasButton) {
     assert(encorePhase == 0 && rules.hasButton);
-    hasButton = false;
-    whiteBonusScore += (movePla == P_WHITE ? 0.5f : -0.5f);
+    scoringState.hasButton = false;
+    scoringState.whiteBonusScore += (movePla == P_WHITE ? 0.5f : -0.5f);
     consecutiveEndingPasses = 0;
     //Taking the button clears all ko hash histories (this is equivalent to not clearing them and treating buttonless
     //state as different than buttonful state)
@@ -1233,18 +1128,17 @@ void BoardHistory::makeBoardMoveAssumeLegal(Board& board, Loc moveLoc, Player mo
   //Territory scoring - chill 1 point per move in main phase and first encore
   if(rules.scoringRule == Rules::SCORING_TERRITORY && encorePhase <= 1 && moveLoc != Board::PASS_LOC && !wasPassForKo) {
     if(movePla == P_BLACK)
-      whiteBonusScore += 1.0f;
+      scoringState.whiteBonusScore += 1.0f;
     else if(movePla == P_WHITE)
-      whiteBonusScore -= 1.0f;
+      scoringState.whiteBonusScore -= 1.0f;
     else
       ASSERT_UNREACHABLE;
   }
 
   //Handicap bonus score
-  if(!handicapCount.isDecided()) {
-    handicapCount.addMove(moveLoc,movePla);
-    if(assumeMultipleStartingBlackMovesAreHandicap && rules.whiteHandicapBonusRule != Rules::WHB_ZERO)
-      whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
+  if(!scoringState.handicapCountIsFinal()) {
+    scoringState.updateHandicapCountAfterMove(moveLoc,movePla);
+    whiteHandicapBonusScore = (float)computeWhiteHandicapBonus();
   }
 
   //Phase transitions and game end
@@ -1269,7 +1163,7 @@ void BoardHistory::makeBoardMoveAssumeLegal(Board& board, Loc moveLoc, Player mo
           numTurnsThisPhase = 0;
           numApproxValidTurnsThisPhase = 0;
           if(encorePhase == 2)
-            std::copy(board.colors, board.colors+Board::MAX_ARR_SIZE, secondEncoreStartColors);
+            std::copy(board.colors, board.colors+Board::MAX_ARR_SIZE, scoringState.secondEncoreStartColors);
 
           std::fill(superKoBanned, superKoBanned+Board::MAX_ARR_SIZE, false);
           consecutiveEndingPasses = 0;
@@ -1395,7 +1289,7 @@ Hash128 BoardHistory::getSituationRulesAndKoHash(
       for(int y = 0; y<ySize; y++) {
         for(int x = 0; x<xSize; x++) {
           Loc loc = Location::getLoc(x,y,xSize);
-          Color c = hist.secondEncoreStartColors[loc];
+          Color c = hist.scoringState.secondEncoreStartColors[loc];
           if(c != C_EMPTY)
             hash ^= Board::ZOBRIST_SECOND_ENCORE_START_HASH[loc][c];
         }
@@ -1417,7 +1311,7 @@ Hash128 BoardHistory::getSituationRulesAndKoHash(
   hash ^= Rules::ZOBRIST_TAX_RULE_HASH[hist.rules.taxRule];
   if(hist.rules.multiStoneSuicideLegal)
     hash ^= Rules::ZOBRIST_MULTI_STONE_SUICIDE_HASH;
-  if(hist.hasButton)
+  if(hist.scoringState.hasButton)
     hash ^= Rules::ZOBRIST_BUTTON_HASH;
   if(hist.rules.friendlyPassOk)
     hash ^= Rules::ZOBRIST_FRIENDLY_PASS_OK_HASH;
@@ -1454,19 +1348,19 @@ size_t KoHashTable::size() const {
   return koHashHistorySortedByLowBits.size();
 }
 
+static bool koHashTableCmpFirstByLowBits(const Hash128& a, const Hash128& b) {
+  if((a.hash0 & KoHashTable::TABLE_MASK) < (b.hash0 & KoHashTable::TABLE_MASK))
+    return true;
+  if((a.hash0 & KoHashTable::TABLE_MASK) > (b.hash0 & KoHashTable::TABLE_MASK))
+    return false;
+  return a < b;
+}
+
 void KoHashTable::recompute(const BoardHistory& history) {
   koHashHistorySortedByLowBits = history.koHashHistory;
   firstTurnIdxWithKoHistory = history.firstTurnIdxWithKoHistory;
 
-  auto cmpFirstByLowBits = [](const Hash128& a, const Hash128& b) {
-    if((a.hash0 & TABLE_MASK) < (b.hash0 & TABLE_MASK))
-      return true;
-    if((a.hash0 & TABLE_MASK) > (b.hash0 & TABLE_MASK))
-      return false;
-    return a < b;
-  };
-
-  std::sort(koHashHistorySortedByLowBits.begin(),koHashHistorySortedByLowBits.end(),cmpFirstByLowBits);
+  std::sort(koHashHistorySortedByLowBits.begin(),koHashHistorySortedByLowBits.end(),koHashTableCmpFirstByLowBits);
 
   //Just in case, since we're using 32 bits for indices.
   if(koHashHistorySortedByLowBits.size() > 1000000000)
@@ -1479,6 +1373,26 @@ void KoHashTable::recompute(const BoardHistory& history) {
       idx++;
     idxTable[bits] = idx;
   }
+}
+
+void KoHashTable::updateAfterMove(const BoardHistory& history) {
+  //Anything other than exactly one appended ko hash, such as the ko history being cleared by a pass or a phase
+  //change, needs a full recompute.
+  if(history.firstTurnIdxWithKoHistory != firstTurnIdxWithKoHistory ||
+     history.koHashHistory.size() != koHashHistorySortedByLowBits.size() + 1 ||
+     history.koHashHistory.size() > 1000000000) {
+    recompute(history);
+    return;
+  }
+  const Hash128 hash = history.koHashHistory.back();
+  koHashHistorySortedByLowBits.insert(
+    std::upper_bound(koHashHistorySortedByLowBits.begin(),koHashHistorySortedByLowBits.end(),hash,koHashTableCmpFirstByLowBits),
+    hash
+  );
+  //idxTable[bits] is the index of the first hash whose low bits are at least bits, which moves up by one exactly for
+  //the buckets after the new hash's bucket.
+  for(uint64_t bits = (hash.hash0 & TABLE_MASK) + 1; bits < TABLE_SIZE; bits++)
+    idxTable[bits] += 1;
 }
 
 bool KoHashTable::containsHash(Hash128 hash) const {
