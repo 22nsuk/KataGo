@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -271,13 +272,72 @@ class ScheduleTest(unittest.TestCase):
             lt.backend_of('KataGo v1.18.2\n')
 
 
+class SourceTreeStateTest(unittest.TestCase):
+    """The run compares each source tree's state before and after it, file by file. Every file gets the time of the
+    snapshot here, so a write lands in the clock tick of the snapshot or before it whatever the file system's clock."""
+    WHEN = 1_700_000_000_000_000_000
+
+    def setUp(self):
+        self.tree = Tree({'configs/a.cfg': 'a\n', 'configs/b.cfg': 'b\n', 'tmp/t.txt': 't\n', 'out/run/x.txt': 'x\n'})
+        self.addCleanup(self.tree.dir.cleanup)
+        self.skip = [self.tree.cpp / 'tmp', self.tree.cpp / 'out']
+        for path in self.tree.cpp.rglob('*'):
+            self.set_time(path)
+        self.before = lt.tree_state(self.tree.cpp, self.skip)
+
+    def set_time(self, path: Path, ns: int = WHEN) -> Path:
+        os.utime(path, ns=(ns, ns))
+        return path
+
+    def changed(self) -> list[str]:
+        return lt.changed_between(self.before, lt.tree_state(self.tree.cpp, self.skip))
+
+    def test_the_folders_skipped_are_not_reported(self):
+        self.assertEqual(sorted(self.before), ['configs/a.cfg', 'configs/b.cfg'])
+        self.tree.write('tmp/new.txt', 'n\n')
+        (self.tree.cpp / 'out/run/x.txt').unlink()
+        self.assertEqual(self.changed(), [])
+
+    def test_a_new_file_with_the_time_of_the_snapshot_is_reported(self):
+        self.set_time(self.tree.write('configs/new.cfg', 'n\n'))
+        self.assertEqual(self.changed(), ['configs/new.cfg'])
+
+    def test_a_new_file_with_an_older_time_is_reported(self):
+        # What cp -p, tar, rsync -a and touch -r write.
+        self.set_time(self.tree.write('configs/new.cfg', 'n\n'), self.WHEN - 10**9)
+        self.assertEqual(self.changed(), ['configs/new.cfg'])
+
+    def test_a_deleted_file_is_reported(self):
+        (self.tree.cpp / 'configs/b.cfg').unlink()
+        self.assertEqual(self.changed(), ['configs/b.cfg'])
+
+    def test_a_later_write_is_reported(self):
+        self.set_time(self.tree.write('configs/a.cfg', 'a\n'), self.WHEN + 1)
+        self.assertEqual(self.changed(), ['configs/a.cfg'])
+
+    @unittest.skipIf(sys.platform == 'win32', 'st_ctime is the creation time on Windows')
+    def test_a_rewrite_of_the_same_size_with_the_time_put_back_is_reported(self):
+        # utime cannot set the status change time; write until the clock has moved past the snapshot's tick.
+        path = self.tree.cpp / 'configs/a.cfg'
+        ctime = path.stat().st_ctime_ns
+        deadline = time.monotonic() + 5
+        while path.stat().st_ctime_ns == ctime and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.set_time(self.tree.write('configs/a.cfg', 'A\n'))
+        self.assertEqual(path.stat().st_mtime_ns, self.WHEN)
+        self.assertEqual(self.changed(), ['configs/a.cfg'])
+
+
 FAKE_KATAGO = r"""#!/bin/bash
 # A katago that prints its arguments. VARIANT changes one output; TOUCH writes into the source tree through the
-# work folder's links; COLLIDE makes runtests write a file runoutputtests writes.
+# work folder's links, TOUCH_OLD the same with the time of 2000 as a copy keeping its time would, REMOVE deletes from
+# it; COLLIDE makes runtests write a file runoutputtests writes.
 case "$1" in
   version) echo "KataGo fake"; echo "Using @BACKEND@ backend" ;;
   runtests)
     [ -n "${TOUCH:-}" ] && touch configs/touched.cfg
+    [ -n "${TOUCH_OLD:-}" ] && touch -d @946684800 configs/touched.cfg
+    [ -n "${REMOVE:-}" ] && rm configs/gtp_example.cfg
     [ -n "${COLLIDE:-}" ] && echo x > tests/results/runOutputTests.txt
     echo "tests passed" ;;
   runoutputtests) mkdir -p tests/results/bookhtml; echo page > tests/results/bookhtml/a.html; echo "outputs" ;;
@@ -551,6 +611,18 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(json.loads((out / 'run.json').read_text())['source_tree_changed'],
                          {str(self.tree.cpp.resolve()): ['configs/touched.cfg']})
+
+    def test_an_old_or_deleted_file_in_the_source_tree_fails(self):
+        # A file written with an old time and a deleted file have no time newer than the run's start.
+        for name, file in (('TOUCH_OLD', 'configs/touched.cfg'), ('REMOVE', 'configs/gtp_example.cfg')):
+            with self.subTest(name):
+                out = self.root / 'out' / name
+                proc = self.runner('run', '--katago', str(self.base), '--cpp', str(self.tree.cpp), '--out', str(out),
+                                   '--only', 'runtests', '--no-compare', **{name: '1'})
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(f'source tree changed: {self.tree.cpp.resolve() / file}', proc.stdout)
+                self.assertEqual(json.loads((out / 'run.json').read_text())['source_tree_changed'],
+                                 {str(self.tree.cpp.resolve()): [file]})
 
     def test_a_wrong_path_is_an_error_not_a_crash(self):
         for args in (['--katago', str(self.root / 'none' / 'katago'), '--cpp', str(self.tree.cpp)],

@@ -473,18 +473,30 @@ def snapshot(folder: Path, skip: set[str]) -> dict[str, tuple[int, int]]:
     return files
 
 
-def changed_since(cpp: Path, marker_ns: int, skip: list[Path]) -> list[str]:
-    """Files under cpp modified after the marker, except in the folders skipped (tmp/ and the output folder)."""
-    changed = []
+def tree_state(cpp: Path, skip: list[Path]) -> dict[str, tuple[int, int, int]]:
+    """Regular files under cpp, not through links, except in .git and the folders skipped (tmp/ and the output
+    folder), with their modification time, status change time and size.
+
+    A run is checked by comparing the state before it with the state after, file by file, not by comparing times with
+    a marker: a write keeps an old time when it copies one (cp -p, tar, touch -r), and file systems stamp times with a
+    coarse clock (about 4 ms on WSL's Linux 6.6), so a write in the marker's tick gets the marker's time. utime can
+    set the modification time back, but not the status change time."""
+    state = {}
     skip_resolved = {p.resolve() for p in skip}
     for root, dirs, names in os.walk(cpp):
         here = Path(root)
         dirs[:] = [d for d in dirs if (here / d).resolve() not in skip_resolved and d != '.git']
         for name in names:
             path = here / name
-            if not path.is_symlink() and path.stat().st_mtime_ns > marker_ns:
-                changed.append(path.relative_to(cpp).as_posix())
-    return sorted(changed)
+            if not path.is_symlink():
+                st = path.stat()
+                state[path.relative_to(cpp).as_posix()] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    return state
+
+
+def changed_between(before: dict[str, tuple[int, int, int]], after: dict[str, tuple[int, int, int]]) -> list[str]:
+    """Files written, added or deleted between two tree_state results."""
+    return sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
 
 
 # ---- running --------------------------------------------------------------------------------------------------------
@@ -737,9 +749,8 @@ def execute(builds: list[Build], out: Path, args) -> tuple[int, list[dict]]:
         for unit in build.units:
             if unit.left_out and not unit.skip:
                 print(f'  {build.name}/{unit.id} leaves out {", ".join(unit.left_out)} (models missing)', flush=True)
-    marker = out / '.started'
-    marker.write_text('', encoding='utf-8')
-    marker_ns = marker.stat().st_mtime_ns
+    trees = sorted({b.cpp for b in builds})
+    before = {cpp: tree_state(cpp, [cpp / 'tmp', out]) for cpp in trees}
     runner = Runner(out, args.keep_work)
     with Lock(Path(args.lock_file) if args.lock_file else None) as lock:
         run['lock_wait_seconds'] = round(lock.waited, 1)
@@ -753,8 +764,8 @@ def execute(builds: list[Build], out: Path, args) -> tuple[int, list[dict]]:
     failures = [f'{o.build}/{o.id}: exit {o.exit}' for o in outcomes if o.exit != 0]
     failures += [f'{o.build}/{o.id}: {p}' for o in outcomes for p in o.problems]
     changed = {}
-    for cpp in sorted({b.cpp for b in builds}):
-        files = changed_since(cpp, marker_ns, [cpp / 'tmp', out])
+    for cpp in trees:
+        files = changed_between(before[cpp], tree_state(cpp, [cpp / 'tmp', out]))
         if files:
             changed[str(cpp)] = files
             failures += [f'source tree changed: {cpp / f}' for f in files[:20]]
