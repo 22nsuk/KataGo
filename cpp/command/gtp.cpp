@@ -1800,99 +1800,120 @@ struct GTPEngine {
     bot->analyzeAsync(pla, searchFactor, args.secondsPerReport, args.secondsPerReport, callback);
   }
 
-  //Settings for final score and status queries: the genmove settings minus what would bias the answer.
-  //No playoutDoublingAdvantage or visitCapContempt to avoid bias, and no human SL move choice or exploration,
-  //anti-mirror play, or repeated pattern avoidance. Also never assume the game will end abruptly due to pass.
-  //An external pattern bonus table, if one is configured, still applies.
-  SearchParams makeUnbiasedQueryParams() const {
-    SearchParams tmpParams = genmoveParams;
-    tmpParams.playoutDoublingAdvantage = 0.0;
-    tmpParams.visitCapContempt = 0;
-    tmpParams.conservativePass = true;
-    tmpParams.humanSLChosenMoveProp = 0.0;
-    tmpParams.humanSLRootExploreProbWeightful = 0.0;
-    tmpParams.humanSLRootExploreProbWeightless = 0.0;
-    tmpParams.humanSLPlaExploreProbWeightful = 0.0;
-    tmpParams.humanSLPlaExploreProbWeightless = 0.0;
-    tmpParams.humanSLOppExploreProbWeightful = 0.0;
-    tmpParams.humanSLOppExploreProbWeightless = 0.0;
-    tmpParams.antiMirror = false;
-    tmpParams.avoidRepeatedPatternUtility = 0;
-    return tmpParams;
-  }
-
-  //Run query(board,hist,pla) on copies of the bot's root position using makeUnbiasedQueryParams().
-  //When it returns, or if it throws, put the bot back on its old position and the genmove settings.
-  template<typename F>
-  void runUnbiasedRootQuery(F&& query) {
+  void computeAnticipatedWinnerAndScore(Player& winner, double& finalWhiteMinusBlackScore) {
     stopAndWait();
-    //Switch settings before copying the root, since setParams can re-resolve the root history's modes.
-    bot->setParams(makeUnbiasedQueryParams());
+
+    //No playoutDoublingAdvantage or visitCapContempt to avoid bias
+    //Also never assume the game will end abruptly due to pass
+    {
+      SearchParams tmpParams = genmoveParams;
+      tmpParams.playoutDoublingAdvantage = 0.0;
+      tmpParams.visitCapContempt = 0;
+      tmpParams.conservativePass = true;
+      tmpParams.humanSLChosenMoveProp = 0.0;
+      tmpParams.humanSLRootExploreProbWeightful = 0.0;
+      tmpParams.humanSLRootExploreProbWeightless = 0.0;
+      tmpParams.humanSLPlaExploreProbWeightful = 0.0;
+      tmpParams.humanSLPlaExploreProbWeightless = 0.0;
+      tmpParams.humanSLOppExploreProbWeightful = 0.0;
+      tmpParams.humanSLOppExploreProbWeightless = 0.0;
+      tmpParams.antiMirror = false;
+      tmpParams.avoidRepeatedPatternUtility = 0;
+      bot->setParams(tmpParams);
+    }
 
     //Make absolutely sure we can restore the bot's old state
     const Player oldPla = bot->getRootPla();
     const Board oldBoard = bot->getRootBoard();
     const BoardHistory oldHist = bot->getRootHist();
-    auto restore = [&]() {
-      bot->setPosition(oldPla,oldBoard,oldHist);
-      bot->setParams(genmoveParams);
-      isGenmoveParams = true;
-    };
-    Global::CustomScopeGuard<decltype(restore)> restoreGuard(std::move(restore));
 
-    Board board = oldBoard;
-    BoardHistory hist = oldHist;
-    Player pla = oldPla;
-    query(board,hist,pla);
-  }
+    Board board = bot->getRootBoard();
+    BoardHistory hist = bot->getRootHist();
+    Player pla = bot->getRootPla();
 
-  void computeAnticipatedWinnerAndScore(Player& winner, double& finalWhiteMinusBlackScore) {
-    runUnbiasedRootQuery([&](Board& board, BoardHistory& hist, Player pla) {
-      //Tromp-taylorish scoring, or finished territory game scoring (including noresult)
-      if(hist.isGameFinished && (
-           (hist.rules.scoringRule == Rules::SCORING_AREA && !hist.rules.friendlyPassOk) ||
-           (hist.rules.scoringRule == Rules::SCORING_TERRITORY)
-         )
-      ) {
-        //For GTP purposes, we treat noResult as a draw since there is no provision for anything else.
-        winner = hist.winner;
-        finalWhiteMinusBlackScore = hist.finalWhiteMinusBlackScore;
-      }
-      //Human-friendly score or incomplete game score estimation
-      else {
-        int64_t numVisits = std::max(50, genmoveParams.numThreads * 10);
-        //Try computing the lead for white
-        double lead = PlayUtils::computeLead(bot->getSearchStopAndWait(),NULL,board,hist,pla,numVisits,OtherGameProperties());
+    //Tromp-taylorish scoring, or finished territory game scoring (including noresult)
+    if(hist.isGameFinished && (
+         (hist.rules.scoringRule == Rules::SCORING_AREA && !hist.rules.friendlyPassOk) ||
+         (hist.rules.scoringRule == Rules::SCORING_TERRITORY)
+       )
+    ) {
+      //For GTP purposes, we treat noResult as a draw since there is no provision for anything else.
+      winner = hist.winner;
+      finalWhiteMinusBlackScore = hist.finalWhiteMinusBlackScore;
+    }
+    //Human-friendly score or incomplete game score estimation
+    else {
+      int64_t numVisits = std::max(50, genmoveParams.numThreads * 10);
+      //Try computing the lead for white
+      double lead = PlayUtils::computeLead(bot->getSearchStopAndWait(),NULL,board,hist,pla,numVisits,OtherGameProperties());
 
-        //Round lead to nearest integer or half-integer
-        if(hist.rules.gameResultWillBeInteger())
-          lead = round(lead);
-        else
-          lead = round(lead+0.5)-0.5;
+      //Round lead to nearest integer or half-integer
+      if(hist.rules.gameResultWillBeInteger())
+        lead = round(lead);
+      else
+        lead = round(lead+0.5)-0.5;
 
-        finalWhiteMinusBlackScore = lead;
-        winner = lead > 0 ? P_WHITE : lead < 0 ? P_BLACK : C_EMPTY;
-      }
-    });
+      finalWhiteMinusBlackScore = lead;
+      winner = lead > 0 ? P_WHITE : lead < 0 ? P_BLACK : C_EMPTY;
+    }
+
+    //Restore
+    bot->setPosition(oldPla,oldBoard,oldHist);
+    bot->setParams(genmoveParams);
+    isGenmoveParams = true;
   }
 
   vector<bool> computeAnticipatedStatuses() {
+    stopAndWait();
+
+    //No playoutDoublingAdvantage or visitCapContempt to avoid bias
+    //Also never assume the game will end abruptly due to pass
+    {
+      SearchParams tmpParams = genmoveParams;
+      tmpParams.playoutDoublingAdvantage = 0.0;
+      tmpParams.visitCapContempt = 0;
+      tmpParams.conservativePass = true;
+      tmpParams.humanSLChosenMoveProp = 0.0;
+      tmpParams.humanSLRootExploreProbWeightful = 0.0;
+      tmpParams.humanSLRootExploreProbWeightless = 0.0;
+      tmpParams.humanSLPlaExploreProbWeightful = 0.0;
+      tmpParams.humanSLPlaExploreProbWeightless = 0.0;
+      tmpParams.humanSLOppExploreProbWeightful = 0.0;
+      tmpParams.humanSLOppExploreProbWeightless = 0.0;
+      tmpParams.antiMirror = false;
+      tmpParams.avoidRepeatedPatternUtility = 0;
+      bot->setParams(tmpParams);
+    }
+
+    //Make absolutely sure we can restore the bot's old state
+    const Player oldPla = bot->getRootPla();
+    const Board oldBoard = bot->getRootBoard();
+    const BoardHistory oldHist = bot->getRootHist();
+
+    Board board = bot->getRootBoard();
+    BoardHistory hist = bot->getRootHist();
+    Player pla = bot->getRootPla();
+
+    int64_t numVisits = std::max(100, genmoveParams.numThreads * 20);
     vector<bool> isAlive;
-    runUnbiasedRootQuery([&](Board& board, BoardHistory& hist, Player pla) {
-      int64_t numVisits = std::max(100, genmoveParams.numThreads * 20);
-      //Tromp-taylorish statuses, or finished territory game statuses (including noresult)
-      if(hist.isGameFinished && (
-           (hist.rules.scoringRule == Rules::SCORING_AREA && !hist.rules.friendlyPassOk) ||
-           (hist.rules.scoringRule == Rules::SCORING_TERRITORY)
-         )
-      )
-        isAlive = PlayUtils::computeAnticipatedStatusesSimple(board,hist);
-      //Human-friendly statuses or incomplete game status estimation
-      else {
-        vector<double> ownershipsBuf;
-        isAlive = PlayUtils::computeAnticipatedStatusesWithOwnership(bot->getSearchStopAndWait(),board,hist,pla,numVisits,ownershipsBuf);
-      }
-    });
+    //Tromp-taylorish statuses, or finished territory game statuses (including noresult)
+    if(hist.isGameFinished && (
+         (hist.rules.scoringRule == Rules::SCORING_AREA && !hist.rules.friendlyPassOk) ||
+         (hist.rules.scoringRule == Rules::SCORING_TERRITORY)
+       )
+    )
+      isAlive = PlayUtils::computeAnticipatedStatusesSimple(board,hist);
+    //Human-friendly statuses or incomplete game status estimation
+    else {
+      vector<double> ownershipsBuf;
+      isAlive = PlayUtils::computeAnticipatedStatusesWithOwnership(bot->getSearchStopAndWait(),board,hist,pla,numVisits,ownershipsBuf);
+    }
+
+    //Restore
+    bot->setPosition(oldPla,oldBoard,oldHist);
+    bot->setParams(genmoveParams);
+    isGenmoveParams = true;
+
     return isAlive;
   }
 
