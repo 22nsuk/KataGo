@@ -177,9 +177,8 @@ def prune_dead_ffn_channels(model, scratch_factor):
 @torch.no_grad()
 def check_cuda_mma_pv_bound(model, ignore_limit):
     # Match flashAttentionMmaSupportsShape and FMMA_BLOCK_KV in cudaflashmma.cuh.
-    # Each unnormalized softmax weight is in [0,1]. Upstream KataGo's CUDA MMA attention with FP16
-    # accumulation sums each tile in FP16 and the running sum across tiles in FP32. This fork's kernel
-    # accumulates PV in FP32, but exported models must also run on upstream builds.
+    # Each unnormalized softmax weight is in [0,1]. Only the sum within a single
+    # tile is accumulated in FP16; the running sum across tiles is FP32.
     tile_size = 64
     limit = 60000  # Leave room below FP16's 65504 for rounding in projection and accumulation.
     bounds = []
@@ -226,7 +225,7 @@ parser.add_argument('-filename-prefix', help='filename prefix to save to within 
 parser.add_argument('-use-swa', help='Use SWA model', action="store_true", required=False)
 parser.add_argument('-export-14-as-15', help='Export model version 14 as 15', action="store_true", required=False)
 parser.add_argument('-export-15-or-16-as-17', help='Export model version 15 or 16 as 17', action="store_true", required=False)
-parser.add_argument('-attn-logit-bound-limit', help='Refuse to export if the data-free attention logit bound of any layer is above this. With a raw fp16 dot product, the overflow threshold for scaled logits is 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64. The default leaves some room below that.', type=float, default=7500.0, required=False)
+parser.add_argument('-attn-logit-bound-limit', help='Refuse to export if the data-free attention logit bound of any layer is above this. For CUDA MMA attention with FP16 accumulation, 65504/sqrt(q head dim) is the scaled logit corresponding to the largest finite raw dot product. The default leaves room below that.', type=float, default=7500.0, required=False)
 parser.add_argument('-ignore-attn-logit-bound', help='Export anyway when the attention logit bound limit is exceeded', action="store_true", required=False)
 parser.add_argument('-ignore-attn-pv-bound', help='Export anyway when a finite CUDA FP16 attention PV tile bound exceeds the limit', action="store_true")
 parser.add_argument('-prune-dead-ffn-channels', help='Leave out transformer FFN hidden channels whose weights are all zero, to improve performance', action="store_true", required=False)
@@ -281,11 +280,9 @@ def main(args):
     model_config = model.config
 
     # ATTN LOGIT BOUND GUARD -------------------------------------------------------
-    # Check from the weights alone that attention logits stay within what fp16 inference backends
-    # can handle, for any input. Some backends compute the q.k dot product in fp16, for example the
-    # CUDA backend's optional fp16 QK accumulation mode (which retries overflowing tiles in fp32), and
-    # upstream KataGo's CUDA MMA attention with FP16 accumulation. The norm bound also covers partial
-    # sums, since sum(abs(q_i * k_i)) <= ||q|| ||k||. The raw fp16 dot product overflows when a logit reaches
+    # The CUDA MMA attention path with FP16 accumulation forms the raw QK dot product before
+    # scaling. The norm bound also covers partial sums, since sum(abs(q_i * k_i)) <= ||q|| ||k||.
+    # The largest representable raw sum corresponds to a scaled logit of
     # 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64.
     # Other backends mask off-board keys by adding -3e4, so logits must also stay well below 3e4.
     # See compute_attn_logit_dataless_bounds for the derivation and its tightness.
@@ -305,9 +302,9 @@ def main(args):
         if worst > args["attn_logit_bound_limit"]:
             msg = (
                 f"Attention logit bound of layer {worst_name} is {worst:.0f}, exceeding the export limit "
-                f"{args['attn_logit_bound_limit']:.0f}. A raw FP16 dot product overflows when a scaled attention logit "
-                f"reaches 65504/sqrt(q head dim), which is about 11600 for head dim 32 and 8200 for head dim 64. "
-                f"Some backends mask off-board keys by adding -3e4, which needs logits well below 3e4. "
+                f"{args['attn_logit_bound_limit']:.0f}. In CUDA MMA attention with FP16 accumulation, the raw "
+                f"dot product reaches the FP16 limit at scaled logit magnitudes of about 11600 for head dim 32 "
+                f"and 8200 for head dim 64. Backends using a -3e4 mask also need logits well below 3e4. "
                 f"This bound is computed from the weights alone and is usually several times larger than the "
                 f"logits that occur in practice. train.py -attn-logit-penalty-cap penalizes the logits that "
                 f"occur in practice, so it lowers this bound only indirectly. "

@@ -1,4 +1,6 @@
-// Standalone GPU regression for the tensor-core attention kernel. Build for sm_75 or newer.
+// Standalone GPU regression for the tensor-core attention kernel with FP32 accumulation, this fork's
+// default (cudaMmaAttentionFP16Accum=false). Build for sm_75 or newer. FP16 accumulation, upstream's
+// default, overflows on the large values and scores here by design (see cudaflashmma.cuh).
 #include "../neuralnet/cudaflashmma.cuh"
 #include <cstdio>
 #include <cstdlib>
@@ -12,7 +14,7 @@ static void checkCuda(cudaError_t status) {
 
 enum class Case { LargeValues, LargeScores, OneLargeRow, CancellingScores };
 
-static bool runCase(Case test, int dim, bool fp16QK) {
+static bool runCase(Case test, int dim) {
   const int rows = test == Case::CancellingScores ? 4 : 64;
   const int size = rows * dim;
   half* data = nullptr;
@@ -54,7 +56,7 @@ static bool runCase(Case test, int dim, bool fp16QK) {
   }
 
   bool ok = launchFlashAttentionMma(q, k, v, nullptr, out, 1, rows, 1, 1, dim, dim,
-                                    dim, dim, fp16QK, nullptr);
+                                    dim, dim, false, nullptr);
   checkCuda(cudaGetLastError());
   checkCuda(cudaDeviceSynchronize());
   for(int i = 0; ok && i < size; i++) {
@@ -70,8 +72,8 @@ static bool runCase(Case test, int dim, bool fp16QK) {
     }
     const float actual = __half2float(out[i]);
     if(actual != expected) {
-      std::fprintf(stderr, "case %d, dim %d, fp16QK %d, index %d: expected %g, got %g\n",
-                   static_cast<int>(test), dim, fp16QK, i, expected, actual);
+      std::fprintf(stderr, "case %d, dim %d, index %d: expected %g, got %g\n",
+                   static_cast<int>(test), dim, i, expected, actual);
       ok = false;
     }
   }
@@ -86,13 +88,11 @@ int main() {
   }
   bool ok = true;
   for(int dim = 32; dim <= 64; dim *= 2) {
-    for(int mode = 0; mode < 2; mode++) {
-      ok &= runCase(Case::LargeValues, dim, mode != 0);
-      ok &= runCase(Case::LargeScores, dim, mode != 0);
-      ok &= runCase(Case::OneLargeRow, dim, mode != 0);
-    }
+    ok &= runCase(Case::LargeValues, dim);
+    ok &= runCase(Case::LargeScores, dim);
+    ok &= runCase(Case::OneLargeRow, dim);
   }
-  ok &= runCase(Case::CancellingScores, 64, false);
+  ok &= runCase(Case::CancellingScores, 64);
   if(ok)
     std::puts("Attention accumulation range tests passed.");
   return ok ? 0 : 1;

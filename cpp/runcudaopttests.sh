@@ -58,7 +58,7 @@ CMODELBASE=$(basename "$CMODEL")
 # which any one suffices.
 MMA_USED="using tensor-core mma flash attention kernel"
 MMA_REJECTED="mma flash attention kernel rejected this launch"
-# Default QK accumulation is FP32. Only the explicit low-precision cases omit this suffix.
+# The fork's default accumulation is FP32. Only the explicit FP16 accumulation cases omit this suffix.
 MMA_FP32_ACCUM="mma flash attention kernel with FP32 accumulation"
 SDPA_USED="using cudnn graph SDPA attention"
 # Older cuDNN (e.g. 8.9.x) rejects some attention shapes that newer cuDNN accepts, in which case
