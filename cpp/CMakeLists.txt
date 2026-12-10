@@ -717,10 +717,15 @@ message(STATUS "Building 'katago' executable for GTP engine and other tools.")
 if(USE_BACKEND STREQUAL "CUDA")
   message(STATUS "-DUSE_BACKEND=CUDA, using CUDA backend.")
 
-  # enable_language initializes an inferred default architecture. Remember whether the
-  # caller supplied one first, so a reproducible single-GPU build keeps its explicit target.
+  # enable_language fills in a default architecture (CMP0104), so check before it whether the caller gave one,
+  # with -DCMAKE_CUDA_ARCHITECTURES or with CUDAARCHS on a first configure. A list this file cached on an
+  # earlier configure is not the caller's.
   set(_katago_cuda_architectures_given FALSE)
-  if(DEFINED CMAKE_CUDA_ARCHITECTURES OR NOT "$ENV{CUDAARCHS}" STREQUAL "")
+  if(DEFINED CMAKE_CUDA_ARCHITECTURES)
+    if(NOT "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "${KATAGO_DEFAULT_CUDA_ARCHITECTURES}")
+      set(_katago_cuda_architectures_given TRUE)
+    endif()
+  elseif(NOT "$ENV{CUDAARCHS}" STREQUAL "")
     set(_katago_cuda_architectures_given TRUE)
   endif()
   enable_language(CUDA)
@@ -791,7 +796,9 @@ if(USE_BACKEND STREQUAL "CUDA")
     set(CMAKE_CUDA_ARCHITECTURES 30 37 53 70)
   endif()
   if(NOT _katago_cuda_architectures_given)
+    # Replace the default enable_language cached, so that the list stays on the next configure.
     set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}" CACHE STRING "CUDA architectures to build" FORCE)
+    set(KATAGO_DEFAULT_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}" CACHE INTERNAL "")
   endif()
 elseif(USE_BACKEND STREQUAL "TENSORRT")
   message(STATUS "-DUSE_BACKEND=TENSORRT, using TensorRT backend.")
