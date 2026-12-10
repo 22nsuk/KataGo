@@ -1,6 +1,7 @@
 #include "../dataio/numpywrite.h"
 
 #include <cstring>
+#include <mutex>
 #include "../core/test.h"
 
 #ifndef NO_LIBZIP
@@ -281,7 +282,11 @@ ZipFile::ZipFile(const string& fName)
   zip_source_t* zipFileSource = zip_source_file_create(fileName.c_str(),0,-1,&(zipError.value));
   if(zipFileSource == NULL)
     throw StringError("Could not open zip file " + fileName + " due to error " + zip_error_strerror(&(zipError.value)));
+  //libzip before 1.9.0 sets statics here without a lock and may then see a write as read-only (nih-at/libzip#289)
+  static std::mutex openMutex;
+  std::unique_lock<std::mutex> openLock(openMutex);
   zip_t* fileHandle = zip_open_from_source(zipFileSource, ZIP_CREATE | ZIP_TRUNCATE, &(zipError.value));
+  openLock.unlock();
   file = fileHandle;
   if(file == NULL) {
     zip_source_free(zipFileSource);
