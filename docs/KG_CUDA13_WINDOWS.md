@@ -39,6 +39,9 @@ Start in the engine repository. Adjust the dependency locations, engine revision
 and architecture to match the intended release. `89` below builds for an Ada GPU;
 use an explicit semicolon-separated set for a release supporting multiple GPUs.
 CMake preserves an explicitly provided `CMAKE_CUDA_ARCHITECTURES` or `CUDAARCHS`.
+The version default it cached on an earlier configure does not count as provided,
+so reconfiguring without a list keeps that default. With the default list,
+`-Wno-deprecated-gpu-targets` is added to any `CMAKE_CUDA_FLAGS` you give.
 
 ```powershell
 $engineRevision = '<full-engine-commit-sha>'
