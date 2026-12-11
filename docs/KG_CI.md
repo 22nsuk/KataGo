@@ -87,6 +87,28 @@ macOS 결과를 확인해 보완합니다(아래 "릴리스 소스와 검증 대
 `scripts/test_ci_policy.py`는 macOS 러너를 쓰는 job이 `build-macos.yml`에만 있고,
 `ci-required`가 그 job을 기다리지 않는지 검사합니다.
 
+### pr-risk-gate 자동 병합 (시험)
+
+`.github/pr-risk-gate/config.toml`의 `mode`가 `enforce`이고 `pr-risk-gate-merge.yml`이
+`master`에 있는 동안, 게이트가 `auto`로 분류한 PR은 사람의 병합 없이 `master`에 들어갑니다.
+시험 운영이며, 끄는 방법은 이 절의 끝에 있습니다.
+
+- 대상: 신뢰 작성자의 PR 가운데 문서만 바꾼 것과, 허용된 C++ 코드를 테스트와 함께 작게
+  바꾼 것입니다. 기준은 `config.toml`의 `safe`·`safe_with_tests`·`limits`이며 `review`와
+  `critical`은 지금처럼 사람이 병합합니다.
+- 조건: 그 커밋의 검사가 모두 끝났고 실패·취소·대기가 하나도 없어야 합니다. `ci-required`보다
+  좁습니다. macOS job이 러너를 받지 못해 취소된 커밋은 `ci-required`가 통과해도 자동 병합하지
+  않습니다. 그 job만 다시 실행하거나 사람이 병합합니다.
+- 보호 설정은 그대로입니다. `ci-required`, 최신 base 반영, 대화 해결 요구를 우회하지 않으므로,
+  base보다 뒤처졌거나 풀리지 않은 리뷰 대화가 남은 PR의 병합 요청은 GitHub이 거절하고
+  게이트 코멘트에 그 오류가 남습니다.
+- 대가: 병합은 워크플로 토큰(`GITHUB_TOKEN`)이 합니다. GitHub은 이 토큰이 만든 push로 새
+  워크플로를 시작하지 않으므로, 자동 병합된 커밋에서는 `master` push CI가 돌지 않습니다.
+  그 범위는 다음에 사람이 병합한 커밋의 `master` CI가 맡습니다. 릴리스 소스 SHA가 자동 병합된
+  커밋이면 아래 "릴리스 소스와 검증 대상"의 macOS 확인은 `build-macos.yml` 수동 실행으로 합니다.
+- 멈추기: PR 하나는 `gate:hold` 라벨을 붙입니다. 전체는 `mode`를 `observe`로 되돌리고
+  `pr-risk-gate-merge.yml`을 지운 PR을 병합합니다(스킬의 `install.py --enforce off`).
+
 ## ONNX 일시 중단과 검증 상태
 
 업스트림은 2026-11-27(한국시간)의
