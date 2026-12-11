@@ -1,0 +1,47 @@
+name: PR Risk Gate Merge
+on:
+  workflow_run:
+    # 이 워크플로들이 끝날 때마다 깨어나 PR을 다시 분류하고, auto이고 그 커밋의 CI가 모두 통과했으면 머지해요.
+    # 목록은 install.py --enforce on이 저장소의 워크플로에서 채워요. CI 워크플로를 더하거나 이름을 바꾸면 다시 실행하세요.
+    workflows: ["Build and Test (macOS)", "Build and Test", "CI", "Root tree reuse", "ONNX backend build & test", "PR Risk Gate", "Python board regressions", "Windows CUDA source bundles"]
+    types: [completed]
+
+# workflow_run은 PR이 무엇을 고쳤든 기본 브랜치에 있는 이 파일로 돌아요. 그래서 머지는 여기서만 판정해요.
+# 분류 워크플로가 pull_request로 돌아 PR 쪽 사본이어도, 머지 판정은 기본 브랜치의 gate.py와 config.toml로 다시 해요.
+# PR의 코드는 체크아웃하지도 실행하지도 않아요. 머지는 판정한 커밋의 SHA를 실어 요청해서, 그 사이 새 커밋이 오면 GitHub이 거절해요.
+# review와 critical PR은 머지하지 않고 라벨과 코멘트만 바로잡아요.
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  issues: write
+  pull-requests: write
+  statuses: read
+
+concurrency:
+  group: pr-risk-gate-merge-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: pr-risk-gate-merge
+    # 기본 브랜치에서 돈 실행(머지 뒤의 CI, 예약 실행)에는 머지할 PR이 없어요.
+    if: github.event.workflow_run.head_branch != github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Merge the pull request when it is auto and its CI passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # 기본 브랜치의 한 커밋에서 게이트 파일 두 개만 API로 받아요. 하나라도 못 받으면 기본값으로 판정하지 않고 멈춰요.
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$DEFAULT_BRANCH" --jq .sha)"
+          dir="$RUNNER_TEMP/pr-risk-gate"
+          mkdir -p "$dir"
+          url="repos/$GITHUB_REPOSITORY/contents/.github/pr-risk-gate"
+          for name in gate.py config.toml; do
+            gh api -H "Accept: application/vnd.github.raw+json" "$url/$name?ref=$sha" > "$dir/$name"
+          done
+          PR_GATE_REF="$sha" python3 -I "$dir/gate.py" merge "$GITHUB_REPOSITORY" --head "$HEAD_SHA" --post
