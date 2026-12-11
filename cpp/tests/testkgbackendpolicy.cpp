@@ -1,5 +1,6 @@
 #include "../tests/tests.h"
 
+#include "../neuralnet/metaldevices.h"
 #include "../neuralnet/nninterface.h"
 #include "../program/gtpconfig.h"
 #include "../program/setup.h"
@@ -58,6 +59,11 @@ void Tests::runKgBackendPolicyTests() {
     }
   }
 
+#ifndef USE_METAL_BACKEND
+  //Only Metal gives device 100 a meaning (Core ML), so elsewhere the backend's policy stands.
+  testAssert(metalBatchPolicyForDevices(NeuralNet::BatchPolicy::FixedShape, {100, 100}) == NeuralNet::BatchPolicy::FixedShape);
+#endif
+
 #ifdef USE_METAL_BACKEND
   {
     using Policy = NeuralNet::BatchPolicy;
@@ -69,7 +75,7 @@ void Tests::runKgBackendPolicyTests() {
       testAssert(Setup::getGpuIdxByServerThread(reloaded, 0, 8) == devices);
     }
     auto policy = [&](size_t modelIdx = 0) {
-      return NeuralNet::getBatchPolicy(cfg, Setup::getGpuIdxByServerThread(cfg, modelIdx, 16));
+      return metalBatchPolicyForDevices(NeuralNet::getBatchPolicy(cfg), Setup::getGpuIdxByServerThread(cfg, modelIdx, 16));
     };
     testAssert(policy() == Policy::FixedShape);
     cfg.overrideKey("nnMaxBatchSize", "64");
@@ -101,6 +107,31 @@ void Tests::runKgBackendPolicyTests() {
     testAssert(NeuralNet::getNumEffectiveDevices(cfg, {-1, 0, 100}) == 2);
     testAssert(Setup::computeFixedShapeMaxBatchSize(2, 1) == 1);
     testAssert(Setup::computeFixedShapeMaxBatchSize(9, 2) == 3);
+
+    //initializeNNEvaluators sizes its batches by the same policy. For 16 concurrent evaluations, Core ML alone
+    //keeps dynamic batches of 16, while a GPU thread makes them fixed-shape, split over the two devices.
+    auto maxBatchSizeOf = [&](const map<string,string>& kvs) {
+      map<string,string> all = {
+        {"debugSkipNeuralNet","true"}, {"nnCacheSizePowerOfTwo","10"}, {"nnMutexPoolSizePowerOfTwo","4"},
+        {"numNNServerThreadsPerModel","2"}
+      };
+      for(const auto& kv: kvs)
+        all[kv.first] = kv.second;
+      ConfigParser evalCfg(all);
+      Logger logger(nullptr, false, false);
+      Rand seedRand("metalBatchPolicyForDevices");
+      const vector<string> nnModelFiles = {"/dev/null"};
+      Setup::LoadedNNEvaluators nnEvals = Setup::initializeNNEvaluators(
+        nnModelFiles, nnModelFiles, {}, evalCfg, logger, seedRand, 16, 19, 19,
+        Setup::MaxBatchSizeRequest::fromConcurrency(), false, false, Setup::SETUP_FOR_GTP
+      );
+      testAssert(nnEvals.distinct.size() == 1);
+      const int maxBatchSize = nnEvals.distinct[0]->getMaxBatchSize();
+      delete nnEvals.distinct[0];
+      return maxBatchSize;
+    };
+    testAssert(maxBatchSizeOf({{"metalDeviceToUse","100"}}) == 16);
+    testAssert(maxBatchSizeOf({{"metalDeviceToUse","100"}, {"metalDeviceToUseThread1","0"}}) == 4);
   }
 #endif
 }

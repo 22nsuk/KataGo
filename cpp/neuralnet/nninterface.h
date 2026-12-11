@@ -69,7 +69,7 @@ namespace NeuralNet {
     // policy value here rather than reusing this one.
     CpuLocal,
   };
-  BatchPolicy getBatchPolicy(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread);
+  BatchPolicy getBatchPolicy(ConfigParser& cfg);
 
   // The number of distinct devices that server threads with these gpu indices will run on, for
   // per-device sizing such as Setup::computeFixedShapeMaxBatchSize. Most backends identify a

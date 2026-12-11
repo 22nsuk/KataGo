@@ -5,6 +5,7 @@
 #include "../core/makedir.h"
 #include "../core/fileutils.h"
 #include "../neuralnet/nninterface.h"
+#include "../neuralnet/metaldevices.h"
 #include "../search/patternbonustable.h"
 
 using namespace std;
@@ -390,7 +391,7 @@ Setup::LoadedNNEvaluators Setup::initializeNNEvaluators(
     // Turn what the caller knows (maxBatchSizeRequest) into a batch size the way this backend wants
     // it (NeuralNet::getBatchPolicy), rather than having every call site bake in a formula that is
     // only right for GPU backends.
-    const NeuralNet::BatchPolicy batchPolicy = NeuralNet::getBatchPolicy(cfg, gpuIdxByServerThread);
+    const NeuralNet::BatchPolicy batchPolicy = metalBatchPolicyForDevices(NeuralNet::getBatchPolicy(cfg), gpuIdxByServerThread);
 
     int nnMaxBatchSize;
     if(maxBatchSizeRequest.kind == MaxBatchSizeRequest::EXPLICIT_SIZE) {

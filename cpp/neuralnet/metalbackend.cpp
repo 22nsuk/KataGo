@@ -777,7 +777,7 @@ std::string NeuralNet::getRuntimeBackendDetail(ConfigParser& cfg) {
   return std::string();
 }
 
-NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread) {
+NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
   // MPSGraph compiles a new executable the first time it runs at each batch size, which takes
   // seconds and stalls every search thread waiting on the GPU. So by default (metalPadBatch) the
   // GPU path holds the batch size fixed and pads short batches, and the batch is sized the
@@ -785,10 +785,8 @@ NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg, const std::v
   // nnMaxBatchSize set in the config is normally sized for dynamic batching (analysis_example.cfg
   // asks for at least the total number of search threads), and padding every batch up to it would
   // multiply the GPU work, so by default such a config keeps dynamic batches.
-  // Core ML evaluates one row at a time, even when GPU padding is enabled.
-  if(metalPadsBatch(cfg) && !metalUsesOnlyCoreML(gpuIdxByServerThread))
-    return BatchPolicy::FixedShape;
-  return BatchPolicy::Dynamic;
+  // An evaluator that uses only Core ML keeps dynamic batches anyway, see metalBatchPolicyForDevices.
+  return metalPadsBatch(cfg) ? NeuralNet::BatchPolicy::FixedShape : NeuralNet::BatchPolicy::Dynamic;
 }
 
 int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>& gpuIdxByServerThread) {
