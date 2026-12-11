@@ -1313,12 +1313,13 @@ int NeuralNet::getNumEffectiveDevices(ConfigParser& cfg, const std::vector<int>&
   return std::max(1, (int)distinctDevices.size());
 }
 
-NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg, const std::vector<int>&) {
-  // Shape recompilation depends on the provider and, for OpenVINO, the device. Read the
-  // same device settings as createComputeContext. A single nnMaxBatchSize covers every server
-  // thread, so a thread that pads makes the whole evaluator FixedShape: padding a batch that
-  // did not need it costs some wasted rows, while failing to pad one that did costs a recompile
-  // per evaluation.
+NeuralNet::BatchPolicy NeuralNet::getBatchPolicy(ConfigParser& cfg) {
+  // Unlike every other backend this is not a property of the compiled backend: whether the graph
+  // gets recompiled per input shape depends on the execution provider, and for OpenVINO on the
+  // device, so it has to be decided from the same config keys createComputeContext reads. A single
+  // nnMaxBatchSize covers every server thread, so a thread that pads makes the whole evaluator
+  // FixedShape: padding a batch that did not need it costs some wasted rows, while failing to pad
+  // one that did costs a recompile per evaluation.
   string provider = getRequiredProviderLowercase(cfg);
   enabled_t padBatchMode = cfg.contains("onnxPadBatch") ? cfg.getEnabled("onnxPadBatch") : enabled_t::Auto;
 

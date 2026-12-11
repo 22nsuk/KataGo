@@ -11,9 +11,7 @@
 #include "../command/commandline.h"
 #include "../main.h"
 
-#ifdef USE_METAL_BACKEND
 #include "../neuralnet/metaldevices.h"
-#endif
 
 #include <chrono>
 #include <map>
@@ -131,7 +129,7 @@ static int benchmarkInitialConcurrency(int maxNumThreads) {
 
 static NeuralNet::BatchPolicy benchmarkBatchPolicy(ConfigParser& cfg, int maxNumThreads) {
   const auto devices = Setup::getGpuIdxByServerThread(cfg, 0, benchmarkInitialConcurrency(maxNumThreads));
-  return NeuralNet::getBatchPolicy(cfg, devices);
+  return metalBatchPolicyForDevices(NeuralNet::getBatchPolicy(cfg), devices);
 }
 
 // On Metal, when metalPadBatch is automatic, whether the config sets nnMaxBatchSize also decides whether
