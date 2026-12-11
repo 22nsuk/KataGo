@@ -1,6 +1,6 @@
-// Standalone GPU regression for the tensor-core attention kernel with FP32 accumulation, this fork's
-// default (cudaMmaAttentionFP16Accum=false). Build for sm_75 or newer. FP16 accumulation, upstream's
-// default, overflows on the large values and scores here by design (see cudaflashmma.cuh).
+// Standalone GPU regression for the tensor-core attention kernel with FP32 accumulation, selected by
+// cudaMmaAttentionFP16Accum=false. Build for sm_75 or newer. FP16 accumulation, the default as in
+// upstream, overflows on the large values and scores here by design (see cudaflashmma.cuh).
 #include "../neuralnet/cudaflashmma.cuh"
 #include <cstdio>
 #include <cstdlib>

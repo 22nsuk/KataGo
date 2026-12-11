@@ -610,7 +610,7 @@ struct CudaHandles {
       attentionMayUseCudnnSDPA(false),
       use1x1MatmulMode(enabled_t::Auto),
       mmaAttentionEnabled(false),
-      mmaAttentionFP16Accum(false),
+      mmaAttentionFP16Accum(true),
       fuseResidualNorm(true),
       combineQKV(true),
       fusedFFNEnabled(false),
@@ -5741,9 +5741,9 @@ struct ComputeContext {
   // the GPU and model are eligible (FP16, sm_80+).
   enabled_t useFusedFFNMode;
   // Whether the mma attention kernel accumulates in FP16. This is slightly faster on consumer
-  // GPUs and slightly less accurate. Off by default in this fork, unlike upstream: FP16 sums
-  // overflow for a model whose attention logits come near the FP16 limit described in
-  // cudaflashmma.cuh, and lose score differences when large partial sums cancel.
+  // GPUs and slightly less accurate. On by default. Turn it off to use FP32 accumulation, for
+  // debugging and benchmarking, or for a model whose attention logits come near the FP16 limit
+  // described in cudaflashmma.cuh.
   bool mmaAttentionFP16Accum;
   // Whether FP16 forward passes are replayed as captured CUDA graphs (see ForwardGraphCache).
   // On by default. Turn it off to save the GPU memory that the graphs hold, or for debugging and
@@ -5818,7 +5818,7 @@ ComputeContext* NeuralNet::createComputeContext(
     cfg.contains("cudaUseCudaGraphs") ? cfg.getBool("cudaUseCudaGraphs") : true;
   context->logGraphReplay = cfg.contains("cudaLogGraphReplay") && cfg.getBool("cudaLogGraphReplay");
   context->mmaAttentionFP16Accum =
-    cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : false;
+    cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : true;
   return context;
 }
 #else  // KATAGO_GPU_HIP

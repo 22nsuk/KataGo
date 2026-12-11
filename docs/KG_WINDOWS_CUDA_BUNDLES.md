@@ -105,15 +105,14 @@ The `using CUDA graphs for forward passes` startup message reports configuration
 Set `cudaLogGraphReplay=true` to log each handle's first completed replay of a
 cached graph, including the NN server thread index and precision.
 
-`cudaMmaAttentionFP16Accum` defaults to `false` here; upstream defaults to `true`.
-The tensor-core attention kernel is upstream's. With `false` it accumulates the
-QK dot products and the unnormalized weighted values (PV) in FP32, which keeps
-score differences when large terms cancel. Setting it to `true` accumulates both
-in FP16, as upstream does by default: slightly faster on consumer GPUs, but a raw
-QK dot product or a PV tile sum beyond the FP16 range overflows, and finite
-rounding errors can change attention weights even for models within the
-exporter's bounds. The exporter defaults to an attention logit bound of 7500 and
-checks the PV tile bound against 60000.
+`cudaMmaAttentionFP16Accum` defaults to `true`, as upstream does. The
+tensor-core attention kernel is upstream's. With `true` it accumulates the QK dot
+products and the unnormalized weighted values (PV) in FP16: slightly faster on
+consumer GPUs, but a raw QK dot product or a PV tile sum beyond the FP16 range
+overflows, and finite rounding errors can change attention weights even for
+models within the exporter's bounds. The exporter defaults to an attention logit
+bound of 7500 and checks the PV tile bound against 60000. Setting it to `false`
+accumulates both in FP32, which keeps score differences when large terms cancel.
 
 Search `benchmark` and `genconfig` prepare all batch sizes needed for timing,
 including a second pass to capture CUDA graphs. This increases startup time and
@@ -134,7 +133,7 @@ on/off and FP16/FP32 accumulation, and multi-thread startup. Preserve the exact
 engine/model hashes and runtime/GPU details with repeated-run results. CUDA 12/13
 bundle CI and the Eigen startup tests do not execute these GPU paths.
 
-The standalone CUDA regression checks the default FP32 accumulation on head
+The standalone CUDA regression checks FP32 accumulation (`false`) on head
 dimensions 32 and 64 with large values, raw scores beyond the FP16 range, and
 cancelling scores. From the repository root, compile for your GPU (RTX 4090
 shown) and run:
