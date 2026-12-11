@@ -174,8 +174,7 @@ NNEvaluator::NNEvaluator(
    currentDefaultSymmetry(defaultSymmetry),
    maxRowsToSendPerBatch(maxBatchSz),
    queryQueue(),
-   handleStartupLatch(),
-   firstBatchStartupLatch()
+   handleStartupLatch()
 {
   if(nnXLen > NNPos::MAX_BOARD_LEN)
     throw StringError("Maximum supported nnEval board size is " + Global::intToString(NNPos::MAX_BOARD_LEN));
@@ -527,12 +526,6 @@ void NNEvaluator::spawnServerThreads() {
   // Fresh each spawn, since a respawn may be for different batch sizes or settings that need
   // their own one-time library setup.
   handleStartupLatch = std::make_unique<ComputeHandleStartupLatch>();
-#ifdef USE_ONNX_BACKEND
-  if(computeContext != NULL && maxBatchSize > 1 && NeuralNet::requiresRealFirstBatch(computeContext))
-    firstBatchStartupLatch = std::make_unique<ComputeHandleStartupLatch>();
-  else
-    firstBatchStartupLatch.reset();
-#endif
 
   numServerThreadsStartingUp = numThreads;
   for(int i = 0; i<numThreads; i++) {
@@ -790,6 +783,13 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
           // with the buffers allocated only after createComputeHandle has bound this thread to
           // its GPU (see serve() for why the order matters).
           serverBuf = std::make_unique<NNServerBuf>(*this, loadedModel);
+          maybeWarmupComputeHandle(gpuHandle, threadIdx);
+          startupTurn.finish();
+          {
+            std::lock_guard<std::mutex> lock(bufferMutex);
+            if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
+              serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
+          }
 
           MiscNNInputParams nnInputParams;
           SGFMetadata sgfMeta;
@@ -831,18 +831,6 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
             out->nnYLen = nnYLen;
             out->whiteOwnerMap = NULL;
             outputs.push_back(out);
-          }
-
-          // Some backends specialize for the first batch shape. Warm up only the batch this
-          // benchmark will run, using its existing buffers, before admitting the other workers.
-          bool prevIsWarmup = NeuralNet::setIsWarmup(gpuHandle, true);
-          NeuralNet::getOutput(gpuHandle, serverBuf->inputBuffers, batchSize, resultBufs.data(), outputs);
-          NeuralNet::setIsWarmup(gpuHandle, prevIsWarmup);
-          startupTurn.finish();
-          {
-            std::lock_guard<std::mutex> lock(bufferMutex);
-            if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
-              serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
           }
 
           for(int i = 0; i < numWarmups; i++)
@@ -916,7 +904,6 @@ void NNEvaluator::serve(
   int64_t numBatchesHandledThisThread = 0;
   int64_t numRowsHandledThisThread = 0;
 
-  ComputeHandleStartupLatch* firstBatchLatch = firstBatchStartupLatch.get();
   ComputeHandle* gpuHandle = NULL;
   if(loadedModel != NULL) {
     ComputeHandleStartupLatch::Turn startupTurn(*handleStartupLatch);
@@ -938,8 +925,7 @@ void NNEvaluator::serve(
     }
 
     // Warm up lazily-compiled backend graphs before reporting this thread as started.
-    if(firstBatchLatch == NULL)
-      maybeWarmupComputeHandle(gpuHandle, serverThreadIdx);
+    maybeWarmupComputeHandle(gpuHandle, serverThreadIdx);
   }
 
   // Allocate input buffers only after createComputeHandle, which binds this thread to its GPU.
@@ -1070,17 +1056,7 @@ void NNEvaluator::serve(
         }
       }
 
-      auto runBatch = [&]() {
-        NeuralNet::getOutput(gpuHandle, buf.inputBuffers, numRows, resultBufs.data(), outputBuf);
-      };
-      if(firstBatchLatch != NULL) {
-        // The first worker with queued rows runs alone. An idle worker never holds this turn.
-        ComputeHandleStartupLatch::Turn firstBatchTurn(*firstBatchLatch);
-        runBatch();
-        firstBatchLatch = NULL;
-      }
-      else
-        runBatch();
+      NeuralNet::getOutput(gpuHandle, buf.inputBuffers, numRows, resultBufs.data(), outputBuf);
       testAssert(outputBuf.size() == numRows);
 
       m_numRowsProcessed.fetch_add(numRows, std::memory_order_relaxed);

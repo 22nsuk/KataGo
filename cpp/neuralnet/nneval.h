@@ -352,8 +352,6 @@ class NNEvaluator {
   // Makes one server thread build and warm up its compute handle before the others start theirs.
   // Recreated on each spawnServerThreads. See ComputeHandleStartupLatch in nneval.cpp.
   std::unique_ptr<ComputeHandleStartupLatch> handleStartupLatch;
-  // Used when warmup must wait for real work. All handles can report ready before any query.
-  std::unique_ptr<ComputeHandleStartupLatch> firstBatchStartupLatch;
 
   // Fill buf.row{Spatial,Global,Meta}Buf from a position. Shared by evaluate() and warmup.
   void fillRowBufs(
@@ -365,8 +363,10 @@ class NNEvaluator {
     NNResultBuf& buf
   ) const;
 
-  // Warm up a new handle with an empty board when its first batch can be synthetic.
-  // The backend selects its required passes and any additional preparation for timing.
+  // Run forward passes with an empty board on this freshly-created handle: batch size 1 on every
+  // backend, so that libraries do any setup they defer to the first run, and on CUDA every batch
+  // size 1 to maxBatchSize for transformer models, which pre-compiles the cuDNN SDPA execution
+  // plans so the first real searches aren't stalled.
   // gpuHandle may be NULL (neural-net-less), in which case this is a no-op.
   void maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverThreadIdx);
 
