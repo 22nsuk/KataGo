@@ -44,6 +44,26 @@
       ]
     },
     {
+      "id": "nondet.match-checks",
+      "kind": "nondeterministic",
+      "modes": [
+        "vs-committed",
+        "base-vs-head",
+        "base-vs-head-cross-machine"
+      ],
+      "files": [
+        "tests/results/matchchecks/*.log",
+        "tests/results/matchchecks/*sgfs/*.sgfs"
+      ],
+      "action": "ignore-file",
+      "reason": "The match checks of cpp/runcmdtests.sh play games that differ between two runs of the same binary, and name each sgf file by a random game hash. Only summary.txt, the properties every run must have, and the one-line .stdout files are compared.",
+      "evidence": [
+        ".gitignore:32-33 ignores tests/results/matchchecks/* except summary.txt",
+        "cpp/runcmdtests.sh (upstream 78f0be1a): the logs and sgfs next to summary.txt are for inspection and are not tracked",
+        "upstream 88d4a492 built with Eigen and with CUDA, each run twice (python/kg_local_tests.py pair --only runcmdtests, U8 stage 2, 2026-12-14): the four .log files differ (nnRandSeed and the games), each sgf folder holds one file under a different name in each run, and the .stdout files, summary.txt and every other runcmdtests output are byte-identical"
+      ]
+    },
+    {
       "id": "nondet.nnreference-batched",
       "kind": "nondeterministic",
       "modes": [
@@ -360,6 +380,9 @@
         "tests/results/analysis/focus.txt.log",
         "tests/results/analysis/focus.txt.stderr",
         "tests/results/analysis/focus.txt.stdout",
+        "tests/results/analysis/pvphaseend.txt.log",
+        "tests/results/analysis/pvphaseend.txt.stderr",
+        "tests/results/analysis/pvphaseend.txt.stdout",
         "tests/results/analysis/pvvisits.txt.log",
         "tests/results/analysis/pvvisits.txt.stderr",
         "tests/results/analysis/pvvisits.txt.stdout",
@@ -372,6 +395,8 @@
         "tests/results/analysis/symmetry_with_pruning.stderr",
         "tests/results/analysis/symmetry_with_pruning.stdout",
         "tests/results/analysis/symmetry_with_pruning.txt.log",
+        "tests/results/gtp/analyzemaxmoves.txt.log",
+        "tests/results/gtp/analyzemaxmoves.txt.stdout",
         "tests/results/gtp/avoidcorners.log",
         "tests/results/gtp/avoidcorners.stderr",
         "tests/results/gtp/basic.txt.log",
@@ -390,6 +415,8 @@
         "tests/results/gtp/focus.txt.stdout",
         "tests/results/gtp/forcedkomi.log",
         "tests/results/gtp/forcedkomi.stderr",
+        "tests/results/gtp/forcemaxnn_movesownership.txt.log",
+        "tests/results/gtp/forcemaxnn_movesownership.txt.stdout",
         "tests/results/gtp/handicap.txt.log",
         "tests/results/gtp/handicap.txt.stderr",
         "tests/results/gtp/handicap.txt.stdout",
@@ -446,7 +473,8 @@
         "upstream outputs that still differ on an RTX 4090 after the masks above (docs/KG_EXPECTED_OUTPUTS.md)",
         "upstream fd0723fd built on the RTX 4090 gives the same differences from its own committed files",
         "re-measured after the merge of upstream f680522b (tree d30e7fbe, PR #67) on the same RTX 4090: 86 files differ without the gpu.* rules, all listed; runNNSymmetriesTestFP16, runSearchTestsFP16-iNHWC-cNHWC, runSearchTestsFP16-r4-iNHWC-cNHWC and runTinyNNTests differed only in the CUDA graph log wording, which upstream 6d976245 regenerated, and were removed (2026-12-08)",
-        "re-measured after the merge of upstream 80918916 (U6, 2026-12-09) on the same RTX 4090: the merge and upstream 80918916 built the same way write byte-identical upstream result files under tests/results (match games aside), and without the gpu.* rules they differ from the committed files in the files listed. Added then: gtp/basic.txt.log, gtp/basic.txt.stderr, gtp/cleanupallowed.txt.log, gtp/focus.txt.log, gtp/offturnsearch.txt.log, gtp/offturnsearch.txt.stdout"
+        "re-measured after the merge of upstream 80918916 (U6, 2026-12-09) on the same RTX 4090: the merge and upstream 80918916 built the same way write byte-identical upstream result files under tests/results (match games aside), and without the gpu.* rules they differ from the committed files in the files listed. Added then: gtp/basic.txt.log, gtp/basic.txt.stderr, gtp/cleanupallowed.txt.log, gtp/focus.txt.log, gtp/offturnsearch.txt.log, gtp/offturnsearch.txt.stdout",
+        "re-measured after the merge of upstream 88d4a492 (U8, 2026-12-14) on the same RTX 4090: comparing the merge with upstream 88d4a492 built the same way leaves only the fork's own outputs and the files that also vary between two runs of one build (nondet.*), and without the gpu.* rules both differ from the committed files in the 99 files listed. Added then, all new upstream files: analysis/pvphaseend.txt.{log,stderr,stdout}, gtp/analyzemaxmoves.txt.{log,stdout}, gtp/forcemaxnn_movesownership.txt.{log,stdout}"
       ]
     },
     {
@@ -473,6 +501,9 @@
         "tests/results/analysis/focus.txt.log",
         "tests/results/analysis/focus.txt.stderr",
         "tests/results/analysis/focus.txt.stdout",
+        "tests/results/analysis/pvphaseend.txt.log",
+        "tests/results/analysis/pvphaseend.txt.stderr",
+        "tests/results/analysis/pvphaseend.txt.stdout",
         "tests/results/analysis/pvvisits.txt.log",
         "tests/results/analysis/pvvisits.txt.stderr",
         "tests/results/analysis/pvvisits.txt.stdout",
@@ -486,6 +517,8 @@
         "tests/results/analysis/symmetry_with_pruning.stdout",
         "tests/results/analysis/symmetry_with_pruning.txt.log",
         "tests/results/cmd/benchmark_help.stdout",
+        "tests/results/gtp/analyzemaxmoves.txt.log",
+        "tests/results/gtp/analyzemaxmoves.txt.stdout",
         "tests/results/gtp/avoidcorners.log",
         "tests/results/gtp/avoidcorners.stderr",
         "tests/results/gtp/basic.txt.log",
@@ -508,6 +541,8 @@
         "tests/results/gtp/forcedkomi.log",
         "tests/results/gtp/forcedkomi.stderr",
         "tests/results/gtp/forcedkomi.stdout",
+        "tests/results/gtp/forcemaxnn_movesownership.txt.log",
+        "tests/results/gtp/forcemaxnn_movesownership.txt.stdout",
         "tests/results/gtp/handicap.txt.log",
         "tests/results/gtp/handicap.txt.stderr",
         "tests/results/gtp/handicap.txt.stdout",
@@ -544,7 +579,8 @@
       "reason": "The same for the Eigen backend's runcmdtests.sh outputs. Its runsearchtests.sh outputs are in gpu.nn-dependent-search-files-eigen.",
       "evidence": [
         "upstream runcmdtests outputs that still differ on the local Eigen build after the masks above (docs/KG_EXPECTED_OUTPUTS.md)",
-        "re-measured after the merge of upstream 80918916 (U6, 2026-12-09) on the local Eigen build: the merge and upstream 80918916 built the same way write byte-identical upstream result files under tests/results (match games aside), and without the gpu.* rules they differ from the committed files in the files listed, plus gtp/humansl2.log (models.require-big-models). Added then: gtp/basic.txt.{stderr,log} (upstream c8a7d0c7 regenerated them with the turn number kept, so stale.gtp-basic-search-debug went away), gtp/cleanupallowed.txt.log, gtp/cleanupsgf.txt.log, gtp/focus.txt.log, gtp/offturnsearch.txt.{stdout,log} and gtp/setparamserrors.txt.log, all new upstream files or new upstream logs"
+        "re-measured after the merge of upstream 80918916 (U6, 2026-12-09) on the local Eigen build: the merge and upstream 80918916 built the same way write byte-identical upstream result files under tests/results (match games aside), and without the gpu.* rules they differ from the committed files in the files listed, plus gtp/humansl2.log (models.require-big-models). Added then: gtp/basic.txt.{stderr,log} (upstream c8a7d0c7 regenerated them with the turn number kept, so stale.gtp-basic-search-debug went away), gtp/cleanupallowed.txt.log, gtp/cleanupsgf.txt.log, gtp/focus.txt.log, gtp/offturnsearch.txt.{stdout,log} and gtp/setparamserrors.txt.log, all new upstream files or new upstream logs",
+        "re-measured after the merge of upstream 88d4a492 (U8, 2026-12-14) on the local Eigen build: comparing the merge with upstream 88d4a492 built the same way leaves only the fork's own outputs and the files that also vary between two runs of one build (nondet.*), and without the gpu.* rules both differ from the committed files in the files of this list and gpu.nn-dependent-search-files-eigen (110). Added then, all new upstream files: analysis/pvphaseend.txt.{log,stderr,stdout}, gtp/analyzemaxmoves.txt.{log,stdout}, gtp/forcemaxnn_movesownership.txt.{log,stdout}"
       ]
     },
     {

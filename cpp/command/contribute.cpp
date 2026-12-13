@@ -979,6 +979,7 @@ int MainCmds::contribute(const vector<string>& args) {
       const bool saveReference = false;
       const string positionsFileName = "";
       const double fp32ToleranceFactor = 1.0;
+      const double fp16ToleranceFactor = 1.0;
       const double policyOptimismForTest = 0.25;
       const double pdaForTest = 0.0;
       const double nnPolicyTemperatureForTest = 1.0;
@@ -986,12 +987,12 @@ int MainCmds::contribute(const vector<string>& args) {
       bool success = Tests::runBackendErrorTest(
         nnEval,nnEval32,logger,"19",maxBatchSizeCap,verbose,quickTest,
         policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor
+        fp32BatchSuccessBuf,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
       );
       bool successRect = Tests::runBackendErrorTest(
         nnEval,nnEval32,logger,"rectangle",maxBatchSizeCap,verbose,quickTest,
         policyOptimismForTest,pdaForTest,nnPolicyTemperatureForTest,
-        fp32BatchSuccessBufRect,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor
+        fp32BatchSuccessBufRect,referenceFileName,saveReference,positionsFileName,fp32ToleranceFactor,fp16ToleranceFactor
       );
 
       fp32BatchSuccessBuf = fp32BatchSuccessBuf && fp32BatchSuccessBufRect;
@@ -1215,6 +1216,16 @@ int MainCmds::contribute(const vector<string>& args) {
           "This self-play client was started with the run \"" + runParams.runName +
           "\" but the server now appears to be hosting a new run \"" + task.runName +
           "\", you may need to re-start this client."
+        );
+      }
+      //Selfplay with a randomly initialized network is not supported, since the client checks the net with
+      //tests before uploading training data, and netless clients would also greatly outrun the server training loop.
+      //Rating games may still use such a network.
+      if(task.doWriteTrainingData && (task.modelBlack.isRandom || task.modelWhite.isRandom)) {
+        throw StringError(
+          "The server sent a selfplay task that uses a randomly initialized network (" +
+          (task.modelBlack.isRandom ? task.modelBlack.name : task.modelWhite.name) +
+          "), but this client only supports selfplay with trained networks."
         );
       }
 

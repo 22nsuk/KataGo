@@ -107,7 +107,9 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 달라도 되는 줄과 파일은 `cpp/tests/kg_expected_output_rules.json`에 근거와 함께 적습니다.
 `python/kg_expected_outputs.py`가 이 파일을 읽어 비교하고, `python/test_kg_expected_outputs.py`는
 규칙 파일이 이름으로 가리키는 파일이 모두 있는지까지 확인합니다. 파일 이름을 바꾸거나 지우면
-규칙 파일도 같이 고쳐야 CI가 통과합니다.
+규칙 파일도 같이 고쳐야 CI가 통과합니다. 커밋하지 않는 출력은 `.gitignore`가 가리킵니다. 이름이면
+`.gitignore`에 그 이름이 있어야 하고, glob이면 `.gitignore`가 통째로 무시하는 폴더(`cpp/<폴더>/*`)
+아래여야 하며 그 폴더에서 `!`로 다시 넣는 파일(커밋되어 비교되는 파일)과는 맞지 않아야 합니다.
 
 비교 방식(`modes`)은 셋입니다.
 
@@ -117,7 +119,7 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 
 | 규칙 | 하는 일 |
 | --- | --- |
-| `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, batched NN 오차, 무작위 시드, 다중 스레드 배치 수, Eigen nnreference 로그의 서버 스레드 시작 줄 순서)을 빼거나 지웁니다 |
+| `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, match 검사의 로그와 기보, batched NN 오차, 무작위 시드, 다중 스레드 배치 수, Eigen nnreference 로그의 서버 스레드 시작 줄 순서)을 빼거나 지웁니다 |
 | `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다. NN 평가 횟수는 Eigen에서는 가리지 않습니다. 포크 fixture가 Eigen 출력이고 Eigen에서는 이 횟수가 그대로 나오기 때문입니다(`analysis/outofturnhandicap.txt.stderr`의 13줄). Eigen으로 다시 만든 업스트림 출력 가운데 이 마스크 덕에 통과하던 것은 없었습니다 |
 | `build.distributed-*` | `BUILD_DISTRIBUTED=0` 빌드에서 안 나오는 1줄(`runOutputTests.txt`)과 `cmd/contribute_help.stdout`을 다룹니다 |
 | `models.require-big-models` | 로컬 실행 기록에서 모델이 없어 해당 명령을 생략한 것으로 확인된 파일만 건너뜁니다 |
@@ -180,6 +182,14 @@ T1이 같은 Eigen 빌드 설정으로 `944f4423`(2026-12-06)과 `3a6563df`(2026
 - `gtp/humansl2.log`는 b18 모델이 있어야 만들어지므로 `models.require-big-models`에 넣었습니다.
 - 업스트림이 `basic.txt`를 수 번호를 유지한 채 다시 만들었으므로(`MoveNum: 1`) 규칙
   `stale.gtp-basic-search-debug`는 지웠습니다. 이제 남는 차이는 NN 수치와 그 수치를 따라 바뀐 수뿐입니다.
+
+업스트림 `88d4a492`까지 병합한 뒤(U8, 2026-12-14)에도 같은 PC에서 병합 트리와 업스트림 `88d4a492`를 같은
+설정으로 빌드해 비교했습니다. 두 빌드의 차이는 포크 고유 출력과, 같은 빌드를 두 번 돌려도 달라지는
+파일(`nondet.*`)뿐이었습니다. `gpu.*` 목록을 빼고 커밋본과 비교하니 RTX 4090은 99개, Eigen은 110개가
+달랐고, 병합 전 포크 master와 비교해 늘어난 것은 업스트림이 새로 커밋한 결과 파일 7개뿐이었습니다:
+`analysis/pvphaseend.txt.{log,stderr,stdout}`, `gtp/analyzemaxmoves.txt.{log,stdout}`,
+`gtp/forcemaxnn_movesownership.txt.{log,stdout}`. 이 7개를 RTX 4090 목록과 Eigen 목록에 더했습니다.
+기존 목록의 파일은 모두 여전히 달랐습니다.
 
 ## 포크 fixture를 추가하거나 고칠 때
 

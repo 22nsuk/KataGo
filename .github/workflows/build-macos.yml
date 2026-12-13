@@ -111,18 +111,24 @@ jobs:
 
       - name: Check Metal deployment target and Core ML staging
         working-directory: cpp
+        shell: bash
         run: |
           xcrun vtool -show-build ./katago | tee "$RUNNER_TEMP/katago-metal-build-version"
           grep -Eq '^[[:space:]]*minos 13\.0(\.0)?$' "$RUNNER_TEMP/katago-metal-build-version"
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/katago-coreml.XXXXXX")"
+          log="$RUNNER_TEMP/coreml-staging.log"
           ./katago benchmarknn -config configs/gtp_example.cfg \
             -model tests/models/g170-b6c96-s175395328-d26788732.bin.gz \
             -override-config metalDeviceToUse=100,metalUseFP16=false \
-            -boardsize 9 -batch-size 1 -warmup 0 -iterations 1
+            -boardsize 9 -batch-size 1 -warmup 0 -iterations 1 2>&1 | tee "$log"
+          # The model is converted under TMPDIR and its compiled bundle is moved next to it; a failed
+          # move prints a warning. Each handle deletes its compiled bundle when it is freed, so
+          # nothing is left once katago exits.
+          grep -F "Converting model to $TMPDIR/katago_coreml/" "$log"
+          if grep -F 'Failed to move compiled model' "$log"; then exit 1; fi
           shopt -s nullglob
-          bundles=("$TMPDIR"/katago_coreml/*.mlmodelc)
-          packages=("$TMPDIR"/katago_coreml/*.mlpackage)
-          [[ ${#bundles[@]} -gt 0 && ${#packages[@]} -eq 0 ]]
+          leftovers=("$TMPDIR"/katago_coreml/*.mlmodelc "$TMPDIR"/katago_coreml/*.mlpackage)
+          [[ ${#leftovers[@]} -eq 0 ]]
 
       - name: Check MPSGraph batch shapes and mixed-device model reuse when a GPU is available
         working-directory: cpp
@@ -152,11 +158,14 @@ jobs:
             -boardsize 9 -threads 1,8,16 -visits 16 -numpositions 1 -no-half-batch-size-test 2>&1 | tee "$log"
           shapes=$(awk '/First MPSGraph batch ran with/ {print $(NF-1)}' "$log" | paste -sd, -)
           [[ "$shapes" == 4,1,2,4 ]]
+          # One Core ML worker serves every batch size, so the model is converted and compiled once.
           [[ $(grep -c 'Converting model to ' "$log") -eq 1 ]]
+          [[ $(grep -c 'Compiling model\.\.\.' "$log") -eq 1 ]]
+          grep -F "Converting model to $TMPDIR/katago_coreml/" "$log"
+          if grep -F 'Failed to move compiled model' "$log"; then exit 1; fi
           shopt -s nullglob
-          bundles=("$TMPDIR"/katago_coreml/*.mlmodelc)
-          packages=("$TMPDIR"/katago_coreml/*.mlpackage)
-          [[ ${#bundles[@]} -eq 1 && ${#packages[@]} -eq 0 ]]
+          leftovers=("$TMPDIR"/katago_coreml/*.mlmodelc "$TMPDIR"/katago_coreml/*.mlpackage)
+          [[ ${#leftovers[@]} -eq 0 ]]
 
       - name: Upload artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
