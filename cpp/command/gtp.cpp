@@ -51,6 +51,7 @@ static const vector<string> knownCommands = {
   "kata-get-models",
   "kata-get-param",
   "kata-get-param-state",
+  "kata-get-search-limit-state",
   "kata-get-params",
   "kata-set-param",
   "kata-set-params",
@@ -142,6 +143,7 @@ static const vector<string> commandsNotNeedingBotSync = {
   "kata-list-params",
   "kata-get-param",
   "kata-get-param-state",
+  "kata-get-search-limit-state",
   "kata-get-params",
   "kata-get-models",
   "kg-reuse-root-tree",
@@ -3090,6 +3092,29 @@ int MainCmds::gtp(const vector<string>& args) {
             response = params[pieces[0]].dump();
           }
         }
+      }
+    }
+    else if(command == "kata-get-search-limit-state") {
+      if(pieces.size() != 1) {
+        responseIsError = true;
+        response = "Expected one argument for kata-get-search-limit-state";
+      }
+      else if(pieces[0] != "maxVisits" && pieces[0] != "maxPlayouts" && pieces[0] != "maxTime") {
+        responseIsError = true;
+        response = "Unsupported parameter for kata-get-search-limit-state: " + pieces[0];
+      }
+      else {
+        const string& key = pieces[0];
+        const SearchParams& params = engine->getGenmoveParams();
+        nlohmann::json state;
+        if(key == "maxVisits")
+          state["value"] = params.maxVisits;
+        else if(key == "maxPlayouts")
+          state["value"] = params.maxPlayouts;
+        else
+          state["value"] = params.maxTime;
+        state["configuredValue"] = cfg.contains(key) ? nlohmann::json(cfg.getString(key)) : nlohmann::json(nullptr);
+        response = state.dump();
       }
     }
     else if(command == "kata-get-param-state") {
