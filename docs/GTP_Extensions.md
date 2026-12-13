@@ -264,6 +264,10 @@ In addition to a basic set of [GTP commands](https://www.lysator.liu.se/~gunnar/
      * To restore the captured key, pass its `configuredValue` to `kata-set-params`, substituting an empty string for JSON `null`: for example, `kata-set-params {"playoutDoublingAdvantage":""}` removes the ordinary PDA key. Do not pass JSON `null` to the setter. Read the snapshot again to verify both fields. Preserving key absence matters because an explicit PDA key can switch play from dynamic to static PDA; restoring only its numeric value does not preserve that mode.
      * This command leaves the existing parameter getters and setters unchanged. Controllers can discover it through `known_command` or `list_commands`.
 
+  * `kata-get-search-limit-state PARAM`
+     * This fork's read-only command, discoverable with `list_commands` or `known_command kata-get-search-limit-state`. Accepts exactly one of `maxVisits`, `maxPlayouts`, and `maxTime`.
+     * The JSON response contains the effective numeric `value` and the current ordinary configuration key's exact string `configuredValue`, or JSON `null` if that key is absent.
+     * To restore an absent key, use `kata-set-param PARAM` without a value. Otherwise, pass the captured string with `kata-set-param PARAM VALUE`. Do not infer key presence from numeric equality with a built-in default: in this fork an explicitly configured search-limit key suppresses the engine's automatic fallback clock even if the numeric limit is the default. The query does not report the state of a clock explicitly set by the controller.
   * `kata-get-params`
      * Get the current values of all parameters as a JSON dictionary.
 

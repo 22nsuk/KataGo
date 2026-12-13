@@ -107,5 +107,37 @@
 
 =54 71
 
-=55 
+=55 true
+
+=56 
+
+=57 {"configuredValue":"1125899906842624","value":1125899906842624}
+
+=58 
+
+=59 {"configuredValue":null,"value":1125899906842624}
+
+=60 
+
+=61 {"configuredValue":"1125899906842624","value":1125899906842624}
+
+=62 
+
+=63 {"configuredValue":null,"value":1125899906842624}
+
+=64 
+
+=65 {"configuredValue":"1e20","value":1e+20}
+
+=66 
+
+=67 {"configuredValue":null,"value":1e+20}
+
+?68 Expected one argument for kata-get-search-limit-state
+
+?69 Expected one argument for kata-get-search-limit-state
+
+?70 Unsupported parameter for kata-get-search-limit-state: ponderingEnabled
+
+=71 
 
