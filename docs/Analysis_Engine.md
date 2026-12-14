@@ -84,6 +84,7 @@ Explanation of fields (including some optional fields not present in the above q
    * `boardXSize (integer)`: Required. The width of the board. Sizes > 19 are NOT supported unless KataGo has been compiled to support them (cpp/game/board.h, MAX_LEN = 19). KataGo's official neural nets have also not been trained for larger boards, but should work fine for mildly larger sizes (21,23,25).
    * `boardYSize (integer)`: Required. The height of the board. Sizes > 19 are NOT supported unless KataGo has been compiled to support them (cpp/game/board.h, MAX_LEN = 19). KataGo's official neural nets have also not been trained for larger boards, but should work fine for mildly larger sizes (21,23,25).
    * `analyzeTurns (list of integers)`: Optional. Which turns of the game to analyze. 0 is the initial position, 1 is the position after `moves[0]`, 2 is the position after `moves[1]`, etc. If this field is not specified, defaults to analyzing only the last turn, which is the position after all specified `moves` are made.
+   * `reuseTurnGroupSize (integer, 1–8)`: Optional, fork only. The default 1 keeps each turn independent. See [turn groups](#turn-groups) before enabling it; the default pre-root history setting is incompatible with reuse.
    * `maxVisits (integer)`: Optional. The maximum number of visits to use. If not specified, defaults to the value in the analysis config file. If specified, overrides it.
    * `rootPolicyTemperature (float)`: Optional. Set this to a value > 1 to make KataGo do a wider search.
    * `rootFpuReductionMax (float)`: Optional. Set this to 0 to make KataGo more willing to try a variety of moves.
@@ -121,6 +122,22 @@ Explanation of fields (including some optional fields not present in the above q
    * `priority (int)`: Optional. Analysis threads will prefer handling queries with the highest priority unless already started on another task, breaking ties in favor of earlier queries. If not specified, defaults to 0.
    * `priorities (list of integers)`: Optional. When using analyzeTurns, you can use this instead of `priority` if you want a different priority per turn. Must be of same length as `analyzeTurns`, `priorities[0]` is the priority for `analyzeTurns[0]`, `priorities[1]` is the priority for `analyzeTurns[1]`, etc.
 
+
+#### Turn groups
+
+This fork can reuse a searched child at the next position within one input line. For example:
+
+```json
+{"id":"game","boardXSize":9,"boardYSize":9,"rules":"chinese","moves":[["B","E5"],["W","G5"],["B","F3"]],"analyzeTurns":[0,1,2,3],"maxVisits":32,"reuseTurnGroupSize":2,"overrideSettings":{"ignorePreRootHistory":false}}
+```
+
+* The engine groups consecutive requested turn numbers in game order, up to the specified size. Here turns 0–1 and 2–3 can run in parallel; each group runs on one worker unless it yields to higher-priority work between turns. Each turn still has its own reports, cancellation and final response. Reusing an `id` across lines never joins the searches.
+* Only an ordinary, strictly legal move by the expected player can link two turns at the same priority. A gap, pass, player discontinuity, cleanup phase or game end breaks the group. A missing or invalidated child, a cancellation, yielding to higher priority, or stopping short of both visit and playout limits forces a fresh start for the next turn. An accepted `set_focus` change before a turn is claimed prevents incoming reuse; a change during that turn prevents onward reuse.
+* Use consistent NN history: set `ignorePreRootHistory=false` or `ignoreAllHistory=true`. The normal analysis default ignores only the history before the current root, which changes when the root moves. Incompatible history settings, `allowMoves`/`avoidMoves`, nonempty `focusMoves`, a human model, nonzero playout doubling advantage or visit cap, anti-mirroring, or pattern bonuses give a warning and independent searches. The engine never changes these settings to enable reuse.
+* **Budgets and quality:** `maxVisits` includes inherited visits. A child over 75% of that cap is discarded to leave room for new work. `maxPlayouts` still limits new counted playouts; time limits and cancellation can stop search sooner. A reused tree is **not** an independent evaluation. Results can depend on earlier turns, and grouping too many positions can reduce parallelism.
+* For sizes 2–8, successful final results add `rootInfo.retainedVisits` (after search initialization, zero on a fresh start) and `rootInfo.newPlayouts` (new counted playouts, not NN calls). Neither is promised on interim or `noResults` replies. Older engines may ignore the request field; verify these result fields before interpreting a comparison.
+
+To benchmark, replay identical JSON lines with sizes 1, 2, 4 and 8, holding the model, history settings, threads and visit limits fixed. Compare elapsed time to the last final reply, first-response latency, NN rows/batches in the shutdown log, and move and score changes against an independent higher-visit reference. Use separate processes for cold runs; do not infer a speedup from retained visits alone.
 
 ### Responses
 
