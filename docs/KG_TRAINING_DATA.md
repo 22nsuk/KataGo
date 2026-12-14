@@ -119,7 +119,33 @@ Eigen CPU 빌드로 실제 변환을 실행합니다. 기본값, 1·2 workers, �
 입력이 없는 두 사례는 존재하지 않는 모델 경로로 실행해 NN 로딩을 생략하는지 검증합니다.
 모두 제외된 입력, 한 기보만 통과한 입력, `-keep-prob 0`으로 탐색만 수행한 경우,
 중간 저장 후 버퍼를 재사용하는 경우, 매 기보마다 저장하는 경우에는 할당 수와 저장된
-파일 수도 검사합니다.
+파일 수도 검사합니다. 일반 병렬 검사는 실제 일한 worker가 한 개여도 정상으로 보며,
+탐색·버퍼 할당 수가 일치하는지와 저장 결과를 확인합니다. 9×9의 161수 기보와
+162수 초과 기보로 수순 제한 및 파일 수·저장 임계값에 따른 용량 상한을 검사합니다.
+끝내기 회귀검사는 저장 임계값 바로 아래에서 실제 끝내기 행까지 같은 NPZ에 기록하는지
+확인합니다.
+
+동시 초기화는 일반 회귀검사와 별도로 Linux의 ThreadSanitizer(TSan) 빌드에서 확인합니다.
+예를 들어 GCC와 Eigen, zlib, libzip, Ninja가 설치된 환경에서 다음과 같이 실행합니다.
+
+```sh
+cmake -S cpp -B build-eigen-tsan -G Ninja -DUSE_BACKEND=EIGEN \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+cmake --build build-eigen-tsan --parallel 2
+python3 python/test_training_data_workers.py --engine build-eigen-tsan/katago \
+  --model cpp/tests/models/b1c6nbt.bin.gz \
+  --output training-workers-tsan-proof --tsan-parallel
+```
+
+TSan 모드는 계가 기보 8개를 최대 8 worker로 처리하고 행은 기록하지 않습니다.
+엔진의 TSan 심볼을 확인하고 첫 sanitizer 오류를 실패로 처리합니다. 실제 Search를
+만든 worker가 두 개 이상인 실행만 통과 증거로 인정합니다. 한 worker만 처리했다면
+최대 세 번의 실행 중 참여가 부족한 경우만 다시 시도하며, sanitizer 오류와 엔진 실패는
+다시 시도해 숨기지 않습니다. 여러 worker의 실제 참여를 확인하지만 특정 스레드
+인터리빙이나 모든 경합의 부재를 보장하지는 않습니다. 실행 기록은 각 시도와
+`result.json`에 남습니다.
 
 승패 목표 회귀검사는 다음 명령으로 실행합니다.
 

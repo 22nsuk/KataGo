@@ -1,0 +1,53 @@
+name: Training data ThreadSanitizer
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'cpp/command/writetrainingdata.cpp'
+      - 'cpp/search/search.cpp'
+      - 'cpp/core/fancymath.*'
+      - 'cpp/core/parallel.*'
+      - 'cpp/CMakeLists.txt'
+      - 'python/test_training_data_workers.py'
+      - 'python/test_fox_sgf_filter.py'
+      - '.github/workflows/training-data-tsan.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  training-data-tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install Eigen build prerequisites
+        run: sudo apt-get update -qq && sudo apt-get install -y libeigen3-dev zlib1g-dev libzip-dev ninja-build ccache
+      - name: Cache C++ compilation
+        uses: ./.github/actions/ccache
+        with:
+          backend: eigen-tsan
+      - name: Build with ThreadSanitizer
+        run: |
+          cmake -S cpp -B "$RUNNER_TEMP/kg-build-tsan" -G Ninja -DUSE_BACKEND=EIGEN \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+          cmake --build "$RUNNER_TEMP/kg-build-tsan" --parallel 2
+      - name: Verify parallel lazy search initialization
+        run: |
+          python3 python/test_training_data_workers.py --engine "$RUNNER_TEMP/kg-build-tsan/katago" \
+            --model cpp/tests/models/b1c6nbt.bin.gz --output "$RUNNER_TEMP/training-workers-tsan" --tsan-parallel
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: training-workers-tsan-proof
+          path: ${{ runner.temp }}/training-workers-tsan/
+          retention-days: 7
