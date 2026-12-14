@@ -7,6 +7,7 @@ on:
       - 'cpp/search/search.cpp'
       - 'cpp/search/search.h'
       - 'cpp/search/searchparams.*'
+      - 'cpp/search/distributiontable.*'
       - 'cpp/core/fancymath.*'
       - 'cpp/core/parallel.*'
       - 'cpp/CMakeLists.txt'

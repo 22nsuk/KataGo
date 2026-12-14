@@ -445,6 +445,16 @@ static void fillValueTDTargets(const vector<ValueTargets>& whiteValueTargetsByTu
   buf[3] = (float)score;
 }
 
+// A row count can fit in int even when its element offset exceeds 32 bits.
+static constexpr int64_t rowOffset(int64_t row, int channels, int channelSize = 1) {
+  return row * channels * channelSize;
+}
+
+// Last 19x19 ownership row starting below INT_MAX and the first one above it.
+static_assert(rowOffset(1189741, VALUE_SPATIAL_TARGET_NUM_CHANNELS, 19*19) == 2147482505LL);
+static_assert(rowOffset(1189742, VALUE_SPATIAL_TARGET_NUM_CHANNELS, 19*19) == 2147484310LL);
+static_assert(rowOffset(99999999, GLOBAL_TARGET_NUM_CHANNELS) == 7999999920LL);
+
 void TrainingWriteBuffers::addRow(
   const Board& board, const BoardHistory& hist, Player nextPlayer,
   const BoardHistory& startHist,
@@ -503,7 +513,7 @@ void TrainingWriteBuffers::addRow(
 
     bool inputsUseNHWC = false;
     float* rowBin = binaryInputNCHWUnpacked;
-    float* rowGlobal = globalInputNC.data + curRows * numGlobalChannels;
+    float* rowGlobal = globalInputNC.data + rowOffset(curRows, numGlobalChannels);
     static_assert(NNModelVersion::latestInputsVersionImplemented == 7, "");
     if(inputsVersion == 3) {
       testAssert(NNInputs::NUM_FEATURES_SPATIAL_V3 == numBinaryChannels);
@@ -534,20 +544,20 @@ void TrainingWriteBuffers::addRow(
       ASSERT_UNREACHABLE;
 
     //Pack bools bitwise into uint8_t
-    uint8_t* rowBinPacked = binaryInputNCHWPacked.data + curRows * numBinaryChannels * packedBoardArea;
+    uint8_t* rowBinPacked = binaryInputNCHWPacked.data + rowOffset(curRows, numBinaryChannels, packedBoardArea);
     for(int c = 0; c<numBinaryChannels; c++)
       packBits(rowBin + c * posArea, posArea, rowBinPacked + c * packedBoardArea);
   }
 
   //Vector for global targets and metadata
-  float* rowGlobal = globalTargetsNC.data + curRows * GLOBAL_TARGET_NUM_CHANNELS;
+  float* rowGlobal = globalTargetsNC.data + rowOffset(curRows, GLOBAL_TARGET_NUM_CHANNELS);
 
   //Target weight for the whole row
   rowGlobal[25] = targetWeight;
 
   //Fill policy
   const int policySize = NNPos::getPolicySize(dataXLen,dataYLen);
-  int16_t* rowPolicy = policyTargetsNCMove.data + curRows * POLICY_TARGET_NUM_CHANNELS * policySize;
+  int16_t* rowPolicy = policyTargetsNCMove.data + rowOffset(curRows, POLICY_TARGET_NUM_CHANNELS, policySize);
 
   if(policyTarget0 != NULL) {
     fillPolicyTarget(*policyTarget0, policySize, dataXLen, dataYLen, board.x_size, rowPolicy + 0 * policySize);
@@ -717,8 +727,8 @@ void TrainingWriteBuffers::addRow(
 
   int scoreDistrLen = posArea*2 + NNPos::EXTRA_SCORE_DISTR_RADIUS*2;
   int scoreDistrMid = posArea + NNPos::EXTRA_SCORE_DISTR_RADIUS;
-  int8_t* rowScoreDistr = scoreDistrN.data + curRows * scoreDistrLen;
-  int8_t* rowOwnership = valueTargetsNCHW.data + curRows * VALUE_SPATIAL_TARGET_NUM_CHANNELS * posArea;
+  int8_t* rowScoreDistr = scoreDistrN.data + rowOffset(curRows, scoreDistrLen);
+  int8_t* rowOwnership = valueTargetsNCHW.data + rowOffset(curRows, VALUE_SPATIAL_TARGET_NUM_CHANNELS, posArea);
 
   if(finalOwnership == NULL || (actualGameEndHist.isGameFinished && actualGameEndHist.isNoResult)) {
     rowGlobal[27] = 0.0f;
@@ -846,13 +856,13 @@ void TrainingWriteBuffers::addRow(
   //Q values
   {
     testAssert(whiteValueTargetsIdx < whiteQValueTargets.size());
-    int16_t* rowQValues = qValueTargetsNCMove.data + curRows * QVALUE_SPATIAL_TARGET_NUM_CHANNELS * policySize;
+    int16_t* rowQValues = qValueTargetsNCMove.data + rowOffset(curRows, QVALUE_SPATIAL_TARGET_NUM_CHANNELS, policySize);
     fillQValueTarget(whiteQValueTargets[whiteValueTargetsIdx].targets, nextPlayer, policySize, dataXLen, dataYLen, board.x_size, rowQValues, rand);
   }
 
   if(hasMetadataInput) {
     testAssert(sgfMeta != NULL);
-    float* rowMetadata = metadataInputNC.data + curRows * SGFMetadata::METADATA_INPUT_NUM_CHANNELS;
+    float* rowMetadata = metadataInputNC.data + rowOffset(curRows, SGFMetadata::METADATA_INPUT_NUM_CHANNELS);
     SGFMetadata::fillMetadataRow(sgfMeta, rowMetadata, nextPlayer, board.x_size * board.y_size);
   }
 
