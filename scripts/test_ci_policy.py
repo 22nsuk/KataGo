@@ -105,13 +105,14 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(set(workflow['on']), {'pull_request', 'workflow_dispatch'})
         pr = workflow['on']['pull_request']
         self.assertEqual(pr['branches'], ['master'])
-        self.assertTrue({
+        self.assertLessEqual({
             'cpp/command/writetrainingdata.cpp', 'cpp/search/search.cpp', 'cpp/search/search.h',
-            'cpp/search/searchparams.*', 'cpp/core/fancymath.*', 'cpp/core/parallel.*',
+            'cpp/search/searchparams.*', 'cpp/search/distributiontable.*',
+            'cpp/core/fancymath.*', 'cpp/core/parallel.*',
             'cpp/CMakeLists.txt', 'cpp/tests/models/b1c6nbt.bin.gz',
             'python/test_training_data_workers.py', 'python/test_fox_sgf_filter.py',
             '.github/workflows/training-data-tsan.yml', '.github/actions/ccache/action.yml',
-        }.issubset(pr['paths']))
+        }, set(pr['paths']))
 
     def test_board_workflow_scopes_conftests_to_test_ancestors(self):
         test_file = Path('python/tests/test_board_zobrist.py')
