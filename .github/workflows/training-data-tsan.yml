@@ -5,19 +5,23 @@ on:
     paths:
       - 'cpp/command/writetrainingdata.cpp'
       - 'cpp/search/search.cpp'
+      - 'cpp/search/search.h'
+      - 'cpp/search/searchparams.*'
       - 'cpp/core/fancymath.*'
       - 'cpp/core/parallel.*'
       - 'cpp/CMakeLists.txt'
+      - 'cpp/tests/models/b1c6nbt.bin.gz'
       - 'python/test_training_data_workers.py'
       - 'python/test_fox_sgf_filter.py'
       - '.github/workflows/training-data-tsan.yml'
+      - '.github/actions/ccache/action.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
