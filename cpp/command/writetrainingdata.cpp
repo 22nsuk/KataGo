@@ -777,6 +777,10 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
   params.chosenMoveTemperature = 0.1;
   params.useUncertainty = false; // To prevent weird selection effects at low playouts
   params.numThreads = numSearchThreads;
+  // A worker runs its own single-threaded search. Avoid allocating and scanning
+  // tens of thousands of empty maps on every worker for short cleanup searches.
+  params.nodeTableShardsPowerOfTwo = 8;
+  params.subtreeValueBiasTableNumShards = 1 << params.nodeTableShardsPowerOfTwo;
   params.rootEndingBonusPoints = 0.8; // More aggressive game ending
   params.conservativePass = false; // false since we want game completions to be consistent with strict rules
   params.enablePassingHacks = true;
