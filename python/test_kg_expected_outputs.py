@@ -337,10 +337,20 @@ class RepositoryRulesTest(unittest.TestCase):
     def test_globs_match_something(self):
         committed = {'tests/results/' + p.relative_to(kg.CPP_DIR / 'tests' / 'results').as_posix()
                      for p in (kg.CPP_DIR / 'tests' / 'results').rglob('*') if p.is_file()}
+        # A folder that .gitignore ignores as a whole (a cpp/<folder>/* line) holds outputs that are never committed,
+        # so a glob under it may match no committed file. It must still leave alone the files .gitignore keeps in
+        # that folder with !cpp/<file>, which are committed and compared.
+        lines = [line.strip() for line in (REPO / '.gitignore').read_text(encoding='utf-8').splitlines()]
+        ignored_folders = [line[len('cpp/'):-1] for line in lines if line.startswith('cpp/') and line.endswith('/*')]
+        kept = {line[len('!cpp/'):] for line in lines if line.startswith('!cpp/')}
         unmatched = []
         for rule in self.rules.rules:
             for name, regex in zip(rule['files'], rule['_files']):
-                if kg.is_glob(name) and name.startswith('tests/results/') and not any(regex.match(c) for c in committed):
+                if not kg.is_glob(name) or not name.startswith('tests/results/'):
+                    continue
+                if any(name.startswith(folder) for folder in ignored_folders):
+                    unmatched += [f'{rule["id"]}: {name} matches the kept {k}' for k in sorted(kept) if regex.match(k)]
+                elif not any(regex.match(c) for c in committed):
                     unmatched.append(f'{rule["id"]}: {name}')
         self.assertEqual(unmatched, [])
 

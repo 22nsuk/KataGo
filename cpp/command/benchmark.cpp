@@ -309,7 +309,7 @@ int MainCmds::benchmark(const vector<string>& args) {
       throw StringError("Number of seconds per game move to assume: invalid value " + Global::doubleToString(secondsPerGameMove));
     if(desiredThreadsStr != "" && autoTuneThreads)
       throw StringError("Cannot both automatically tune threads and specify fixed exact numbers of threads to test");
-    if(fixedBatchSize != -1 && (fixedBatchSize <= 0 || fixedBatchSize > 65536))
+    if(fixedBatchSize != -1 && (fixedBatchSize <= 0 || fixedBatchSize > 65535))
       throw StringError("Invalid value for fixed batch size");
     if(fixedBatchSize != -1 && useHalfBatchSize)
       throw StringError("Cannot specify both fixed batch size and use half batch size");
@@ -389,11 +389,15 @@ int MainCmds::benchmark(const vector<string>& args) {
   else if(batchSizeScheme == BatchSizeScheme::HALF_THREADS)
     cout << "Batch sizing: testing with max batch size = half the number of search threads, rounded up." << endl;
 
+  int maxNumThreadsForCurrentNNEval = -1;
   NNEvaluator* nnEval = NULL;
   auto reallocateNNEvalWithEnoughBatchSize = [&](int maxNumThreads) {
     // On a fixed-shape backend prepareNNEvalForNumThreads rebuilds per tested thread count anyway,
     // so growing the allocation up front would only build an evaluator that is thrown away.
     if(backendPolicy == NeuralNet::BatchPolicy::FixedShape && nnEval != NULL)
+      return;
+    // An evaluator built for more threads already serves fewer, as within each round of the thread search.
+    if(nnEval != NULL && maxNumThreads <= maxNumThreadsForCurrentNNEval)
       return;
     if(nnEval != NULL)
       delete nnEval;
@@ -402,6 +406,7 @@ int MainCmds::benchmark(const vector<string>& args) {
       batchSizeScheme == BatchSizeScheme::HALF_THREADS ? Setup::MaxBatchSizeRequest::explicitSize(computeHalfBatchSize(backendPolicy, maxNumThreads)) :
       Setup::MaxBatchSizeRequest::fromConcurrency();
     nnEval = createNNEval(maxNumThreads, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+    maxNumThreadsForCurrentNNEval = maxNumThreads;
   };
   auto getDesiredBatchSize = [&](int currentNumThreads) {
     testAssert(nnEval != NULL);
@@ -423,6 +428,7 @@ int MainCmds::benchmark(const vector<string>& args) {
         usesBackendDefaultSizing(batchSizeScheme) ? Setup::MaxBatchSizeRequest::fromConcurrency() :
         Setup::MaxBatchSizeRequest::explicitSize(desiredBatchSize);
       rebuildBenchmarkBatch(nnEval, numThreads, desiredBatchSize, request, *sgf, modelFile, logger, cfg, params, warmupForTiming);
+      maxNumThreadsForCurrentNNEval = numThreads;
     }
     respawnEigenServerThreadsForNumThreads(nnEval,logger,params,*sgf,backendPolicy,numThreads);
     nnEval->setMaxRowsToSendPerBatch(desiredBatchSize);
@@ -989,7 +995,7 @@ static bool loadTunedSettings(const string& configFile, TunedSettings& ret) {
     ConfigParser cfg(configFile);
     ret.numSearchThreads = cfg.getInt("numSearchThreads",1,4096);
     if(cfg.contains("nnMaxBatchSize"))
-      ret.nnMaxBatchSize = cfg.getInt("nnMaxBatchSize",1,65536);
+      ret.nnMaxBatchSize = cfg.getInt("nnMaxBatchSize",1,65535);
     //genconfig writes numNNServerThreadsPerModel = (number of devices) * (server threads per device), with a
     //device key for each server thread when devices were selected explicitly.
     int numServerThreads = cfg.contains("numNNServerThreadsPerModel") ? cfg.getInt("numNNServerThreadsPerModel",1,1024) : 1;
