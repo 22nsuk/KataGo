@@ -847,6 +847,17 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     }
   };
 
+  // We flush between games. At most threshold - 1 rows can precede a whole
+  // game, including its cleanup moves. A small job may have fewer rows in total.
+  auto maxSgfMoves = [](int area) { return area * 3 / 2 + 40; };
+  auto maxFinishMoves = [](int area) { return 30 + area / 5; };
+  const int maxArea = dataBoardLen * dataBoardLen;
+  const int maxRowsPerGame = maxSgfMoves(maxArea) + maxFinishMoves(maxArea);
+  const int maxBufferRows = maxApproxRowsPerTrainFile - 1 + maxRowsPerGame;
+  const int bufferRows = numFilesToProcess <= (size_t)(maxBufferRows / maxRowsPerGame)
+    ? (int)numFilesToProcess * maxRowsPerGame : maxBufferRows;
+  logger.write("Training buffer capacity per writer: " + Global::intToString(bufferRows) + " rows");
+
   // Each thread owns one slot until iterRange joins. Allocate the expensive
   // resources independently since many games need no search or produce no rows.
   struct Worker {
@@ -1445,7 +1456,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     }
     const vector<Move>& sgfMoves = sgf->moves;
 
-    if(sgfMoves.size() > boardArea * 1.5 + 40.0) {
+    if(sgfMoves.size() > (size_t)maxSgfMoves(boardArea)) {
       logger.write("Too many moves in sgf " + fileName + ": " + Global::uint64ToString(sgfMoves.size()) + sizeStr);
       reportSgfDone(false,"MovesTooManyMoves");
       return;
@@ -1869,7 +1880,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     const int skipEarlyPassesTurns = 12 + boardArea / 20;
     const int disallowEarlyPassesTurns = 14 + boardArea / 10;
     const int minGameLenToWrite = 15 + boardArea / 8;
-    const int maxKataFinishMoves = 30 + boardArea / 5;
+    const int maxKataFinishMoves = maxFinishMoves(boardArea);
 
     // If there are any passes in the early moves, start only on the move after the latest such pass.
     int startGameAt = 0;
@@ -2360,7 +2371,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         if(!dataBuffer) {
           const bool hasMetadataInput = true;
           dataBuffer = std::make_unique<TrainingWriteBuffers>(
-            inputsVersion, maxApproxRowsPerTrainFile * 4/3 + Board::MAX_PLAY_SIZE * 2 + 100,
+            inputsVersion, bufferRows,
             numBinaryChannels, numGlobalChannels, dataBoardLen, dataBoardLen, hasMetadataInput
           );
         }

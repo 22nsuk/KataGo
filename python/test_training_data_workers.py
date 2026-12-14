@@ -47,6 +47,10 @@ def run(engine: Path, model: Path, root: Path):
         assert initialized == ([str(active)] if processed else []), (name, initialized)
         if processed:
             assert 'Loaded neural net' in log
+            # 9x9 allows up to 161 SGF moves and 46 extra cleanup moves.
+            # A buffer can hold 31 rows before starting the next game.
+            capacity = 207 if processed == 1 else 31 + 207
+            assert f'Training buffer capacity per writer: {capacity} rows' in log, log
         else:
             assert 'Loaded neural net' not in log
             assert 'skipping neural net and worker initialization' in log
@@ -60,13 +64,14 @@ def run(engine: Path, model: Path, root: Path):
     # One accepted game among many forces exactly one writer regardless of scheduling.
     # With one worker, the third game after a threshold flush must still be saved.
     allocation_cases = (
-        # name, records, workers, keep probability, searches, buffers, archives
-        ('all-filtered', [rejected] * 8, 8, 1, 0, 0, 0),
-        ('one-writer', [rejected] * 7 + [record], 8, 1, 0, 1, 1),
-        ('search-only', [scored] * 2, 1, 0, 1, 0, 0),
-        ('reuse-after-flush', [record, scored, scored], 1, 1, 1, 1, 2),
+        # name, records, workers, keep probability, flush threshold, searches, buffers, archives
+        ('all-filtered', [rejected] * 8, 8, 1, 32, 0, 0, 0),
+        ('one-writer', [rejected] * 7 + [record], 8, 1, 10000, 0, 1, 1),
+        ('search-only', [scored] * 2, 1, 0, 32, 1, 0, 0),
+        ('reuse-after-flush', [record, scored, scored], 1, 1, MOVE_COUNT + 1, 1, 1, 2),
+        ('flush-every-game', [record] * 2, 1, 1, 1, 0, 1, 2),
     )
-    for name, records, workers, keep, searches, buffers, archives in allocation_cases:
+    for name, records, workers, keep, threshold, searches, buffers, archives in allocation_cases:
         excluded = records.count(rejected)
         used = len(records) - excluded
         expected = {'Used': used} if used else {}
@@ -74,7 +79,8 @@ def run(engine: Path, model: Path, root: Path):
             expected['GameHandicap1MismatchKomi'] = excluded
         observed = run_case(
             engine, model, root, name, 'fox', records, expected, MOVE_COUNT * used * keep,
-            workers=workers, keep_prob=keep, ordered_files=True, extra_config='nnRandomize = false\n')
+            workers=workers, keep_prob=keep, max_rows=threshold, ordered_files=True,
+            extra_config='nnRandomize = false\n')
         log = (root / name / 'data' / 'log.log').read_text(encoding='utf-8')
         assert f'Worker allocations (searches={searches}, buffers={buffers})' in log, log
         assert observed['npz_files'] == archives, observed
@@ -105,4 +111,4 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True, help='New evidence directory; must not exist')
     args = parser.parse_args()
     run(args.engine.resolve(strict=True), args.model.resolve(strict=True), args.output.resolve())
-    print('Training data workers: PASS (12 conversion cases and 4 invalid settings)')
+    print('Training data workers: PASS (13 conversion cases and 4 invalid settings)')
