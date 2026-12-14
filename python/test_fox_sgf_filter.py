@@ -110,7 +110,7 @@ def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
              records: list[str] | dict[str, str], expected: dict[str, int], expected_rows: int | range, *,
              workers: int | str | None = None, max_files: int | None = None,
              ordered_files: bool = False, max_rows: int = 32, max_visits: int = 2,
-             extra_config: str = "", kgs_csv: Path | None = None) -> dict:
+             extra_config: str = "", kgs_csv: Path | None = None, keep_prob: float = 1) -> dict:
     directory = root / name
     inputs = directory / "sgfs"
     inputs.mkdir(parents=True)
@@ -137,7 +137,7 @@ def run_case(engine: Path, model: Path, root: Path, name: str, source: str,
         str(engine), "writetrainingdata", "-model", str(model), "-config", str(config),
         "-what-data-source", source, "-output-dir", str(output),
         "-no-train-users-file", str(empty), "-no-game-users-file", str(empty),
-        "-is-bot-users-file", str(empty), "-keep-prob", "1", "-max-visits", str(max_visits),
+        "-is-bot-users-file", str(empty), "-keep-prob", str(keep_prob), "-max-visits", str(max_visits),
     ]
     # Explicit file arguments preserve order without relying on directory traversal.
     for path in sorted(inputs.rglob('*.sgf')) if ordered_files else [inputs]:

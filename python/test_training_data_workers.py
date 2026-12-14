@@ -55,6 +55,31 @@ def run(engine: Path, model: Path, root: Path):
         assert 'All done' in log
         results.append({**observed, 'workers': active})
 
+    rejected = sgf('1', '6.5', 'Japanese')
+    scored = sgf('0', '6.5', 'Japanese', result='B+1.5')
+    # One accepted game among many forces exactly one writer regardless of scheduling.
+    # With one worker, the third game after a threshold flush must still be saved.
+    allocation_cases = (
+        # name, records, workers, keep probability, searches, buffers, archives
+        ('all-filtered', [rejected] * 8, 8, 1, 0, 0, 0),
+        ('one-writer', [rejected] * 7 + [record], 8, 1, 0, 1, 1),
+        ('search-only', [scored] * 2, 1, 0, 1, 0, 0),
+        ('reuse-after-flush', [record, scored, scored], 1, 1, 1, 1, 2),
+    )
+    for name, records, workers, keep, searches, buffers, archives in allocation_cases:
+        excluded = records.count(rejected)
+        used = len(records) - excluded
+        expected = {'Used': used} if used else {}
+        if excluded:
+            expected['GameHandicap1MismatchKomi'] = excluded
+        observed = run_case(
+            engine, model, root, name, 'fox', records, expected, MOVE_COUNT * used * keep,
+            workers=workers, keep_prob=keep, ordered_files=True, extra_config='nnRandomize = false\n')
+        log = (root / name / 'data' / 'log.log').read_text(encoding='utf-8')
+        assert f'Worker allocations (searches={searches}, buffers={buffers})' in log, log
+        assert observed['npz_files'] == archives, observed
+        results.append({**observed, 'workers': workers, 'searches': searches, 'buffers': buffers})
+
     for invalid in (0, -1, 1025, 'not-an-integer'):
         name = f'invalid-{invalid}'
         try:
@@ -80,4 +105,4 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True, help='New evidence directory; must not exist')
     args = parser.parse_args()
     run(args.engine.resolve(strict=True), args.model.resolve(strict=True), args.output.resolve())
-    print('Training data workers: PASS (8 conversion cases and 4 invalid settings)')
+    print('Training data workers: PASS (12 conversion cases and 4 invalid settings)')

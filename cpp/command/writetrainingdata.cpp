@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <memory>
 
 using namespace std;
 
@@ -842,28 +843,15 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     }
   };
 
-  std::vector<TrainingWriteBuffers*> threadDataBuffers;
-  std::vector<Rand*> threadRands;
-  std::vector<Search*> threadSearchers;
-  for(int threadIdx = 0; threadIdx<numWorkerThreads; threadIdx++) {
-    threadRands.push_back(new Rand());
-    const bool hasMetadataInput = true;
-    threadDataBuffers.push_back(
-      new TrainingWriteBuffers(
-        inputsVersion,
-        (maxApproxRowsPerTrainFile * 4/3 + Board::MAX_PLAY_SIZE * 2 + 100),
-        numBinaryChannels,
-        numGlobalChannels,
-        dataBoardLen,
-        dataBoardLen,
-        hasMetadataInput
-      )
-    );
-    Search* search = new Search(params,nnEval,&logger,searchRandSeed);
-    search->setAlwaysIncludeOwnerMap(true);
-    threadSearchers.push_back(search);
-  }
-  logger.write("Initialized " + Global::int64ToString(threadDataBuffers.size()) + " training workers");
+  // Each thread owns one slot until iterRange joins. Allocate the expensive
+  // resources independently since many games need no search or produce no rows.
+  struct Worker {
+    Rand rand;
+    std::unique_ptr<Search> search;
+    std::unique_ptr<TrainingWriteBuffers> dataBuffer;
+  };
+  std::vector<Worker> workers(numWorkerThreads);
+  logger.write("Initialized " + Global::int64ToString(workers.size()) + " training workers");
 
   auto saveDataBuffer = [&](TrainingWriteBuffers* dataBuffer, Rand& rand) {
     int64_t numRows = dataBuffer->curRows;
@@ -878,8 +866,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
 
 
   auto processSgf = [&](int threadIdx, size_t index) {
-    TrainingWriteBuffers* dataBuffer = threadDataBuffers[threadIdx];
-    Rand& rand = *threadRands[threadIdx];
+    Worker& worker = workers[threadIdx];
+    auto& dataBuffer = worker.dataBuffer;
+    Rand& rand = worker.rand;
 
     const string& fileName = sgfFiles[index];
     {
@@ -2023,7 +2012,11 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     // If this was a scored position, fill out the remaining turns with KataGo making moves, just to clean
     // up the position and carry out encore for JP-style rules.
     if(sgfGameEndedByScore && !rulesDisableValueTraining) {
-      Search* search = threadSearchers[threadIdx];
+      if(!worker.search) {
+        worker.search = std::make_unique<Search>(params,nnEval,&logger,searchRandSeed);
+        worker.search->setAlwaysIncludeOwnerMap(true);
+      }
+      Search* search = worker.search.get();
 
       // Before we have KataGo play anything, require KataGo to agree that the game ended in a position
       // that was basically finished.
@@ -2360,6 +2353,13 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
         && ((nextPlas[m] == P_BLACK && shouldTrainB) || (nextPlas[m] == P_WHITE && shouldTrainW))
         && rand.nextDouble() < keepProb
       ) {
+        if(!dataBuffer) {
+          const bool hasMetadataInput = true;
+          dataBuffer = std::make_unique<TrainingWriteBuffers>(
+            inputsVersion, maxApproxRowsPerTrainFile * 4/3 + Board::MAX_PLAY_SIZE * 2 + 100,
+            numBinaryChannels, numGlobalChannels, dataBoardLen, dataBoardLen, hasMetadataInput
+          );
+        }
         dataBuffer->addRow(
           boards[m],
           hists[m],
@@ -2402,8 +2402,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
       }
     }
 
-    if(dataBuffer->curRows >= maxApproxRowsPerTrainFile)
-      saveDataBuffer(dataBuffer,rand);
+    if(dataBuffer && dataBuffer->curRows >= maxApproxRowsPerTrainFile)
+      saveDataBuffer(dataBuffer.get(),rand);
 
     {
       std::lock_guard<std::mutex> lock(statsLock);
@@ -2438,21 +2438,30 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     std::function<void(int,size_t)>(processSgf)
   );
 
-  auto saveDataBufferJob = [&](int threadIdx, size_t bufferToSaveIdx) {
-    (void)threadIdx;
-    Rand& rand = *threadRands[bufferToSaveIdx];
-    TrainingWriteBuffers* dataBuffer = threadDataBuffers[bufferToSaveIdx];
-    if(dataBuffer->curRows > 0)
-      saveDataBuffer(dataBuffer,rand);
-  };
-
-
-  Parallel::iterRange(
-    std::min(8,numWorkerThreads),
-    numWorkerThreads,
-    logger,
-    std::function<void(int,size_t)>(saveDataBufferJob)
+  int numSearches = 0;
+  int numBuffers = 0;
+  std::vector<Worker*> pending;
+  for(Worker& worker: workers) {
+    if(worker.search) {
+      numSearches++;
+      worker.search.reset();
+    }
+    if(worker.dataBuffer) {
+      numBuffers++;
+      if(worker.dataBuffer->curRows > 0)
+        pending.push_back(&worker);
+    }
+  }
+  logger.write(
+    "Worker allocations (searches=" + Global::intToString(numSearches) +
+    ", buffers=" + Global::intToString(numBuffers) + ")"
   );
+  if(!pending.empty()) {
+    Parallel::iterRange(std::min(8,(int)pending.size()),pending.size(),logger,[&](int, size_t idx) {
+      Worker& worker = *pending[idx];
+      saveDataBuffer(worker.dataBuffer.get(),worker.rand);
+    });
+  }
 
   auto printGameCountsMap = [&](
     const std::map<string,int64_t>& counts,
@@ -2519,12 +2528,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
   logger.write("NN avg batch size: " + Global::doubleToString(nnEval->averageProcessedBatchSize()));
 
   logger.write("All done");
-
-  for(int i = 0; i<numWorkerThreads; i++) {
-    delete threadDataBuffers[i];
-    delete threadRands[i];
-    delete threadSearchers[i];
-  }
 
   delete nnEval;
   NeuralNet::globalCleanup();
