@@ -68,6 +68,8 @@ def run(engine: Path, model: Path, root: Path):
         ('all-filtered', [rejected] * 8, 8, 1, 32, 0, 0, 0),
         ('one-writer', [rejected] * 7 + [record], 8, 1, 10000, 0, 1, 1),
         ('search-only', [scored] * 2, 1, 0, 32, 1, 0, 0),
+        # Run with ThreadSanitizer and b1c6nbt.bin.gz to catch concurrent lgamma writes to signgam.
+        ('parallel-scored', [scored] * 8, 8, 1, 1, None, None, 8),
         ('reuse-after-flush', [record, scored, scored], 1, 1, MOVE_COUNT + 1, 1, 1, 2),
         ('flush-every-game', [record] * 2, 1, 1, 1, 0, 1, 2),
     )
@@ -82,7 +84,14 @@ def run(engine: Path, model: Path, root: Path):
             workers=workers, keep_prob=keep, max_rows=threshold, ordered_files=True,
             extra_config='nnRandomize = false\n')
         log = (root / name / 'data' / 'log.log').read_text(encoding='utf-8')
-        assert f'Worker allocations (searches={searches}, buffers={buffers})' in log, log
+        if searches is None:
+            # Work is assigned dynamically. Each worker processing a scored game needs both resources.
+            allocations = re.search(r'Worker allocations \(searches=(\d+), buffers=(\d+)\)', log)
+            assert allocations, log
+            searches, buffers = map(int, allocations.groups())
+            assert 2 <= searches == buffers <= workers, (searches, buffers)
+        else:
+            assert f'Worker allocations (searches={searches}, buffers={buffers})' in log, log
         assert observed['npz_files'] == archives, observed
         results.append({**observed, 'workers': workers, 'searches': searches, 'buffers': buffers})
 
@@ -111,4 +120,4 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True, help='New evidence directory; must not exist')
     args = parser.parse_args()
     run(args.engine.resolve(strict=True), args.model.resolve(strict=True), args.output.resolve())
-    print('Training data workers: PASS (13 conversion cases and 4 invalid settings)')
+    print('Training data workers: PASS (14 conversion cases and 4 invalid settings)')

@@ -865,6 +865,7 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     std::unique_ptr<Search> search;
     std::unique_ptr<TrainingWriteBuffers> dataBuffer;
   };
+  std::mutex searchInitMutex;
   std::vector<Worker> workers(numWorkerThreads);
   logger.write("Initialized " + Global::int64ToString(workers.size()) + " training workers");
 
@@ -2028,6 +2029,8 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     // up the position and carry out encore for JP-style rules.
     if(sgfGameEndedByScore && !rulesDisableValueTraining) {
       if(!worker.search) {
+        // Search builds a distribution table using lgamma, which writes to global signgam on glibc.
+        std::lock_guard<std::mutex> lock(searchInitMutex);
         worker.search = std::make_unique<Search>(params,nnEval,&logger,searchRandSeed);
         worker.search->setAlwaysIncludeOwnerMap(true);
       }
