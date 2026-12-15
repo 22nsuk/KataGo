@@ -22,6 +22,11 @@ class ThreadSafeContainer
   std::condition_variable notEmptyCondVar;
   std::condition_variable notFullCondVar;
 
+  // Lock compound operations in a derived container with the same mutex as push and pop.
+ protected:
+  std::unique_lock<std::mutex> lockContainer() { return std::unique_lock<std::mutex>(mutex); }
+
+ private:
   // Abstract methods to be implemented in derived classes
   virtual void pushUnsynchronized(T&& elt) = 0;
   virtual T popUnsynchronized() = 0;
@@ -255,6 +260,18 @@ class ThreadSafePriorityQueue final : public ThreadSafeContainer<std::pair<KT,VT
   inline ThreadSafePriorityQueue(size_t maxSz):
     ThreadSafeContainer<T>(maxSz), headIdx(0), queue()
   {}
+
+  // Yield the remainder of an already admitted task to higher-priority work, without
+  // admitting any new work or changing the queue size (even when draining at EOF).
+  inline bool exchangeIfHigherPriority(T& current) {
+    auto lock = this->lockContainer();
+    if(queue.empty() || !(current.first < queue.top().first))
+      return false;
+    T next = popUnsynchronized();
+    pushUnsynchronized(std::move(current));
+    current = std::move(next);
+    return true;
+  }
 
   inline void pushUnsynchronized(T&& elt) override {
     queue.push(std::forward<T>(elt));

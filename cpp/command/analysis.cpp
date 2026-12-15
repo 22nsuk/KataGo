@@ -23,6 +23,12 @@ struct AnalyzeRequest {
   int turnNumber;
   int64_t priority;
 
+  // Only the head is queued. Each turn remains independently addressable in openRequests.
+  AnalyzeRequest* nextTurn = nullptr;
+  bool reportTurnReuse = false;
+  bool focusChanged = false; // Guarded by openRequestsMutex.
+  int64_t retainedVisits = 0;
+
   Board board;
   BoardHistory hist;
   Player nextPla;
@@ -61,6 +67,26 @@ struct AnalyzeRequest {
   static constexpr int STATUS_TERMINATED = -3;
   std::atomic<int> status;
 };
+
+// Only link adjacent snapshots from one input line, before publishing the group to workers.
+// JSON replay tolerates moves that search may not take (e.g. ko recaptures or a change of player).
+static bool canLinkTurns(const AnalyzeRequest& from, const AnalyzeRequest& to, const Move& move) {
+  return from.turnNumber + 1 == to.turnNumber && from.priority == to.priority &&
+    from.nextPla == move.pla && move.loc != Board::PASS_LOC &&
+    !from.hist.isGameFinished && !from.hist.isPastNormalPhaseEnd && from.hist.encorePhase == 0 &&
+    !to.hist.isGameFinished && !to.hist.isPastNormalPhaseEnd && to.hist.encorePhase == 0 &&
+    from.hist.isLegal(from.board,move.loc,move.pla);
+}
+
+// Search::makeMove handles invalidation and promotion, not a board-only cache lookup.
+// Reserve at least a quarter of maxVisits for fresh work, subject to the other limits.
+static bool promoteTurn(AsyncBot* bot, const AnalyzeRequest& request, bool preventEncore) {
+  const Move& move = request.hist.moveHistory.back();
+  if(!bot->makeMove(move.loc,move.pla,preventEncore))
+    return false;
+  int64_t retained = bot->getSearch()->getRootVisits();
+  return retained > 0 && retained <= request.params.maxVisits * 3 / 4;
+}
 
 //Used when focusMoves is specified without focusProb.
 static constexpr double DEFAULT_FOCUS_PROB = 0.5;
@@ -296,6 +322,7 @@ int MainCmds::analysis(const vector<string>& args) {
     "moves",
     "initialPlayer",
     "analyzeTurns",
+    "reuseTurnGroupSize",
     "priorities",
     "rules",
     "komi",
@@ -415,6 +442,10 @@ int MainCmds::analysis(const vector<string>& args) {
       ret
     );
 
+    if(success && request->reportTurnReuse && !isDuringSearch) {
+      ret["rootInfo"]["retainedVisits"] = request->retainedVisits;
+      ret["rootInfo"]["newPlayouts"] = search->lastSearchNumPlayouts;
+    }
     if(success)
       pushToWrite(new string(ret.dump()));
     return success;
@@ -427,14 +458,13 @@ int MainCmds::analysis(const vector<string>& args) {
   }
 
   auto analysisLoop = [
-    &logger,&toAnalyzeQueue,&reportAnalysis,&reportNoAnalysis,&logSearchInfo,&logSearchTreeOptions,&nnEval,&openRequestsMutex,&openRequests
+    &logger,&toAnalyzeQueue,&reportAnalysis,&reportNoAnalysis,&logSearchInfo,&logSearchTreeOptions,&nnEval,&openRequestsMutex,&openRequests,&preventEncore
   ](AsyncBot* bot, int threadIdx) {
-    while(true) {
-      std::pair<std::pair<int64_t,int64_t>,AnalyzeRequest*> analysisItem;
-      bool suc = toAnalyzeQueue.waitPop(analysisItem);
-      if(!suc)
-        break;
+    std::pair<std::pair<int64_t,int64_t>,AnalyzeRequest*> analysisItem{};
+    bool carryTree = false;
+    while(analysisItem.second != nullptr || toAnalyzeQueue.waitPop(analysisItem)) {
       AnalyzeRequest* request = analysisItem.second;
+      bool completed = false;
       int expected = AnalyzeRequest::STATUS_IN_QUEUE;
       //If it's already terminated, then there's nothing for us to do
       if(!request->status.compare_exchange_strong(expected, AnalyzeRequest::STATUS_POPPED, std::memory_order_acq_rel)) {
@@ -442,16 +472,30 @@ int MainCmds::analysis(const vector<string>& args) {
       }
       //Else, the request is live and we marked it as popped
       else {
-        bot->setPosition(request->nextPla,request->board,request->hist);
-        bot->setAlwaysIncludeOwnerMap(request->includeOwnership || request->includeOwnershipStdev || request->includeMovesOwnership || request->includeMovesOwnershipStdev);
-        bot->setParams(request->params);
-        bot->setAvoidMoveUntilByLoc(request->avoidMoveUntilByLocBlack,request->avoidMoveUntilByLocWhite);
+        // A set_focus accepted while this turn was queued must also break the incoming
+        // link. Later updates are live edits to a claimed turn, applied by onSearchBegun
+        // or setRequestFocus, and prevent carrying the tree to the following turn.
+        if(carryTree) {
+          std::lock_guard<std::mutex> lock(openRequestsMutex);
+          carryTree = !request->focusChanged;
+        }
+        // A continuation has exactly the same parameters and ownership requirements.
+        // On any missed promotion, restore the authoritative replayed snapshot.
+        if(!carryTree || !promoteTurn(bot,*request,preventEncore)) {
+          bot->setPosition(request->nextPla,request->board,request->hist);
+          bot->setAlwaysIncludeOwnerMap(request->includeOwnership || request->includeOwnershipStdev || request->includeMovesOwnership || request->includeMovesOwnershipStdev);
+          bot->setParams(request->params);
+          bot->setAvoidMoveUntilByLoc(request->avoidMoveUntilByLocBlack,request->avoidMoveUntilByLocWhite);
+        }
 
         Player pla = request->nextPla;
         double searchFactor = 1.0;
 
         //Handle termination between the time we pop and the search starts
         std::function<void()> onSearchBegun = [&request,&bot,&threadIdx,&openRequestsMutex]() {
+          // beginSearch can discard or prune a promoted tree. Count only visits it actually kept.
+          if(request->reportTurnReuse)
+            request->retainedVisits = bot->getSearch()->getRootVisits();
           //Try to record that we're handling this request and indicate that the search is started by this thread
           int expected2 = AnalyzeRequest::STATUS_POPPED;
           //If it was terminated, then stop our search
@@ -492,6 +536,10 @@ int MainCmds::analysis(const vector<string>& args) {
           const bool isDuringSearch = false;
           const Search* search = bot->getSearch();
           bool analysisWritten = reportAnalysis(request,search,isDuringSearch);
+          if(analysisWritten && request->nextTurn != nullptr) {
+            completed = search->getRootVisits() >= request->params.maxVisits ||
+              search->lastSearchNumPlayouts >= request->params.maxPlayouts;
+          }
           //If the search didn't have any root or root neural net output, it must have been interrupted and we must be quitting imminently
           if(!analysisWritten) {
             //If the reason we stopped was because we noticed a terminate, then we will write out a dummy response even if we didn't have
@@ -505,15 +553,22 @@ int MainCmds::analysis(const vector<string>& args) {
         }
       }
 
-      //Free up bot resources in case it's a while before we do more search
-      bot->clearSearch();
-
-      //This request is no longer open
+      // Retire this turn before touching the bot for another one. A cancelled turn
+      // (including one skipped in the queue) or live focus change breaks the chain.
       {
         std::lock_guard<std::mutex> lock(openRequestsMutex);
+        carryTree = completed && !request->focusChanged && request->status.load(std::memory_order_acquire) == threadIdx;
         openRequests.erase(request->internalId);
       }
+      analysisItem.second = request->nextTurn;
       delete request;
+
+      // Keep the original tie-breaker when yielding. A different worker may resume
+      // the displaced group, so it always starts from its own replayed snapshot.
+      if(analysisItem.second != nullptr && toAnalyzeQueue.exchangeIfHigherPriority(analysisItem))
+        carryTree = false;
+      if(!carryTree)
+        bot->clearSearch();
     }
   };
   auto analysisLoopProtected = [&logger,&analysisLoop](AsyncBot* bot, int threadIdx) {
@@ -590,6 +645,7 @@ int MainCmds::analysis(const vector<string>& args) {
   //starts, or we see the thread index and set the focus on its bot directly. Setting the focus on a bot whose search
   //for this request has just ended is harmless, since the next request resets it.
   auto setRequestFocus = [&bots](AnalyzeRequest* request, const vector<Loc>& focusMoves, const vector<double>& focusWeights, double focusProb) {
+    request->focusChanged = true;
     request->focusMoves = focusMoves;
     request->focusWeights = focusWeights;
     request->focusProb = focusProb;
@@ -1077,6 +1133,11 @@ int MainCmds::analysis(const vector<string>& args) {
         shouldAnalyze[shouldAnalyze.size()-1] = true;
       }
 
+      int64_t reuseTurnGroupSize = 1;
+      if(input.find("reuseTurnGroupSize") != input.end() &&
+         !parseInteger(input,"reuseTurnGroupSize",reuseTurnGroupSize,1,8,"Must be an integer from 1 to 8"))
+        continue;
+
       std::map<int,int64_t> priorities;
       if(input.find("priorities") != input.end()) {
         vector<int64_t> prioritiesVec;
@@ -1421,6 +1482,23 @@ int MainCmds::analysis(const vector<string>& args) {
         }
       }
 
+      const bool reportTurnReuse = reuseTurnGroupSize > 1;
+      if(reportTurnReuse) {
+        // A descendant evaluated with history since the old root is not equivalent
+        // to an evaluation ignoring history before the new root. Never change the user's settings.
+        if(rbase.params.ignorePreRootHistory && !rbase.params.ignoreAllHistory) {
+          reportWarningForId(rbase.id,"reuseTurnGroupSize","Using independent searches: set ignorePreRootHistory=false or ignoreAllHistory=true to reuse turns");
+          reuseTurnGroupSize = 1;
+        }
+        else if(hasAllowMoves || hasAvoidMoves || !rbase.focusMoves.empty() || humanEval != nullptr ||
+                nnEval->requiresSGFMetadata() || rbase.params.playoutDoublingAdvantage != 0 ||
+                rbase.params.visitCapContempt != 0 || rbase.params.antiMirror ||
+                rbase.params.avoidRepeatedPatternUtility != 0 || patternBonusTable != nullptr) {
+          reportWarningForId(rbase.id,"reuseTurnGroupSize","Using independent searches for restricted, focused, human-model or player-dependent analysis");
+          reuseTurnGroupSize = 1;
+        }
+      }
+
       //Build and enqueue requests
       vector<AnalyzeRequest*> newRequests;
       bool foundIllegalMove =  false;
@@ -1454,6 +1532,7 @@ int MainCmds::analysis(const vector<string>& args) {
           newRequest->reportDuringSearchEvery = rbase.reportDuringSearchEvery;
           newRequest->firstReportDuringSearchAfter = rbase.firstReportDuringSearchAfter;
           newRequest->priority = priority;
+          newRequest->reportTurnReuse = reportTurnReuse;
           newRequest->avoidMoveUntilByLocBlack = rbase.avoidMoveUntilByLocBlack;
           newRequest->avoidMoveUntilByLocWhite = rbase.avoidMoveUntilByLocWhite;
           newRequest->focusMoves = rbase.focusMoves;
@@ -1493,13 +1572,22 @@ int MainCmds::analysis(const vector<string>& args) {
           openRequests[newRequests[i]->internalId] = newRequests[i];
         }
       }
-      //Push into queue for processing
-      for(int i = 0; i<newRequests.size(); i++) {
-        //Compare first by user-provided priority, and next breaks ties by preferring earlier requests.
+      // Only link turns in this input line, never by the client-supplied id.
+      // Publish each complete group once; unrelated groups can run in parallel.
+      for(size_t i = 0; i<newRequests.size();) {
+        size_t end = i+1;
+        while(end < newRequests.size() && end-i < (size_t)reuseTurnGroupSize) {
+          AnalyzeRequest* prev = newRequests[end-1];
+          if(!canLinkTurns(*prev,*newRequests[end],moveHistory[prev->turnNumber]))
+            break;
+          prev->nextTurn = newRequests[end];
+          end++;
+        }
         std::pair<int64_t,int64_t> priorityKey = std::make_pair(newRequests[i]->priority, -numRequestsSoFar);
         bool suc = toAnalyzeQueue.forcePush( std::make_pair(priorityKey, newRequests[i]) );
         testAssert(suc);
-        numRequestsSoFar++;
+        numRequestsSoFar += (int64_t)(end-i);
+        i = end;
       }
       newRequests.clear();
     }

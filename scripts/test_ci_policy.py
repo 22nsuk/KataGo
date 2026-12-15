@@ -89,7 +89,7 @@ class PolicyTests(unittest.TestCase):
     def test_only_superseded_pr_runs_share_a_cancellation_group(self):
         groups = set()
         for name in ('ci', 'build', 'build-macos', 'kg-root-reuse', 'windows-cuda-bundles', 'onnx-backend',
-                     'python-board'):
+                     'python-board', 'training-data-tsan'):
             with self.subTest(workflow=name):
                 concurrency = load(f'.github/workflows/{name}.yml')['concurrency']
                 group = concurrency['group']
@@ -99,6 +99,20 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}")
                 self.assertNotIn(group, groups, 'Reusable workflows must not cancel their caller or siblings')
                 groups.add(group)
+
+    def test_training_data_tsan_selects_initialization_and_build_inputs(self):
+        workflow = load('.github/workflows/training-data-tsan.yml')
+        self.assertEqual(set(workflow['on']), {'pull_request', 'workflow_dispatch'})
+        pr = workflow['on']['pull_request']
+        self.assertEqual(pr['branches'], ['master'])
+        self.assertLessEqual({
+            'cpp/command/writetrainingdata.cpp', 'cpp/search/search.cpp', 'cpp/search/search.h',
+            'cpp/search/searchparams.*', 'cpp/search/distributiontable.*',
+            'cpp/core/fancymath.*', 'cpp/core/parallel.*',
+            'cpp/CMakeLists.txt', 'cpp/tests/models/b1c6nbt.bin.gz',
+            'python/test_training_data_workers.py', 'python/test_fox_sgf_filter.py',
+            '.github/workflows/training-data-tsan.yml', '.github/actions/ccache/action.yml',
+        }, set(pr['paths']))
 
     def test_board_workflow_scopes_conftests_to_test_ancestors(self):
         test_file = Path('python/tests/test_board_zobrist.py')

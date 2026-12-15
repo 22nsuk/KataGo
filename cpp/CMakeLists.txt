@@ -878,6 +878,9 @@ elseif(USE_BACKEND STREQUAL "EIGEN")
     )
 elseif(USE_BACKEND STREQUAL "ONNX")
   message(STATUS "-DUSE_BACKEND=ONNX, using ONNX Runtime backend.")
+  if(BUILD_DISTRIBUTED)
+    message(FATAL_ERROR "BUILD_DISTRIBUTED is not supported with the ONNX backend. Its execution providers and drivers vary widely and can be buggy or unreliable. Use a different backend to contribute to distributed training.")
+  endif()
   set(NEURALNET_BACKEND_SOURCES
     neuralnet/onnxbackend.cpp
     )
@@ -1238,12 +1241,10 @@ elseif(USE_BACKEND STREQUAL "TENSORRT")
 
   find_library(TENSORRT_LIBRARY NAMES nvinfer nvinfer_${TENSORRT_VERSION_MAJOR} HINTS ${TENSORRT_ROOT_DIR} PATH_SUFFIXES lib)
 
-  # Version 8 is required for serializing the builder timing cache.
-  # Version 8.2 is required for eliminating the global logger for Builder and Runtime.
-  # Version 8.5 is required for eliminating many deprecated APIs and adopting new features.
-  # Version 8.6 is for CUDA 12 support and further reduction in initialization time.
-  if(TENSORRT_VERSION VERSION_LESS 8.5)
-    message(FATAL_ERROR "TensorRT 8.5 or greater is required but ${TENSORRT_VERSION} was found.")
+  # TensorRT versions before 10 cannot parse the ONNX graphs this backend builds (see the version check
+  # at the top of trtbackend.cpp).
+  if(TENSORRT_VERSION VERSION_LESS 10.0)
+    message(FATAL_ERROR "TensorRT 10.0 or greater is required but ${TENSORRT_VERSION} was found.")
   endif()
   include_directories(SYSTEM ${CUDAToolkit_INCLUDE_DIRS} ${TENSORRT_INCLUDE_DIR}) #SYSTEM is for suppressing some compiler warnings in thrust libraries
   target_link_libraries(katago CUDA::cudart_static ${TENSORRT_LIBRARY})
@@ -1352,7 +1353,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
                    HINTS ${CMAKE_PREFIX_PATH} ENV ROCM_PATH ENV HIP_PATH /opt/rocm
                    PATH_SUFFIXES lib lib64)
     endif()
-    
+
     if(NOT HIP_INCLUDE_DIR OR NOT HIP_RUNTIME_LIB)
       if(WIN32)
         message(FATAL_ERROR "HIP headers or runtime NOT found; install HIP SDK for Windows or set CMAKE_PREFIX_PATH to HIP SDK installation path.")
@@ -1379,7 +1380,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
         else()
           set(_lib_names MIOpen)
         endif()
-        find_library(${_pkg}_LIB 
+        find_library(${_pkg}_LIB
                      NAMES ${_lib_names}
                      HINTS ${CMAKE_PREFIX_PATH} ENV HIP_PATH ENV ROCM_PATH
                      PATH_SUFFIXES lib bin)
@@ -1396,7 +1397,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
                      HINTS ${CMAKE_PREFIX_PATH} ENV ROCM_PATH ENV HIP_PATH /opt/rocm
                      PATH_SUFFIXES lib lib64)
       endif()
-      
+
       if(${_pkg}_LIB)
         add_library(roc::${_pkg} UNKNOWN IMPORTED)
         set_target_properties(roc::${_pkg} PROPERTIES
@@ -1422,7 +1423,7 @@ elseif(USE_BACKEND STREQUAL "ROCM")
   else()
     message(FATAL_ERROR "Neither 'MIOpen' nor 'roc::miopen' imported target exists after find_package + fallback. This is a bug in the ROCM backend detection logic in cpp/CMakeLists.txt.")
   endif()
-  
+
   target_link_libraries(katago
     hip::device          # HIP runtime & kernel offload
     roc::hipblas         # BLAS
@@ -1861,7 +1862,7 @@ endif()
 # The TensorRT and ONNX backends both build their network by emitting an ONNX ModelProto with
 # OnnxModelBuilder and handing the serialized bytes to nvonnxparser or to Ort::Session, so both
 # compile the vendored schema external/onnx/onnx.proto with protoc and link our own protobuf.
-# Serialized bytes are not ABI contact, so our protobuf never meets the one TensorRT links into
+# Serialized bytes are not an ABI contract, so our protobuf never meets the one TensorRT links into
 # nvonnxparser, or whichever one lives inside the ONNX Runtime library.
 if(USE_BACKEND STREQUAL "TENSORRT" OR USE_BACKEND STREQUAL "ONNX")
   # Static by default for ONNX only, and deliberately so - do not unify this with the TensorRT

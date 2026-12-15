@@ -207,11 +207,12 @@ def check_cleanup_cases(engine: Path, model: Path, root: Path):
     records = [sgf('0', '6.5', 'Japanese', app=False, result='W+'),
                (fixtures / 'near_end_aga.sgf').read_text(encoding='utf-8')]
     # The first record has 30 moves and the second 70. Budget for a variable number
-    # of cleanup moves (the 9x9 converter allows up to 46).
+    # of cleanup moves (the 9x9 converter allows up to 46). The first game leaves
+    # exactly threshold - 1 rows, so the second game must fit including cleanup.
     human_rows = MOVE_COUNT + 70
     observed = run_case(engine, model, root, name, 'ogs', records, {'Used': 2},
                         range(human_rows + 2, human_rows + 47), workers=1, ordered_files=True,
-                        max_rows=160, max_visits=1, extra_config=config)
+                        max_rows=MOVE_COUNT + 1, max_visits=1, extra_config=config)
     directory = root / name / 'data'
     rows = [row for _, row in target_rows(directory)]
     for turn, row in enumerate(rows[:MOVE_COUNT]):
@@ -219,6 +220,7 @@ def check_cleanup_cases(engine: Path, model: Path, root: Path):
         check_incomplete_result(directory, row, turn, 'W')
     assert [row[51] for row in rows[MOVE_COUNT:]] == list(range(len(rows) - MOVE_COUNT))
     archive_path, = directory.glob('*.npz')
+    assert 'Training buffer capacity per writer: 237 rows' in (directory / 'log.log').read_text(encoding='utf-8')
     with zipfile.ZipFile(archive_path) as archive, archive.open('policyTargetsNCMove') as data:
         header = npy_header(data)
         assert header['shape'] == (len(rows), 2, 82) and header['descr'] == '<i2', header

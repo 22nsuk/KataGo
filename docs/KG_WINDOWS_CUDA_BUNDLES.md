@@ -119,13 +119,18 @@ including a second pass to capture CUDA graphs. This increases startup time and
 GPU memory use with the maximum batch size. `benchmark -no-timing-warmup`
 skips that additional timing preparation while retaining required backend startup.
 
-`benchmarknn` keeps the fork's startup pass using the actual benchmark batch and
-buffers, followed by the requested `-warmup` count (default 20). With CUDA
-graphs, use at least one optional warmup for steady-state comparisons: `-warmup 0`
-can include the first graph capture in the measured region. Keep the same model,
-runtime, board sizes, batch size, thread counts, and warmup settings when comparing
-revisions. Measure initial startup time and peak GPU memory separately from search
-and NN throughput; a successful build establishes no speedup.
+`benchmarknn` runs the backend's normal startup warmup on each NN server thread,
+as upstream does, then the requested `-warmup` count (default 20) at the benchmark
+batch size. A CUDA graph is captured the second time a batch size is used, and the
+CUDA startup warmup runs only batch size 1 unless the handle may use cuDNN graph
+SDPA attention. So with CUDA graphs and a batch size above 1, use at least two
+optional warmups for steady-state comparisons: with `-warmup 0` or `-warmup 1` the
+first graph capture falls in the measured region. Before `ec1deee6` the fork also
+ran one startup pass at the benchmark batch size, so results with `-warmup 0` or
+`-warmup 1` from earlier revisions are not comparable with later ones. Keep the
+same model, runtime, board sizes, batch size, thread counts, and warmup settings
+when comparing revisions. Measure initial startup time and peak GPU memory
+separately from search and NN throughput; a successful build establishes no speedup.
 
 Before GPU acceptance, run the existing `runcudaopttests.sh` / `testgpuerror`
 checks with Eigen references, including Transformer and HumanSL models, graph

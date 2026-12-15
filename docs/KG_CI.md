@@ -15,18 +15,22 @@
 | Build and Test | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Linux·Windows의 OpenCL·ROCm 4개 빌드와 `runtests`를 실행합니다. GPU 실기 승인이 아닙니다. |
 | Build and Test (macOS) | Build and Test와 같은 조건에서 CI가 호출합니다. `ci-required`는 이 결과를 기다리지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. 릴리스 소스 확인에 수동으로 실행할 수 있습니다. |
 | Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, GPU와 무관한 기대 출력(`runOutputTests.txt`, `bookhtml/`)과 포크 fixture의 커밋본 비교([기대 출력](KG_EXPECTED_OUTPUTS.md)), [로컬 테스트 실행기](KG_LOCAL_TESTS.md)가 테스트 스크립트에서 읽는 단위 확인(katago 없이), 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
+| Training data ThreadSanitizer | 학습 데이터 변환·탐색 초기화·관련 테스트 모델·빌드 및 캐시 설정 경로가 바뀐 PR에서 별도 실행합니다. | Linux Eigen TSan 빌드로 다수 worker의 지연 Search 초기화를 검사합니다. `workflow_dispatch`로도 실행할 수 있으며 `ci-required`에는 포함하지 않습니다. [검사 방법](KG_TRAINING_DATA.md#회귀검사) |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
 | Windows CUDA source bundles | C++·번들 스크립트·잠금 파일·CI 설정 변경 PR에서 CI가 호출합니다. | CUDA 12·13 프로필을 모두 빌드·검사합니다. `master` push는 중복 번들을 만들지 않으며, 릴리스 소스 검증은 별도로 수동 실행합니다. |
 | Python board regressions | 바둑판 코드, 국면 생성기와 분석 요청 헬퍼, 관련 테스트, `python/katago/__init__.py`, 상위 conftest, pytest 설정 또는 CI 설정이 바뀐 PR와 `master` push에서 실행합니다. | Python 3.12에서 Board 해시·캡처 undo, 두 생성기의 출력과 분석 요청 좌표, 분석 클라이언트의 EOF·예외 처리와 프로세스 정리를 검사합니다. |
 
 문서 전용 판정은 루트의 Markdown, `docs/`의 Markdown, `LICENSE`, `CONTRIBUTORS`로
 한정합니다. 코드 삭제·코드에서 문서로의 이름 변경·알 수 없는 파일은 빌드를 유지합니다.
-PR은 merge-base부터 head까지, push는 before/after 전체 차이를 읽습니다. 300개 파일
+일반 CI의 PR은 merge-base부터 head까지, push는 before/after 전체 차이를 읽습니다. 300개 파일
 상한에 의존하지 않으며, 변경 집합이 비어 있거나 이력·이벤트를 읽을 수 없어도 빌드합니다.
-빌드와 검사의 자동 실행 이벤트는 `.github/workflows/ci.yml` 한 곳에서 소유합니다. 개별 워크플로는
-`workflow_call`과 `workflow_dispatch`만 유지하므로 같은 PR에서 자동 빌드를 두 번 실행하지 않습니다.
-PR 위험 게이트(`pr-risk-gate.yml`)만 따로 PR 이벤트로 돕니다. 빌드하지 않고 라벨과 코멘트만 남기며,
-`ci-required`와 `master`의 필수 체크에 들지 않습니다.
+일반 빌드와 검사의 자동 실행 이벤트는 `.github/workflows/ci.yml` 한 곳에서 소유합니다. 재사용 워크플로는
+`workflow_call`과 `workflow_dispatch`만 유지하므로 같은 PR에서 일반 빌드를 중복 실행하지 않습니다.
+PR 위험 게이트(`pr-risk-gate.yml`)와 학습 데이터 TSan(`training-data-tsan.yml`)은 별도 PR 이벤트로 실행하며,
+둘 다 `ci-required`와 `master`의 필수 체크에 들지 않습니다. 위험 게이트는 빌드하지 않고 라벨과
+코멘트만 남깁니다. TSan은 자체 `paths` 필터를 사용하므로 GitHub의 변경 파일 상한이 적용됩니다.
+필터에 포함되지 않거나 대규모 변경에서 자동 실행되지 않았더라도 동시 초기화에 영향을 주면
+수동으로 TSan을 실행해 결과를 확인합니다. 필수 체크 성공을 TSan 성공으로 대신하지 않습니다.
 `scripts/ci_scope.py`가 실제 Git 변경 목록으로 선택하며, CI 설정 변경이나 불완전한 이력은
 검사를 보수적으로 유지합니다. CUDA의 PR/수동 전용 정책은 유지합니다.
 범위는 CI의 `plan` job에서 한 번만 계산하고, 재사용 워크플로는 다시 계산하지 않습니다.
@@ -38,11 +42,12 @@ Board 검사의 import 경로에 포함되는 `python/katago/__init__.py`도 변
 Windows ROCm은 `version`과 `runtests`를 각각 필수 단계로 실행합니다.
 `version`이 실패하면 작업이 실패하고 `runtests`는 실행되지 않습니다.
 
-호출자와 여섯 재사용 워크플로는 서로 다른 concurrency 그룹을 사용하고,
+호출자와 여섯 재사용 워크플로 및 별도 TSan 워크플로는 서로 다른 concurrency 그룹을 사용하고,
 **같은 PR의 오래된 실행만 취소**합니다. 다른 PR, `master` push,
 수동 실행은 실행 ID로 분리해 서로 취소하지 않습니다. 기존 업로드 종류를 유지하면서
 일반 플랫폼·ONNX 산출물의 보관은 14일로 제한합니다. root 증거와 Python board JUnit
-결과는 7일, CUDA 산출물·증거는 14일입니다. 중요한 증거는 만료 전에 별도로 보존해야 합니다.
+결과와 `training-workers-tsan-proof`(실행별 로그·결과)는 7일, CUDA 산출물·증거는 14일입니다.
+중요한 증거는 만료 전에 별도로 보존해야 합니다.
 ONNX 중단 중에는 ONNX 빌드 산출물을 새로 만들지 않습니다.
 
 ## 필수 체크와 병합 보호

@@ -169,8 +169,40 @@ trtUseFP16 = false
 : =53 
 : Controller: 54 kata-get-param maxVisits
 : =54 71
-: Controller: 55 quit
+: Controller: 55 known_command kata-get-search-limit-state
+: =55 true
+: Controller: 56 kata-set-param maxVisits 1125899906842624
+: =56 
+: Controller: 57 kata-get-search-limit-state maxVisits
+: =57 {"configuredValue":"1125899906842624","value":1125899906842624}
+: Controller: 58 kata-set-param maxVisits
+: =58 
+: Controller: 59 kata-get-search-limit-state maxVisits
+: =59 {"configuredValue":null,"value":1125899906842624}
+: Controller: 60 kata-set-param maxPlayouts 1125899906842624
+: =60 
+: Controller: 61 kata-get-search-limit-state maxPlayouts
+: =61 {"configuredValue":"1125899906842624","value":1125899906842624}
+: Controller: 62 kata-set-param maxPlayouts
+: =62 
+: Controller: 63 kata-get-search-limit-state maxPlayouts
+: =63 {"configuredValue":null,"value":1125899906842624}
+: Controller: 64 kata-set-param maxTime 1e20
+: =64 
+: Controller: 65 kata-get-search-limit-state maxTime
+: =65 {"configuredValue":"1e20","value":1e+20}
+: Controller: 66 kata-set-param maxTime
+: =66 
+: Controller: 67 kata-get-search-limit-state maxTime
+: =67 {"configuredValue":null,"value":1e+20}
+: Controller: 68 kata-get-search-limit-state
+: ?68 Expected one argument for kata-get-search-limit-state
+: Controller: 69 kata-get-search-limit-state maxTime extra
+: ?69 Expected one argument for kata-get-search-limit-state
+: Controller: 70 kata-get-search-limit-state ponderingEnabled
+: ?70 Unsupported parameter for kata-get-search-limit-state: ponderingEnabled
+: Controller: 71 quit
 : Quit requested by controller
-: =55 
+: =71 
 : GPU -1 finishing, processed 0 rows 0 batches
 : All cleaned up, quitting
