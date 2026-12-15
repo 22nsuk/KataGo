@@ -190,7 +190,7 @@ void GameInitializer::initShared(ConfigParser& cfg, Logger& logger) {
   const bool cfgKomiBidding = cfg.contains("komiBidding") && cfg.getBool("komiBidding");
   const int numKomiModes = (cfg.contains("komiMean") ? 1 : 0) + (cfgKomiAuto ? 1 : 0) + (cfgKomiBidding ? 1 : 0);
   if(numKomiModes == 0)
-    throw IOError("Must specify one of komiMean=<komi value>, komiAuto=True or komiBidding=True in config");
+    throw IOError("Must specify one of komiMean=<komi value> or komiAuto=True in config, or for match also komiBidding=True");
   if(numKomiModes > 1)
     throw IOError("Must specify only one of komiMean=<komi value>, komiAuto=True or komiBidding=True in config");
 
@@ -1047,7 +1047,7 @@ static void extractSearchTargetsThisTurn(
   targets.whiteQValueTargets.targets.clear();
   extractQValueTargets(targets.whiteQValueTargets.targets, toMoveBot, toMoveBot->rootNode);
   targets.policyTarget = new vector<PolicyTargetMove>();
-  Play::extractPolicyTarget(*targets.policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf);
+  Play::extractPolicyTarget(*targets.policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf, false);
   targets.unreducedNumVisits = toMoveBot->getRootVisits();
   targets.nnRawStats = computeNNRawStats(toMoveBot, board, hist, pla);
   bool success = toMoveBot->getPolicySurpriseAndEntropy(targets.policySurprise, targets.searchEntropy, targets.policyEntropy);
@@ -1078,7 +1078,7 @@ static void recordTreePositionsRec(
 
   if(plaAlwaysBest && node != toMoveBot->rootNode) {
     SidePosition* sp = new SidePosition(board,hist,pla,numNeuralNetChangesSoFar);
-    Play::extractPolicyTarget(sp->policyTarget, toMoveBot, node, locsBuf, playSelectionValuesBuf);
+    Play::extractPolicyTarget(sp->policyTarget, toMoveBot, node, locsBuf, playSelectionValuesBuf, false);
     extractValueTargets(sp->whiteValueTargets, toMoveBot, node);
     extractQValueTargets(sp->whiteQValueTargets.targets, toMoveBot, node);
 
@@ -2387,7 +2387,7 @@ FinishedGameData* Play::runGame(
       runScoreCenterPreSearch(toMoveBot, sp->pla, playSettings);
       Loc responseLoc = toMoveBot->runWholeSearchAndGetMove(sp->pla);
 
-      Play::extractPolicyTarget(sp->policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf);
+      Play::extractPolicyTarget(sp->policyTarget, toMoveBot, toMoveBot->rootNode, locsBuf, playSelectionValuesBuf, false);
       extractValueTargets(sp->whiteValueTargets, toMoveBot, toMoveBot->rootNode);
       extractQValueTargets(sp->whiteQValueTargets.targets, toMoveBot, toMoveBot->rootNode);
 

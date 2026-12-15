@@ -6,5 +6,5 @@ Loaded model tests/models/g170-b6c96-s175395328-d26788732.bin.gz
 Model name: g170-b6c96-s175395328-d26788732
 GTP ready, beginning main protocol loop
 Initializing board with boardXSize 3 boardYSize 3
-Changed rules to TrompTaylor
+Kept rules as TrompTaylor
 Changed rules to koPOSITIONALscoreAREAtaxNONEsui0
