@@ -655,8 +655,6 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
     gameKeepFracMin = gameKeepFracMinArg.getValue();
     gameKeepFracMax = gameKeepFracMaxArg.getValue();
     maxVisits = maxVisitsArg.getValue();
-    if(maxVisits < 1)
-      throw TCLAP::ArgException("Must be at least 1",maxVisitsArg.getName());
     outputDir = outputDirArg.getValue();
     verbosity = verbosityArg.getValue();
 
@@ -664,6 +662,10 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
   }
   catch (TCLAP::ArgException &e) {
     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
+    return 1;
+  }
+  if(maxVisits < 1) {
+    cerr << "Error: -max-visits must be at least 1" << endl;
     return 1;
   }
 
@@ -2091,8 +2093,9 @@ int MainCmds::writetrainingdata(const vector<string>& args) {
 
           moves.push_back(moveLoc);
           policyTargets.emplace_back();
-          // With only the root evaluated, the cleanup move itself is chosen from the direct policy.
-          Play::extractPolicyTarget(policyTargets.back(),search,search->rootNode,locsBuf,playSelectionValuesBuf,maxVisits == 1);
+          // With -max-visits 1 the root has no children and the move above came from the raw policy, so use that as the target too.
+          const bool allowDirectPolicyMoves = true;
+          Play::extractPolicyTarget(policyTargets.back(),search,search->rootNode,locsBuf,playSelectionValuesBuf,allowDirectPolicyMoves);
 
           // KataGo cleanup moves get weighted a tiny bit, so we can preserve the instinct to cleanup
           // in the right way for strict rules as according to KataGo's cleanup instincts.

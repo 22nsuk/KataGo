@@ -2920,6 +2920,8 @@ int MainCmds::gtp(const vector<string>& args) {
           newKomi = forcedKomi;
         engine->updateKomiIfNew(newKomi);
         //In case the controller tells us komi every move, restart pondering afterward.
+        //This deliberately checks the bot's own history rather than the game record. After a search for the player
+        //not to move, that history is empty, and pondering is not restarted while the controller does unusual things like that.
         maybeStartPondering = engine->bot->getRootHist().moveHistory.size() > 0;
       }
     }
@@ -2952,15 +2954,18 @@ int MainCmds::gtp(const vector<string>& args) {
       }
       if(parseSuccess) {
         string error;
+        Rules oldRules = engine->getCurrentRules();
+        oldRules.komi = newRules.komi;
         bool suc = engine->setRulesNotIncludingKomi(newRules,error);
         if(!suc) {
           responseIsError = true;
           response = error;
         }
         else {
-          logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
+          const string msg = string(oldRules == newRules ? "Kept rules as " : "Changed rules to ") + newRules.toStringNoKomiMaybeNice();
+          logger.write(msg);
           if(!logger.isLoggingToStderr())
-            cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+            cerr << msg << endl;
         }
       }
     }
@@ -2984,15 +2989,18 @@ int MainCmds::gtp(const vector<string>& args) {
         }
         if(parseSuccess) {
           string error;
+          Rules oldRules = engine->getCurrentRules();
+          oldRules.komi = newRules.komi;
           bool suc = engine->setRulesNotIncludingKomi(newRules,error);
           if(!suc) {
             responseIsError = true;
             response = error;
           }
           else {
-            logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
+            const string msg = string(oldRules == newRules ? "Kept rules as " : "Changed rules to ") + newRules.toStringNoKomiMaybeNice();
+            logger.write(msg);
             if(!logger.isLoggingToStderr())
-              cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+              cerr << msg << endl;
           }
         }
       }
@@ -3030,15 +3038,18 @@ int MainCmds::gtp(const vector<string>& args) {
       }
       if(parseSuccess) {
         string error;
+        Rules oldRules = engine->getCurrentRules();
+        oldRules.komi = newRules.komi;
         bool suc = engine->setRulesNotIncludingKomi(newRules,error);
         if(!suc) {
           responseIsError = true;
           response = error;
         }
         else {
-          logger.write("Changed rules to " + newRules.toStringNoKomiMaybeNice());
+          const string msg = string(oldRules == newRules ? "Kept rules as " : "Changed rules to ") + newRules.toStringNoKomiMaybeNice();
+          logger.write(msg);
           if(!logger.isLoggingToStderr())
-            cerr << "Changed rules to " + newRules.toStringNoKomiMaybeNice() << endl;
+            cerr << msg << endl;
         }
       }
     }
@@ -3555,7 +3566,8 @@ int MainCmds::gtp(const vector<string>& args) {
             engine->wTimeControls = tc;
           controllerSetTimeControls = true;
 
-          //In case the controller tells us komi every move, restart pondering afterward.
+          //In case the controller tells us time left every move, restart pondering afterward.
+          //As for komi, this deliberately counts the bot's own history rather than the game record.
           maybeStartPondering = engine->bot->getRootHist().moveHistory.size() > 0;
         }
       }
