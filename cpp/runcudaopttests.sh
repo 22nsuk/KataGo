@@ -78,8 +78,16 @@ FUSED_RESNORM="using fused residual add and pre-norm"
 MATMUL_1X1="running 1x1 NHWC convolutions as a GEMM"
 # Configuration is logged at startup. The replay diagnostic follows a cache hit and stream sync.
 GRAPHS_REPLAYED="replayed cached CUDA graph"
+# Logged once per handle at handle creation when the handle will use CUDA graphs. Graphs are
+# captured later, during queries, and only failed captures are logged then. run_case checks for
+# this line in every case. It must appear in FP16 runs unless cudaUseCudaGraphs=false or, with the
+# default setting, the GPU has compute capability 8.6, where graphs are off by default and
+# GRAPHS_OFF_CC86 must appear instead. It must not appear in any other run. A failed capture must
+# not appear in any run.
 GRAPHS_USED="using CUDA graphs for forward passes"
 GRAPHS_FAILED="CUDA graph capture failed"
+GRAPHS_OFF_CC86="not using CUDA graphs, off by default"
+GPU_IS_CC86="compute capability major 8 minor 6"
 
 NUM_PASS=0
 NUM_FAIL=0
@@ -126,10 +134,12 @@ filter_out() {
 }
 
 # Each configured FP16 worker must finish a cache hit. The FP32 reference evaluator
-# in testgpuerror and cases with graphs disabled must never report a replay.
+# in testgpuerror and cases with graphs disabled must never report a replay. Graphs are
+# also off with the default setting on compute capability 8.6 GPUs (see GRAPHS_OFF_CC86).
 check_graph_replays() {
   local outfile="$1" overrides="$2" threads=1 idx
-  if [[ ",$overrides," == *,cudaUseCudaGraphs=false,* || ",$overrides," == *,useFP16=false,* ]]; then
+  if [[ ",$overrides," == *,cudaUseCudaGraphs=false,* || ",$overrides," == *,useFP16=false,* ]] ||
+     { [[ ",$overrides," != *,cudaUseCudaGraphs=true,* ]] && grep -qF "$GPU_IS_CC86" "$outfile"; }; then
     if grep -qF "$GRAPHS_REPLAYED" "$outfile"; then
       echo "  unexpected cached graph replay with graphs disabled"
       return 1
@@ -166,10 +176,6 @@ run_case() {
     expects=$(filter_out "$expects" "$SDPA_USED" "$SDPA_KNOB_OFF")
     forbids="$forbids@$SDPA_USED"
   fi
-  case "$overrides" in
-    *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED" ;;
-    *) expects="$expects@$GRAPHS_USED" ;;
-  esac
   forbids="$forbids@$GRAPHS_FAILED"
   case "$overrides" in
     *cudaMmaAttentionFP16Accum=false*) ;;
@@ -189,6 +195,20 @@ run_case() {
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
   fi
+  # Whether graphs are expected depends on the GPU, which the output names.
+  case "$overrides" in
+    *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED@$GRAPHS_OFF_CC86" ;;
+    *cudaUseCudaGraphs=true*) expects="$expects@$GRAPHS_USED" ;;
+    *)
+      if grep -qF "$GPU_IS_CC86" "$outfile"; then
+        expects="$expects@$GRAPHS_OFF_CC86"
+        forbids="$forbids@$GRAPHS_USED"
+      else
+        expects="$expects@$GRAPHS_USED"
+        forbids="$forbids@$GRAPHS_OFF_CC86"
+      fi
+      ;;
+  esac
   check_graph_replays "$outfile" "$overrides" || ok=0
   local pat alt found
   local oldifs="$IFS"
@@ -505,12 +525,12 @@ run_case c_graphs_off_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
 # convnet case is the most sensitive because a convnet uploads the most weights.
 
 run_benchmarknn_case c_graphs_two_thread_startup "$CMODEL" 2 \
-  "numNNServerThreadsPerModel=2" \
+  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true" \
   "$GRAPHS_USED" \
   "$GRAPHS_FAILED"
 
 run_benchmarknn_case t_graphs_two_thread_startup "$TMODEL" 2 \
-  "numNNServerThreadsPerModel=2" \
+  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true" \
   "$GRAPHS_USED" \
   "$GRAPHS_FAILED"
 
