@@ -121,6 +121,7 @@ CI의 컴파일 대상을 고정하면 큰 차이는 없앨 수 있지만, 컴�
 | --- | --- |
 | `nondet.*` | 같은 바이너리로 두 번 돌려도 바뀌는 것(match 대국, match 검사의 로그와 기보, batched NN 오차, 무작위 시드, 다중 스레드 배치 수, Eigen nnreference 로그의 서버 스레드 시작 줄 순서)을 빼거나 지웁니다 |
 | `env.gpu-name`, `env.nn-counters` | 장비 이름과 NN 평가 횟수를 가립니다. NN 평가 횟수는 Eigen에서는 가리지 않습니다. 포크 fixture가 Eigen 출력이고 Eigen에서는 이 횟수가 그대로 나오기 때문입니다(`analysis/outofturnhandicap.txt.stderr`의 13줄). Eigen으로 다시 만든 업스트림 출력 가운데 이 마스크 덕에 통과하던 것은 없었습니다 |
+| `env.cuda-graphs-startup` | CUDA 빌드의 그래프 시작 줄을 커밋본 비교에서 가립니다. v1.19.0부터 FP16 핸들은 compute capability 8.6 GPU에서만 그래프를 기본으로 끕니다. 커밋본은 업스트림 RTX A5000(8.6)의 출력이라 "not using CUDA graphs"이고, 다른 GPU는 "using CUDA graphs … up to 128"을 찍습니다. A5000에서는 가리지 않고, `base-vs-head`에서도 가리지 않습니다. GPU마다 이 줄이 맞는지는 `runcudaopttests.sh`가 봅니다 |
 | `build.distributed-*` | `BUILD_DISTRIBUTED=0` 빌드에서 안 나오는 1줄(`runOutputTests.txt`)과 `cmd/contribute_help.stdout`을 다룹니다 |
 | `models.require-big-models` | 로컬 실행 기록에서 모델이 없어 해당 명령을 생략한 것으로 확인된 파일만 건너뜁니다 |
 | `upstream.orphan-v100-files`, `upstream.orphan-bookhtml-files` | 어느 스크립트도 만들지 않는 2018년 V100 파일 4개와, `runoutputtests`가 더는 쓰지 않는 업스트림 book 페이지 16개를 비교하지 않습니다 |

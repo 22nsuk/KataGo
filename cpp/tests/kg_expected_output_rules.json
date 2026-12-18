@@ -187,6 +187,29 @@
       ]
     },
     {
+      "id": "env.cuda-graphs-startup",
+      "kind": "gpu",
+      "modes": [
+        "vs-committed"
+      ],
+      "when": {
+        "backend": "cuda",
+        "gpu_not_matching": "RTX A5000"
+      },
+      "files": [
+        "tests/results/run*.txt",
+        "tests/results/**/*.log"
+      ],
+      "action": "mask",
+      "line_regex": "(Cuda backend thread \\d+: )(using CUDA graphs for forward passes at batch sizes up to \\d+|not using CUDA graphs, off by default on RTX 30xx or other compute capability 8\\.6 GPUs .*)$",
+      "replacement": "\\1<CUDA graphs on or off by GPU>",
+      "reason": "Since v1.19.0 whether an FP16 CUDA handle uses CUDA graphs by default follows the GPU's compute capability: off on 8.6 (cudaGraphsOnByDefault in cpp/neuralnet/cudaandrocmbackend.inc), on elsewhere. The committed files come from upstream's RTX A5000, which is 8.6, so they say graphs are off, and other GPUs print that they are on. Not on the A5000 itself, where the line still shows the default; base-vs-head does not mask it, and runcudaopttests.sh checks the line for the GPU it runs on.",
+      "evidence": [
+        "c2469173 (v1.19.0) changed this line in 15 committed files, from \"using CUDA graphs for forward passes at batch sizes up to 128\" to \"not using CUDA graphs, off by default on RTX 30xx ...\"; all 15 print \"Found GPU NVIDIA RTX A5000 ... compute capability major 8 minor 6\", and no other line of theirs about CUDA graphs changed",
+        "RTX 4090 (compute capability 8.9), U10 merge 96d3f67b, all other rules applied: runNNSymmetriesTestFP16.txt, runSearchTestsFP16-iNHWC-cNHWC.txt, runSearchTestsFP16-r4-iNHWC-cNHWC.txt, runTinyNNTests.txt (3 lines) and sampletest-vf/log.log differ from the committed files only in this line, and upstream c2469173 built the same way differs in the same files (2026-12-18)"
+      ]
+    },
+    {
       "id": "build.distributed-task-parsing",
       "kind": "build-config",
       "modes": [
