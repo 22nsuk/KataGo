@@ -59,6 +59,7 @@ int MainCmds::runtests(const vector<string>& args) {
   Tests::runSymmetryDifferenceTests();
   Tests::runBoardReplayTest();
   Tests::runNNCacheTableTests();
+  Tests::runTrainingDataVersionTests();
 
   ScoreValue::freeTables();
 

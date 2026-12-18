@@ -99,9 +99,15 @@ and [`00eacf8c`](https://github.com/lightvector/KataGo/commit/00eacf8c08195bf232
 This includes FP16 kernel vectorization, CUDA Graph replay, and FP16 attention
 accumulation. The GEMM autotuning proposed in upstream PR #1282 was not adopted.
 
-`cudaUseCudaGraphs` defaults to `true` for FP16 handles. Setting it to `false`
-disables graph capture and avoids the GPU memory retained by per-batch graphs.
-The `using CUDA graphs for forward passes` startup message reports configuration.
+`cudaUseCudaGraphs` defaults to `auto` for FP16 handles, as upstream v1.19.0
+does: graphs are on except on compute capability 8.6 GPUs (RTX 30xx, RTX
+A2000-A6000, A10, A40), where upstream saw rare illegal memory accesses in graph
+replays when a process with two or more NN server threads shares the GPU with
+another process. `true` forces graphs on. `false` disables graph capture and
+avoids the GPU memory retained by per-batch graphs. The `using CUDA graphs for
+forward passes` startup message reports configuration; with the default on a
+compute capability 8.6 GPU, `not using CUDA graphs, off by default` appears
+instead.
 Set `cudaLogGraphReplay=true` to log each handle's first completed replay of a
 cached graph, including the NN server thread index and precision.
 
