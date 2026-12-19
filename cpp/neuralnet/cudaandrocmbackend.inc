@@ -6326,9 +6326,9 @@ struct ComputeHandle {
     if(context->useFusedFFNMode == enabled_t::True)
       throw StringError("Cuda backend: cudaUseFusedFFN=true but this build was compiled without CUTLASS (external/cutlass missing at build time)");
 #endif
-    // Also decided before Model construction, see CudaHandles::int8Enabled. FP32 handles ignore
-    // cudaUseInt8, so that one config can serve both (e.g. testgpuerror's FP32 comparison).
-    if(context->useInt8 && useFP16) {
+    // Only FP16 transformer blocks can use INT8. Other handles can share the same config
+    // even when the build or device lacks INT8 support.
+    if(context->useInt8 && useFP16 && loadedModel->modelDesc.hasAnyTransformerBlocks()) {
 #ifdef USE_CUTLASS_FUSED_FFN
       cudaHandles->int8Enabled = CudaInt8::supportedOnCurrentDevice();
       if(!cudaHandles->int8Enabled)

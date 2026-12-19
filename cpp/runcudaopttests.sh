@@ -21,7 +21,7 @@
 #                    or a pre-sm_80 GPU where the kernel never engages in Auto mode:
 #                    the fused FFN markers become forbidden instead of expected
 #                    The INT8 path (cudaUseInt8) has the same requirements, so this also
-#                    switches its cases to the expected-failure case.
+#                    switches its transformer cases to the expected-failure case.
 #   INT8_TOLERANCE   fp16 tolerance factor for the cudaUseInt8 cases on trained nets, which add
 #                    INT8 quantization error to the FP16 error (default 6, which left at least
 #                    1.5x headroom on every such case on an L4 and an A100)
@@ -543,6 +543,12 @@ run_case c_graphs_off_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
   "$MATMUL_1X1" \
   "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM"
 
+# Convnets ignore cudaUseInt8 even on builds or GPUs without INT8 support.
+run_case c_int8_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
+  "requireMaxBoardSize=False,cudaUseInt8=true" \
+  "$MATMUL_1X1" \
+  "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM@$INT8_QKV@$INT8_FFN@$INT8_REJECTED"
+
 #--------------------------------------------------------------------------------------------
 # INT8 projections (cudaUseInt8). They replace the fused FFN kernel. Each case runs with the
 # looser INT8_TOLERANCE (INT8_SMALLNET_TOLERANCE on the small test net), since INT8 adds its
@@ -619,12 +625,6 @@ if [ "$EXPECT_FUSED_FFN" != "0" ]; then
     "requireMaxBoardSize=False,cudaUseInt8=true" \
     "$MMA_USED@$QKV_COMBINED@$FUSED_RESNORM@$FFN_USED@$INT8_REJECTED" \
     "$SDPA_USED@$INT8_QKV@$INT8_FFN"
-
-  # Convnets have no transformer projections, so nothing changes.
-  run_case c_int8_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
-    "requireMaxBoardSize=False,cudaUseInt8=true" \
-    "$MATMUL_1X1" \
-    "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM@$INT8_QKV@$INT8_FFN@$INT8_REJECTED"
 fi
 
 #--------------------------------------------------------------------------------------------
@@ -647,7 +647,7 @@ run_benchmarknn_case t_graphs_two_thread_startup "$TMODEL" 2 \
 # Same with INT8, whose handle creation also runs the INT8 probe.
 if [ "$EXPECT_FUSED_FFN" != "0" ]; then
   run_benchmarknn_case t768_int8_graphs_two_thread_startup "$T768" 2 \
-    "numNNServerThreadsPerModel=2,cudaUseInt8=true" \
+    "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true,cudaUseInt8=true" \
     "$GRAPHS_USED@$INT8_QKV@$INT8_FFN" \
     "$GRAPHS_FAILED"
 fi
