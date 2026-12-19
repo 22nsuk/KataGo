@@ -115,6 +115,12 @@ FP16. INT8 trades accuracy for speed: `cpp/runcudaopttests.sh` allows its INT8
 cases a larger FP16 error than the other cases, and the speedup depends on the GPU
 and batch size.
 
+To decide on `cudaUseInt8` for a GPU, run `benchmark` or `benchmarknn` twice, with
+`-override-config cudaUseInt8=true` and with `false`, and check the error with
+`testgpuerror -override-config cudaUseInt8=true`. `benchmark`'s Elo estimate
+compares thread counts within one run at one precision, so do not apply it to the
+visits/s difference between the two runs.
+
 `cudaUseCudaGraphs` defaults to `auto` for FP16 handles, as upstream v1.19.0
 does: graphs are on except on compute capability 8.6 GPUs (RTX 30xx, RTX
 A2000-A6000, A10, A40), where upstream saw rare illegal memory accesses in graph
