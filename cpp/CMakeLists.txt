@@ -593,7 +593,7 @@ set(USE_CACHE_TENSORRT_PLAN 0 CACHE BOOL "Use TENSORRT plan cache. May use a lot
 mark_as_advanced(USE_CACHE_TENSORRT_PLAN)
 
 # CUDA-backend opt-outs of optional compiled-in paths, replicating what a build gets when the
-# dependency is unavailable (no vendored CUTLASS / MSVC, cuDNN older than 8.9.3). Mainly for
+# dependency is unavailable (no vendored CUTLASS, cuDNN older than 8.9.3). Mainly for
 # testing those fallback configurations on a machine whose toolchain would otherwise enable them.
 set(NO_CUTLASS_FUSED_FFN 0 CACHE BOOL "CUDA backend: build without the CUTLASS fused FFN kernel even if CUTLASS is available.")
 set(NO_CUDNN_SDPA 0 CACHE BOOL "CUDA backend: build without the cudnn frontend graph SDPA attention path.")
@@ -741,12 +741,10 @@ if(USE_BACKEND STREQUAL "CUDA")
   # Optional vendored CUTLASS enables the fused transformer FFN kernel and the optional INT8
   # transformer projections (cudaUseInt8). The fused kernel is built on the DualGemm extension
   # shipped in CUTLASS's example 45, so both the include tree and that example directory must be
-  # present. CUTLASS 4.x requires CUDA Toolkit 11.4+ and
-  # does not build under MSVC, so those builds skip the kernel rather than break.
+  # present. CUTLASS 4.x requires CUDA Toolkit 11.4+.
   if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/cutlass/include/cutlass/cutlass.h
      AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/cutlass/examples/45_dual_gemm/device/dual_gemm.h
      AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 11.4
-     AND NOT MSVC
      AND NOT NO_CUTLASS_FUSED_FFN)
     message(STATUS "Found vendored CUTLASS at external/cutlass, enabling the fused FFN kernel.")
     set(KATAGO_USE_CUTLASS_FUSED_FFN 1)
@@ -754,8 +752,16 @@ if(USE_BACKEND STREQUAL "CUDA")
     # CUTLASS requires C++17. CUDA_STANDARD is a target property that is silently ignored when
     # set per-source, and nvcc before CUDA 12 defaults to C++14, so pass -std explicitly (no
     # conflict: CMAKE_CUDA_STANDARD is unset, so CMake adds no -std flag of its own).
+    set(KATAGO_CUTLASS_COMPILE_OPTIONS "-std=c++17;--expt-relaxed-constexpr")
+    if(MSVC)
+      # The CCCL headers that CUTLASS includes reject cl.exe's traditional preprocessor. With
+      # CUDA 12, dim3 is a literal type only when __cplusplus reports C++11, which cl.exe does
+      # only on request, and the CUTLASS headers that cudaint8.cu includes return dim3 from
+      # constexpr functions. CUDA 13 does not need that second switch.
+      list(APPEND KATAGO_CUTLASS_COMPILE_OPTIONS "-Xcompiler=/Zc:preprocessor" "-Xcompiler=/Zc:__cplusplus")
+    endif()
     set_source_files_properties(neuralnet/cudafusedffn.cu neuralnet/cudaint8.cu PROPERTIES
-      COMPILE_OPTIONS "-std=c++17;--expt-relaxed-constexpr")
+      COMPILE_OPTIONS "${KATAGO_CUTLASS_COMPILE_OPTIONS}")
   else()
     message(STATUS "Vendored CUTLASS not found, not usable with this toolchain, or disabled via NO_CUTLASS_FUSED_FFN; building without the fused FFN kernel.")
   endif()

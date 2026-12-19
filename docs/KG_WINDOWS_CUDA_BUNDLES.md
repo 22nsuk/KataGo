@@ -99,6 +99,22 @@ and [`00eacf8c`](https://github.com/lightvector/KataGo/commit/00eacf8c08195bf232
 This includes FP16 kernel vectorization, CUDA Graph replay, and FP16 attention
 accumulation. The GEMM autotuning proposed in upstream PR #1282 was not adopted.
 
+Both bundles compile the vendored CUTLASS kernels (`cpp/CMakeLists.txt` passes
+`/Zc:preprocessor` and `/Zc:__cplusplus` to cl.exe for those sources). With the
+default `cudaUseFusedFFN = auto`, an FP16 handle on a compute capability 8.0+ GPU
+uses the fused FFN kernel for the transformer FFN shapes it supports, once its
+startup probe passes. The log then says `using CUTLASS fused FFN kernel`.
+
+`cudaUseInt8` comes from upstream PR
+[#1315](https://github.com/lightvector/KataGo/pull/1315), merged here at its head
+`781e745c` while it was still open upstream. It defaults to `false`. With `true`,
+an FP16 handle on such a GPU can run the transformer QKV and FFN projections in
+INT8, the FFN ones in place of the fused FFN kernel. Which projections qualify
+depends on the model's widths and, for QKV, on `cudaCombineQKV`; the rest stay
+FP16. INT8 trades accuracy for speed: `cpp/runcudaopttests.sh` allows its INT8
+cases a larger FP16 error than the other cases, and the speedup depends on the GPU
+and batch size.
+
 `cudaUseCudaGraphs` defaults to `auto` for FP16 handles, as upstream v1.19.0
 does: graphs are on except on compute capability 8.6 GPUs (RTX 30xx, RTX
 A2000-A6000, A10, A40), where upstream saw rare illegal memory accesses in graph
