@@ -6,7 +6,8 @@ recipe below remains useful for a locally installed toolkit and a selected GPU.
 
 Build this engine revision directly with its CMake project. Root reuse does not
 need a GUI-owned source patch. The CUDA backend uses cuBLAS, cuDNN, and NVRTC; the
-optional CUTLASS fused FFN path is disabled automatically under MSVC.
+vendored CUTLASS kernels (the fused FFN, and the INT8 projections behind
+`cudaUseInt8`) are compiled in under MSVC as well.
 
 ## Fixed inputs
 
