@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import os
 import argparse
+import uuid
 import torch
 
 import katago.train.load_model
@@ -20,6 +21,8 @@ file, and engines whose search parameters leave these behaviors at their default
 Only these config keys change. Weights, optimizer state, training state and the rest of the config are left as they
 are, and training itself does not read these keys, so a run continues from the migrated checkpoint exactly as before.
 Training saves the config it loaded, so later checkpoints of the run, forks copied from it, and exports keep the keys.
+
+Checkpoints with a model version below 15 are refused, since they cannot be exported with these keys set.
 
 The output may be the same path as the input: it is written to a temporary file and then renamed into place.
 Running it again on an already migrated checkpoint changes nothing.
@@ -50,11 +53,23 @@ if "config" not in data:
     raise RuntimeError(f"{checkpoint_path} has no model config to migrate")
 
 config = data["config"]
+# export_model_pytorch.py writes these keys only as model version 17, which it can make from versions 15 and 16 but not
+# from older ones. -export-14-as-15 does not help: it can write version 14's policy head as version 15, but not as 17.
+if config["version"] < 15:
+    raise RuntimeError(
+        f"{checkpoint_path} has model version {config['version']}, and export_model_pytorch.py cannot export versions "
+        "below 15 with these keys set. Nothing was written."
+    )
 for key in keys_to_set:
     print(f"{key}: {config.get(key)!r} -> True")
     config[key] = True
 
-tmp_path = output_path + ".tmp"
-torch.save(data, tmp_path)
-os.replace(tmp_path, output_path)
+# A fixed name such as output_path + ".tmp" could be the input itself: train.py uses that name for its own saves.
+tmp_path = f"{output_path}.{uuid.uuid4().hex}.tmp"
+try:
+    torch.save(data, tmp_path)
+    os.replace(tmp_path, output_path)
+finally:
+    if os.path.exists(tmp_path):
+        os.remove(tmp_path)
 print(f"Wrote {output_path}")
