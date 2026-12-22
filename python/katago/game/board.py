@@ -358,7 +358,8 @@ class Board:
     #calls. Setup is simultaneous and does not capture, but set_stone captures as each stone goes down, so a node
     #whose stones are added in an unlucky order can wrongly capture a group. These mirror Board::setStonesFailIfNoLibs
     #and Board::setStonesTolerant in cpp/game/board.cpp, which KataGo's SGF reader (cpp/dataio/sgf.cpp) uses.
-    #katago/game/sgfsetup.py turns an SGF node into the placements list in the same order as the C++ reader.
+    #Placements are (loc, color), but load_sgf_moves_exn in data.py returns its setup stones as (color, loc), so pass
+    #those as [(loc, color) for color, loc in setup]. The C++ reader lists a node's AB, then AW, then AE (EMPTY).
 
     def set_stones_fail_if_no_libs(self,placements):
         """Applies placements, a list of (loc, color) with color EMPTY, BLACK or WHITE, all at once. Returns False
