@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 import os
 import argparse
-import uuid
+import shutil
+import tempfile
 import torch
 
 import katago.train.load_model
@@ -25,6 +26,7 @@ Training saves the config it loaded, so later checkpoints of the run, forks copi
 Checkpoints with a model version below 15 are refused, since they cannot be exported with these keys set.
 
 The output may be the same path as the input: it is written to a temporary file and then renamed into place.
+An existing output file keeps its permissions, and a new one gets those of the input.
 Running it again on an already migrated checkpoint changes nothing.
 """
 
@@ -65,9 +67,13 @@ for key in keys_to_set:
     config[key] = True
 
 # A fixed name such as output_path + ".tmp" could be the input itself: train.py uses that name for its own saves.
-tmp_path = f"{output_path}.{uuid.uuid4().hex}.tmp"
+# mkstemp picks an unused name, and only the owner can read the file until it is complete.
+output_dir, output_name = os.path.split(output_path)
+tmp_fd, tmp_path = tempfile.mkstemp(prefix=output_name + ".", suffix=".tmp", dir=output_dir or ".")
+os.close(tmp_fd)
 try:
     torch.save(data, tmp_path)
+    shutil.copymode(output_path if os.path.exists(output_path) else checkpoint_path, tmp_path)
     os.replace(tmp_path, output_path)
 finally:
     if os.path.exists(tmp_path):

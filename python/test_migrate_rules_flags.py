@@ -6,7 +6,9 @@ torch is replaced by a stand-in that writes JSON, so this runs where PyTorch is 
 import contextlib
 import io
 import json
+import os
 import runpy
+import stat
 import sys
 import tempfile
 import types
@@ -32,6 +34,10 @@ def save(data, path):
 def save_until_disk_is_full(data, path):
     Path(path).write_text(json.dumps(data)[:10])
     raise OSError("No space left on device")
+
+
+def permissions(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
 
 
 def migrate(checkpoint, output, save=save):
@@ -88,6 +94,24 @@ class MigrateRulesFlagsTest(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "No space left"):
             migrate(source, output, save=save_until_disk_is_full)
         self.assertEqual(self.files(), before)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no permission bits for group and others")
+    def test_permissions_are_kept(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        while_saving = set()
+
+        def recording_save(data, path):
+            save(data, path)
+            while_saving.add(permissions(path))
+
+        for mode in (0o600, 0o640, 0o664):
+            source = self.checkpoint(f"{mode:o}.ckpt")
+            source.chmod(mode)
+            for output in (self.folder / f"{mode:o}-new.ckpt", source):
+                with self.subTest(mode=oct(mode), in_place=output == source):
+                    migrate(source, output, save=recording_save)
+                    self.assertEqual(oct(permissions(output)), oct(mode))
+        self.assertEqual({oct(mode) for mode in while_saving}, {"0o600"})
 
     def test_versions_that_cannot_be_exported_with_the_flags_are_refused(self):
         for version in (11, 13, 14):
