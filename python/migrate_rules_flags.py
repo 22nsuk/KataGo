@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import os
 import argparse
+import tempfile
 import torch
 
 import katago.train.load_model
@@ -23,8 +24,11 @@ Training saves the config it loaded, so later checkpoints of the run, forks copi
 
 Checkpoints with a model version below 15 are refused, since they cannot be exported with these keys set.
 
-The output must be a new file, so the input and other existing files are never touched. On Linux and macOS only you can
-read it at first: set the group and permissions you want before sharing it or moving it over the original.
+The output must be a new file, so the input and other existing files are never touched. It appears only once it is
+complete, which needs a file system with hard links (not FAT or exFAT). If the script is killed, it can leave a file named
+after the output and ending in .tmp, which you can delete.
+The output has mode 600, but on macOS and Windows an access control list inherited from its folder can still let others
+read it. Set the group and permissions you want before sharing it or moving it over the original.
 Running it again on an already migrated checkpoint changes nothing.
 """
 
@@ -66,12 +70,15 @@ for key in keys_to_set:
     print(f"{key}: {config.get(key)!r} -> True")
     config[key] = True
 
-# Replacing a file would lose its owner, group, ACL and other attributes, so only a new file is written. On Linux and
-# macOS, mode 600 keeps it private whatever group or default ACL its folder gives it.
-os.close(os.open(output_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+# Replacing a file would lose its owner, group, ACL and other attributes, so only a new file is written.
+# It gets its name only when it is complete: a partial file under that name would block the next attempt, and train.py
+# loads any checkpoint.ckpt it finds. Unlike os.replace, os.link fails if a file has appeared there in the meantime.
+output_dir, output_name = os.path.split(output_path)
+tmp_fd, tmp_path = tempfile.mkstemp(prefix=output_name + ".", suffix=".tmp", dir=output_dir or ".")
+os.close(tmp_fd)
 try:
-    torch.save(data, output_path)
-except BaseException:
-    os.remove(output_path)
-    raise
+    torch.save(data, tmp_path)
+    os.link(tmp_path, output_path)
+finally:
+    os.remove(tmp_path)
 print(f"Wrote {output_path}")

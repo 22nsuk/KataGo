@@ -100,8 +100,36 @@ class MigrateRulesFlagsTest(unittest.TestCase):
             migrate(source, self.folder / "migrated.ckpt", save=save_until_disk_is_full)
         self.assertEqual(self.files(), before)
 
+    def test_output_appears_only_when_complete(self):
+        source = self.checkpoint("checkpoint.ckpt")
+        output = self.folder / "migrated.ckpt"
+        while_saving = []
+
+        def recording_save(data, path):
+            Path(path).write_text("partial")
+            while_saving.append(output.exists())
+            save(data, path)
+            while_saving.append(output.exists())
+
+        migrate(source, output, save=recording_save)
+        self.assertEqual(while_saving, [False, False])
+        self.assertEqual(load(output)["model"], [1, 2, 3])
+
+    def test_output_that_appears_while_saving_is_kept(self):
+        source = self.checkpoint("checkpoint.ckpt")
+        output = self.folder / "migrated.ckpt"
+        before = self.files()
+
+        def save_while_another_program_writes(data, path):
+            save(data, path)
+            output.write_text("other")
+
+        with self.assertRaises(FileExistsError):
+            migrate(source, output, save=save_while_another_program_writes)
+        self.assertEqual(self.files(), {**before, output.name: b"other"})
+
     @unittest.skipIf(os.name == "nt", "Windows has no permission bits for group and others")
-    def test_output_is_private_from_the_start(self):
+    def test_output_has_mode_600_from_the_start(self):
         self.addCleanup(os.umask, os.umask(0o022))
         source = self.checkpoint("checkpoint.ckpt")
         output = self.folder / "migrated.ckpt"
