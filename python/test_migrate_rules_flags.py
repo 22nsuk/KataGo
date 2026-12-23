@@ -93,6 +93,16 @@ class MigrateRulesFlagsTest(unittest.TestCase):
                 self.assertIn("already exists", message.getvalue())
                 self.assertEqual(self.files(), before)
 
+    @unittest.skipIf(os.name == "nt", "Creating symbolic links on Windows needs a privilege")
+    def test_output_that_is_a_dangling_link_is_refused_before_saving(self):
+        source = self.checkpoint("checkpoint.ckpt")
+        output = self.folder / "migrated.ckpt"
+        output.symlink_to("missing.ckpt")
+        with contextlib.redirect_stderr(io.StringIO()) as message, self.assertRaises(SystemExit):
+            migrate(source, output, save=lambda data, path: self.fail("saved"))
+        self.assertIn("already exists", message.getvalue())
+        self.assertEqual(os.readlink(output), "missing.ckpt")
+
     def test_failed_save_leaves_no_output(self):
         source = self.checkpoint("checkpoint.ckpt")
         before = self.files()

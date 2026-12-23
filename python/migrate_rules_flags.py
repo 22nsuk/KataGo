@@ -51,7 +51,7 @@ if not keys_to_set:
 
 checkpoint_path = args["checkpoint"]
 output_path = args["output"]
-if os.path.exists(output_path):
+if os.path.lexists(output_path):  # Unlike exists, also true for a symbolic link to a missing file.
     parser.error(f"-output {output_path} already exists. Write to a new file, then move it into place yourself.")
 
 data = katago.train.load_model.load_checkpoint(checkpoint_path)
