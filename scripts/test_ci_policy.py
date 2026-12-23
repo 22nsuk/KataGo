@@ -4,6 +4,7 @@ PyYAML is pinned in the lightweight plan job. BaseLoader avoids YAML 1.1 treatin
 GitHub's `on` key as a boolean. This is not a replacement for actionlint or CI.
 """
 import ast
+from fnmatch import fnmatchcase
 import importlib.util
 import os
 from pathlib import Path
@@ -19,6 +20,12 @@ import ci_gate
 import ci_scope
 
 ROOT = Path(__file__).resolve().parents[1]
+# Files under python/tests that import torch at the top, which CI does not install. They run only by hand.
+TORCH_TESTS = {
+    'tests/test_ddp_training_paths.py', 'tests/test_export_attention_bound.py', 'tests/test_export_attention_pv.py',
+    'tests/test_export_prune_dead_ffn.py', 'tests/test_floored_weight_decay.py', 'tests/test_fused_kernels.py',
+    'tests/test_muon_state_loading.py',
+}
 
 
 def load(path):
@@ -48,6 +55,62 @@ def shell_commands(script):
         commands.append(pending + text)
         pending = ''
     return commands
+
+
+def in_board_scope(path):
+    return any(fnmatchcase(path, pattern) for pattern in ci_scope.BOARD_PATHS)
+
+
+def imported_modules(node):
+    """(level, dotted name) for each module that an import statement may load; level 0 is an absolute import."""
+    if isinstance(node, ast.Import):
+        return [(0, alias.name) for alias in node.names]
+    if isinstance(node, ast.ImportFrom):
+        source = [node.module] if node.module else []
+        return [(node.level, '.'.join([*source, *name])) for name in ([], *([alias.name] for alias in node.names))]
+    return []
+
+
+def files_loaded_by(test, python):
+    """The files under python/ that importing a pytest file may run, itself included, followed through their own imports.
+
+    Imports inside a function are left out. When two files could be the one imported, both are kept: pytest puts
+    python/ and the test's own folder (the first one up without an __init__.py) on sys.path.
+    """
+    folder = test.parent
+    while (folder / '__init__.py').is_file():
+        folder = folder.parent
+    loaded, pending = set(), [test]
+    while pending:
+        path = pending.pop()
+        if path in loaded or not path.is_file():
+            continue
+        loaded.add(path)
+        pending.append(path.parent / '__init__.py')
+        nodes = list(ast.parse(path.read_text(encoding='utf-8')).body)
+        while nodes:
+            node = nodes.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                continue
+            nodes.extend(ast.iter_child_nodes(node))
+            for level, name in imported_modules(node):
+                parts = name.split('.') if name else []
+                for base in [path.parents[level - 1]] if level else [python, folder]:
+                    pending.extend(base.joinpath(*parts[:i], '__init__.py') for i in range(len(parts) + 1))
+                    if parts:
+                        pending.append(base.joinpath(*parts).with_suffix('.py'))
+    return loaded
+
+
+def needs_torch(test):
+    """Whether the file itself imports torch unconditionally at the top.
+
+    This excuses a test from CI, so it looks at nothing else: which file a helper import finds cannot be told for sure
+    from the source, and a wrong yes would leave out a test that runs without torch.
+    """
+    return any(level == 0 and name.split('.')[0] == 'torch'
+               for node in ast.parse(test.read_text(encoding='utf-8')).body
+               for level, name in imported_modules(node))
 
 
 class PolicyTests(unittest.TestCase):
@@ -117,8 +180,78 @@ class PolicyTests(unittest.TestCase):
     def test_board_workflow_scopes_conftests_to_test_ancestors(self):
         test_file = Path('python/tests/test_board_zobrist.py')
         expected = {(parent / 'conftest.py').as_posix() for parent in test_file.parents}
-        self.assertIn(test_file.as_posix(), ci_scope.BOARD_PATHS)
-        self.assertEqual({path for path in ci_scope.BOARD_PATHS if path.endswith('conftest.py')}, expected)
+        for path in (test_file.as_posix(), *expected):
+            self.assertTrue(in_board_scope(path), path)
+        self.assertLessEqual({path for path in ci_scope.BOARD_PATHS if path.endswith('conftest.py')}, expected)
+
+    def board_pytest_arguments(self):
+        steps = load('.github/workflows/python-board.yml')['jobs']['board']['steps']
+        runs = [command for step in steps for command in shell_commands(step.get('run', ''))
+                if command.startswith('python -m pytest ')]
+        self.assertEqual(len(runs), 1)
+        return shlex.split(runs[0])
+
+    def board_pytest_files(self):
+        return {word for word in self.board_pytest_arguments() if word.endswith('.py')}
+
+    def test_every_pytest_file_runs_in_the_board_job_or_needs_torch(self):
+        # A new file under python/tests, such as one from an upstream merge, fails here until it is put on one side.
+        # These are the file names pytest collects by default, in every folder.
+        found = {path.relative_to(ROOT / 'python').as_posix() for pattern in ('test_*.py', '*_test.py')
+                 for path in (ROOT / 'python/tests').rglob(pattern)}
+        run = self.board_pytest_files()
+        self.assertFalse(run & TORCH_TESTS)
+        self.assertEqual(run | TORCH_TESTS, found)
+        for name in TORCH_TESTS:
+            with self.subTest(file=name):
+                self.assertTrue(needs_torch(ROOT / 'python' / name),
+                                'It does not import torch at the top itself; run it in CI')
+
+    def test_board_deselects_exactly_the_named_tests(self):
+        # pytest deselects by prefix, so a longer name would be left out too, with the same count in the log.
+        words = self.board_pytest_arguments()
+        named = [words[i + 1] for i, word in enumerate(words) if word == '--deselect']
+        self.assertEqual(len(named), sum('--deselect' in word for word in words), 'Write --deselect <test>')
+        tests = {f'{name}::{node.name}' for name in self.board_pytest_files()
+                 for node in ast.parse((ROOT / 'python' / name).read_text(encoding='utf-8')).body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        self.assertEqual({test for test in tests if test.startswith(tuple(named))}, set(named))
+
+    def test_board_scope_covers_what_its_tests_import(self):
+        # Without a loaded file in BOARD_PATHS, a PR that changes only that file skips the job.
+        for name in sorted(self.board_pytest_files()):
+            for path in sorted(files_loaded_by(ROOT / 'python' / name, ROOT / 'python')):
+                source = path.relative_to(ROOT).as_posix()
+                with self.subTest(test=name, source=source):
+                    self.assertTrue(in_board_scope(source))
+
+    def test_loaded_files_follow_helpers_and_relative_imports(self):
+        files = {
+            'tests/test_a.py': 'import helper\n',
+            'tests/helper.py': 'try:\n    import product\nexcept ImportError: pass\n',
+            'product.py': 'def f():\n    import lazy\n', 'lazy.py': '',
+            'tests/pkg/__init__.py': '', 'tests/pkg/test_b.py': 'from .near import x\nfrom . import other\n',
+            'tests/pkg/near.py': 'from torch.nn import Module\n', 'tests/pkg/other.py': '',
+            'tests/test_c.py': 'from torch import nn\n', 'tests/test_d.py': 'import torch.nn\n',
+            'tests/test_e.py': 'try:\n    import torch\nexcept ImportError: pass\n',
+            'tests/test_f.py': 'try:\n    import fast\nexcept ImportError: pass\n', 'tests/fast.py': 'import torch\n',
+            'tests/test_g.py': 'import train\n', 'tests/train.py': '', 'train.py': 'import torch\n',
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            python = Path(temp)
+            for name, text in files.items():
+                (python / name).parent.mkdir(parents=True, exist_ok=True)
+                (python / name).write_text(text, encoding='utf-8')
+
+            def loaded(name):
+                return {path.relative_to(python).as_posix() for path in files_loaded_by(python / name, python)}
+            self.assertEqual(loaded('tests/test_a.py'), {'tests/test_a.py', 'tests/helper.py', 'product.py'})
+            self.assertEqual(loaded('tests/pkg/test_b.py'), {f'tests/pkg/{name}.py' for name in (
+                '__init__', 'test_b', 'near', 'other')})
+            self.assertEqual(loaded('tests/test_f.py'), {'tests/test_f.py', 'tests/fast.py'})
+            self.assertEqual(loaded('tests/test_g.py'), {'tests/test_g.py', 'tests/train.py', 'train.py'})
+            self.assertEqual({name for name in 'abcdefg' if needs_torch(next(python.rglob(f'test_{name}.py')))},
+                             {'c', 'd'})
 
     def test_ci_entrypoint_and_required_gate_cannot_silently_skip_checks(self):
         workflow = load('.github/workflows/ci.yml')
