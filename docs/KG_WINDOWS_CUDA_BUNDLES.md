@@ -130,8 +130,6 @@ avoids the GPU memory retained by per-batch graphs. The `using CUDA graphs for
 forward passes` startup message reports configuration; with the default on a
 compute capability 8.6 GPU, `not using CUDA graphs, off by default` appears
 instead.
-Set `cudaLogGraphReplay=true` to log each handle's first completed replay of a
-cached graph, including the NN server thread index and precision.
 
 `cudaMmaAttentionFP16Accum` defaults to `true`, as upstream does. The
 tensor-core attention kernel is upstream's. With `true` it accumulates the QK dot

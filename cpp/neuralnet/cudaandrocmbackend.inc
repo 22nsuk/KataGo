@@ -5994,7 +5994,6 @@ struct ComputeContext {
   // Auto = on, except on compute capability 8.6 GPUs (see cudaGraphsOnByDefault). Turn it off to
   // save the GPU memory that the graphs hold, or for debugging and benchmarking.
   enabled_t useCudaGraphsMode;
-  bool logGraphReplay;
   // Whether FP16 handles run the transformer QKV and FFN projections in INT8 (see cudaint8.h).
   // Off by default: faster, but slightly less accurate. Ignored by FP32 handles.
   bool useInt8;
@@ -6064,7 +6063,6 @@ ComputeContext* NeuralNet::createComputeContext(
     cfg.contains("cudaUseFusedFFN") ? cfg.getEnabled("cudaUseFusedFFN") : enabled_t::Auto;
   context->useCudaGraphsMode =
     cfg.contains("cudaUseCudaGraphs") ? cfg.getEnabled("cudaUseCudaGraphs") : enabled_t::Auto;
-  context->logGraphReplay = cfg.contains("cudaLogGraphReplay") && cfg.getBool("cudaLogGraphReplay");
   context->mmaAttentionFP16Accum =
     cfg.contains("cudaMmaAttentionFP16Accum") ? cfg.getBool("cudaMmaAttentionFP16Accum") : true;
   context->useInt8 =
@@ -6156,8 +6154,6 @@ struct ForwardGraphCache {
   // Set once at handle creation. Only FP16 handles use graphs. Graphs were also tried for FP32 on
   // CUDA and gave no speedup on the GPUs that normally run FP32, so FP32 was left without them.
   bool enabled = false;
-  // Nonnegative until this handle reports its first completed cached replay.
-  int threadToLogOnReplay = -1;
   static constexpr int MAX_CAPTURE_ATTEMPTS = 3;
   // Larger batch sizes always run uncaptured. A graph saves per-kernel launch overhead, which is
   // small at large batch sizes (measured 0-2% at 128 and 0-1% at 256 on CUDA GPUs from RTX 3060
@@ -6589,9 +6585,8 @@ ComputeHandle* NeuralNet::createComputeHandle(
   ComputeHandle* gpuHandle = new ComputeHandle(
     context,loadedModel,logger,gpuIdxForThisThread,prop.major,prop.minor,maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
   );
-  if(context->logGraphReplay && logger != NULL)
-    gpuHandle->graphCache.threadToLogOnReplay = serverThreadIdx;
-  // This startup message reports configuration, before any captures or replays.
+  // Graphs are captured lazily, one batch size at a time, so this is logged here at startup and
+  // not at the first capture. Only capture failures are logged later.
   if(logger != NULL && gpuHandle->graphCache.enabled)
     logger->write(
       "Cuda backend thread " + Global::intToString(serverThreadIdx) + ": using CUDA graphs for forward passes at batch sizes up to " +
@@ -6964,12 +6959,12 @@ void NeuralNet::freeInputBuffers(InputBuffers* inputBuffers) {
 
 
 template<class F>
-static bool runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaStream_t stream, F&& runDeviceForward) {
+static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaStream_t stream, F&& runDeviceForward) {
   CudaHandles* cudaHandles = gpuHandle->cudaHandles.get();
   ForwardGraphCache& gc = gpuHandle->graphCache;
   if(!gc.enabled || batchSize > ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE) {
     runDeviceForward();
-    return false;
+    return;
   }
   if((int)gc.execs.size() <= batchSize) {
     gc.execs.resize(batchSize + 1, nullptr);
@@ -6992,15 +6987,15 @@ static bool runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     if(gc.calls[batchSize] < 1)
       gc.calls[batchSize] = 1;
     runUncaptured();
-    return false;
+    return;
   }
   if(gc.execs[batchSize] != nullptr) {
     CUDA_ERR("getOutput graph launch", cudaGraphLaunch(gc.execs[batchSize], stream));
-    return true;
+    return;
   }
   if(gc.failedCaptures[batchSize] >= ForwardGraphCache::MAX_CAPTURE_ATTEMPTS || ++gc.calls[batchSize] < 2) {
     runUncaptured();
-    return false;
+    return;
   }
   auto giveUp = [&](const string& why) {
     (void)cudaGetLastError();
@@ -7026,7 +7021,7 @@ static bool runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
   if(!captureLock.owns_lock()) {
     gc.calls[batchSize] = 1;
     runUncaptured();
-    return false;
+    return;
   }
   size_t freeBytes = 0;
   size_t totalBytes = 0;
@@ -7044,11 +7039,11 @@ static bool runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
       );
     }
     runUncaptured();
-    return false;
+    return;
   }
   if(cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed) != cudaSuccess) {
     giveUp("begin capture");
-    return false;
+    return;
   }
   bool threw = false;
 #ifdef KATAGO_GPU_HIP
@@ -7082,7 +7077,7 @@ static bool runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     }
 #endif
     giveUp(threw ? "exception during capture" : tuningDuringCapture ? "GEMM tuning during capture" : cudaGetErrorString(endErr));
-    return false;
+    return;
   }
   cudaGraphExec_t exec = nullptr;
   // CUDA 12 replaced the error-node and log-buffer arguments with a flags argument.
@@ -7094,17 +7089,16 @@ static bool runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
   (void)cudaGraphDestroy(graph);
   if(instErr != cudaSuccess || exec == nullptr) {
     giveUp(string("instantiate: ") + cudaGetErrorString(instErr));
-    return false;
+    return;
   }
   // A failed first launch is treated like a failed capture rather than as a fatal error.
   cudaError_t launchErr = cudaGraphLaunch(exec, stream);
   if(launchErr != cudaSuccess) {
     (void)cudaGraphExecDestroy(exec);
     giveUp(string("first launch: ") + cudaGetErrorString(launchErr));
-    return false;
+    return;
   }
   gc.execs[batchSize] = exec;
-  return false;
 }
 
 void NeuralNet::getOutput(
@@ -7247,11 +7241,7 @@ void NeuralNet::getOutput(
   );
   };
 
-#ifdef KATAGO_GPU_CUDA
-  const bool replayedCachedGraph = runForwardMaybeGraph(gpuHandle, batchSize, stream, runDeviceForward);
-#else
   runForwardMaybeGraph(gpuHandle, batchSize, stream, runDeviceForward);
-#endif
 
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->policyPassResults, buffers->policyPassBuf, inputBuffers->singlePolicyPassResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->policyResults, buffers->policyBuf, inputBuffers->singlePolicyResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
@@ -7259,13 +7249,6 @@ void NeuralNet::getOutput(
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->scoreValueResults, buffers->scoreValueBuf, inputBuffers->singleScoreValueResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->ownershipResults, buffers->ownershipBuf, inputBuffers->singleOwnershipResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
   CUDA_ERR("getOutput",cudaStreamSynchronize(stream));
-#ifdef KATAGO_GPU_CUDA
-  if(replayedCachedGraph && gpuHandle->graphCache.threadToLogOnReplay >= 0) {
-    cudaHandles->logger->write("Cuda backend thread " + Global::intToString(gpuHandle->graphCache.threadToLogOnReplay) +
-                               ": replayed cached CUDA graph (" + (gpuHandle->usingFP16 ? "FP16)" : "FP32)"));
-    gpuHandle->graphCache.threadToLogOnReplay = -1;
-  }
-#endif
 
   assert(outputs.size() == batchSize);
 
