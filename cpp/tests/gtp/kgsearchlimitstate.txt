@@ -1,0 +1,18 @@
+# Preserve explicit default-valued search limits independently of the effective number.
+1 known_command kata-get-search-limit-state
+2 kata-set-param maxVisits 1125899906842624
+3 kata-get-search-limit-state maxVisits
+4 kata-set-param maxVisits
+5 kata-get-search-limit-state maxVisits
+6 kata-set-param maxPlayouts 1125899906842624
+7 kata-get-search-limit-state maxPlayouts
+8 kata-set-param maxPlayouts
+9 kata-get-search-limit-state maxPlayouts
+10 kata-set-param maxTime 1e20
+11 kata-get-search-limit-state maxTime
+12 kata-set-param maxTime
+13 kata-get-search-limit-state maxTime
+14 kata-get-search-limit-state
+15 kata-get-search-limit-state maxTime extra
+16 kata-get-search-limit-state ponderingEnabled
+17 quit
