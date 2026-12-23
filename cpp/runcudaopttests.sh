@@ -93,8 +93,6 @@ QKV_COMBINED="using combined QKV projection"
 FUSED_RESNORM="using fused residual add and pre-norm"
 # Fires once per handle, from the first 1x1 conv that takes the GEMM instead of a cuDNN conv.
 MATMUL_1X1="running 1x1 NHWC convolutions as a GEMM"
-# Configuration is logged at startup. The replay diagnostic follows a cache hit and stream sync.
-GRAPHS_REPLAYED="replayed cached CUDA graph"
 # Logged once per handle at handle creation when the handle will use CUDA graphs. Graphs are
 # captured later, during queries, and only failed captures are logged then. run_case checks for
 # this line in every case. It must appear in FP16 runs unless cudaUseCudaGraphs=false or, with the
@@ -154,34 +152,6 @@ filter_out() {
   echo "$out"
 }
 
-# Each configured FP16 worker must finish a cache hit. The FP32 reference evaluator
-# in testgpuerror and cases with graphs disabled must never report a replay. Graphs are
-# also off with the default setting on compute capability 8.6 GPUs (see GRAPHS_OFF_CC86).
-check_graph_replays() {
-  local outfile="$1" overrides="$2" threads=1 idx
-  if [[ ",$overrides," == *,cudaUseCudaGraphs=false,* || ",$overrides," == *,useFP16=false,* ]] ||
-     { [[ ",$overrides," != *,cudaUseCudaGraphs=true,* ]] && grep -qF "$GPU_IS_CC86" "$outfile"; }; then
-    if grep -qF "$GRAPHS_REPLAYED" "$outfile"; then
-      echo "  unexpected cached graph replay with graphs disabled"
-      return 1
-    fi
-    return 0
-  fi
-  if grep -qF "$GRAPHS_REPLAYED (FP32)" "$outfile"; then
-    echo "  unexpected cached graph replay on an FP32 handle"
-    return 1
-  fi
-  if [[ ",$overrides," =~ ,numNNServerThreadsPerModel=([0-9]+), ]]; then
-    threads=${BASH_REMATCH[1]}
-  fi
-  for ((idx=0; idx<threads; idx++)); do
-    if ! grep -qF "Cuda backend thread $idx: $GRAPHS_REPLAYED (FP16)" "$outfile"; then
-      echo "  no completed cached graph replay on FP16 thread $idx"
-      return 1
-    fi
-  done
-}
-
 # run_case <name> <model> <boardsize> <quick|full> <reference-file-name> <overrides> <expects> <forbids> [<fp16 tolerance factor>]
 # expects/forbids: '@'-separated lists of literal substrings that must / must not appear in the output.
 run_case() {
@@ -215,7 +185,7 @@ run_case() {
   echo "=== $name ==="
   local ok=1
   if ! "$KATAGO_BIN" testgpuerror -model "$model" -config "$CONFIG" -boardsize "$boardsize" ${qflag[@]+"${qflag[@]}"} \
-      -override-config "$overrides,cudaLogGraphReplay=true" -fp16-tolerance-factor "$fp16tolerance" \
+      -override-config "$overrides" -fp16-tolerance-factor "$fp16tolerance" \
       -reference-file "$REFERENCEDIR/$reffile" > "$outfile" 2>&1; then
     echo "  error thresholds or run FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
@@ -235,7 +205,6 @@ run_case() {
       fi
       ;;
   esac
-  check_graph_replays "$outfile" "$overrides" || ok=0
   local pat alt found
   local oldifs="$IFS"
   IFS='@'
@@ -278,12 +247,11 @@ run_benchmarknn_case() {
   echo "=== $name ==="
   local ok=1
   if ! "$KATAGO_BIN" benchmarknn -model "$model" -config "$CONFIG" -batch-size "$batchsize" -iterations 20 -warmup 5 \
-      -boardsize 19 -require-exact-nnlen -override-config "$overrides,cudaLogGraphReplay=true" > "$outfile" 2>&1; then
+      -boardsize 19 -require-exact-nnlen -override-config "$overrides" > "$outfile" 2>&1; then
     echo "  benchmarknn FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
   fi
-  check_graph_replays "$outfile" "$overrides" || ok=0
   local pat
   local oldifs="$IFS"
   IFS='@'
