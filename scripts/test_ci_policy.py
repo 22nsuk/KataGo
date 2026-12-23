@@ -4,6 +4,7 @@ PyYAML is pinned in the lightweight plan job. BaseLoader avoids YAML 1.1 treatin
 GitHub's `on` key as a boolean. This is not a replacement for actionlint or CI.
 """
 import ast
+from fnmatch import fnmatchcase
 import importlib.util
 import os
 from pathlib import Path
@@ -19,6 +20,12 @@ import ci_gate
 import ci_scope
 
 ROOT = Path(__file__).resolve().parents[1]
+# Files in python/tests that import torch at the top, which CI does not install. They run only by hand.
+TORCH_TESTS = {
+    'test_ddp_training_paths.py', 'test_export_attention_bound.py', 'test_export_attention_pv.py',
+    'test_export_prune_dead_ffn.py', 'test_floored_weight_decay.py', 'test_fused_kernels.py',
+    'test_muon_state_loading.py',
+}
 
 
 def load(path):
@@ -119,6 +126,45 @@ class PolicyTests(unittest.TestCase):
         expected = {(parent / 'conftest.py').as_posix() for parent in test_file.parents}
         self.assertIn(test_file.as_posix(), ci_scope.BOARD_PATHS)
         self.assertEqual({path for path in ci_scope.BOARD_PATHS if path.endswith('conftest.py')}, expected)
+
+    def board_pytest_files(self):
+        steps = load('.github/workflows/python-board.yml')['jobs']['board']['steps']
+        runs = [command for step in steps for command in shell_commands(step.get('run', ''))
+                if command.startswith('python -m pytest ')]
+        self.assertEqual(len(runs), 1)
+        return {Path(word).name for word in shlex.split(runs[0]) if re.fullmatch(r'tests/test_\w+\.py', word)}
+
+    def test_every_pytest_file_runs_in_the_board_job_or_needs_torch(self):
+        # A new file in python/tests, such as one from an upstream merge, fails here until it is put on one side.
+        run = self.board_pytest_files()
+        self.assertFalse(run & TORCH_TESTS)
+        self.assertEqual(run | TORCH_TESTS, {path.name for path in (ROOT / 'python/tests').glob('test_*.py')})
+        for name in TORCH_TESTS:
+            with self.subTest(file=name):
+                body = ast.parse((ROOT / 'python/tests' / name).read_text(encoding='utf-8')).body
+                self.assertIn('torch', {alias.name for node in body if isinstance(node, ast.Import)
+                                        for alias in node.names}, 'It no longer needs torch at import; run it in CI')
+
+    def test_board_scope_covers_what_its_tests_import(self):
+        # Top-level imports only. Without the imported file in BOARD_PATHS, a PR that changes it skips the job.
+        for name in self.board_pytest_files():
+            path = f'python/tests/{name}'
+            sources = {path}
+            for node in ast.parse((ROOT / path).read_text(encoding='utf-8')).body:
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    modules = [node.module, *(f'{node.module}.{alias.name}' for alias in node.names)]
+                else:
+                    continue
+                for module in modules:
+                    parts = module.split('.')
+                    sources.add('python/' + '/'.join(parts) + '.py')
+                    sources.update('python/' + '/'.join(parts[:i]) + '/__init__.py' for i in range(1, len(parts) + 1))
+            for source in sorted(sources):
+                if (ROOT / source).is_file():
+                    with self.subTest(test=name, source=source):
+                        self.assertTrue(any(fnmatchcase(source, pattern) for pattern in ci_scope.BOARD_PATHS))
 
     def test_ci_entrypoint_and_required_gate_cannot_silently_skip_checks(self):
         workflow = load('.github/workflows/ci.yml')

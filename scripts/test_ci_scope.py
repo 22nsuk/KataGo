@@ -65,6 +65,10 @@ class ScopeTests(unittest.TestCase):
                      'python/genrandomposes.py', 'python/genclumpyposes.py', 'python/query_analysis_engine_example.py',
                      'python/tests/test_position_generators.py', 'python/tests/test_analysis_client.py',
                      'python/tests/test_startposrules.py',
+                     'python/katago/train/__init__.py', 'python/katago/train/perf_config.py',
+                     'python/tests/test_perf_config.py', 'python/katago/utils/__init__.py',
+                     'python/katago/utils/training_data_generator.py', 'python/tests/test_training_data_generator.py',
+                     'python/tune_training_perf.py', 'python/tests/test_tune_training_perf.py',
                      'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
                      'pytest.ini', 'python/pytest.ini'):
             with self.subTest(path=name):
@@ -73,6 +77,10 @@ class ScopeTests(unittest.TestCase):
                 head = self.commit()
                 for event in ('pull_request', 'push'):
                     self.assertTrue(self.selected_checks(head, event)['board'])
+
+    def test_training_code_that_only_torch_tests_import_does_not_select_board(self):
+        self.write('python/katago/train/model_pytorch.py', '# changed\n')
+        self.assertFalse(self.selected_checks(self.commit())['board'])
 
     def test_unrelated_test_hook_does_not_select_board(self):
         self.write('python/unrelated/conftest.py', '# unrelated\n')

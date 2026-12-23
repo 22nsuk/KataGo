@@ -18,7 +18,7 @@
 | Training data ThreadSanitizer | 학습 데이터 변환·탐색 초기화·관련 테스트 모델·빌드 및 캐시 설정 경로가 바뀐 PR에서 별도 실행합니다. | Linux Eigen TSan 빌드로 다수 worker의 지연 Search 초기화를 검사합니다. `workflow_dispatch`로도 실행할 수 있으며 `ci-required`에는 포함하지 않습니다. [검사 방법](KG_TRAINING_DATA.md#회귀검사) |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
 | Windows CUDA source bundles | C++·번들 스크립트·잠금 파일·CI 설정 변경 PR에서 CI가 호출합니다. | CUDA 12·13 프로필을 모두 빌드·검사합니다. `master` push는 중복 번들을 만들지 않으며, 릴리스 소스 검증은 별도로 수동 실행합니다. |
-| Python board regressions | 바둑판 코드, 국면 생성기와 분석 요청 헬퍼, 관련 테스트, `python/katago/__init__.py`, 상위 conftest, pytest 설정 또는 CI 설정이 바뀐 PR와 `master` push에서 실행합니다. | Python 3.12에서 Board 해시·캡처 undo, 두 생성기의 출력과 분석 요청 좌표, 분석 클라이언트의 EOF·예외 처리와 프로세스 정리를 검사합니다. |
+| Python board regressions | 바둑판 코드, 국면 생성기와 분석 요청 헬퍼, 학습 성능 설정(`perf_config.py`, `tune_training_perf.py`)과 학습 데이터 파일 선택(`training_data_generator.py`), 관련 테스트, `python/katago/__init__.py`, 상위 conftest, pytest 설정 또는 CI 설정이 바뀐 PR와 `master` push에서 실행합니다. | Python 3.12에서 Board 해시·캡처 undo, 두 생성기의 출력과 분석 요청 좌표, 분석 클라이언트의 EOF·예외 처리와 프로세스 정리, 학습 성능 설정과 튜닝의 판정 함수, 학습 데이터 파일의 재시작·재섞기 순서를 검사합니다. `torch`는 설치하지 않으며, 그래서 빼는 테스트는 [검증과 효과 측정](#검증과-효과-측정)에 적습니다. |
 
 문서 전용 판정은 루트의 Markdown, `docs/`의 Markdown, `LICENSE`, `CONTRIBUTORS`로
 한정합니다. 코드 삭제·코드에서 문서로의 이름 변경·알 수 없는 파일은 빌드를 유지합니다.
@@ -263,6 +263,24 @@ Root 검사 job은 `python/test_*.py`를 이름으로 찾아 모두 실행합니
 남깁니다. 새 테스트는 워크플로에 단계를 더하지 않아도 실행됩니다. 둘 중 어느 쪽인지 알 수 없는 파일이
 있거나 찾은 테스트가 없으면 실패하며, 한 파일이 실패해도 나머지를 끝까지 실행한 뒤 실패를 모아 보고합니다.
 어떤 파일이 어떻게 실행되는지는 `python3 python/kg_python_tests.py --list`로 확인합니다.
+
+그 가운데 `python/test_katago_names.py`는 `python/` 아래 파일이 `katago.*` 모듈에서 가져오거나 부르는 이름이
+그 모듈에 실제로 있는지 소스만 읽어 대조합니다. 업스트림이 지운 함수를 포크 파일이 계속 부르는 경우를
+`torch` 없이 잡습니다. 판단할 수 없는 이름은 실패로 처리하지 않으며, 무엇을 검사하지 않는지는 파일의 설명에
+있습니다. 이름이 있는지만 보므로 인자나 동작이 바뀐 것은 잡지 못합니다.
+
+`python/tests`의 pytest 파일은 위와 달리 `python-board.yml`에 이름을 적어야 실행됩니다. CI에는 `torch`가 없어
+다음은 실행하지 않습니다. 관련 코드를 바꾸면 `torch`와 `triton`이 있는 환경에서 `python/` 폴더의 `pytest`로 직접 돌립니다.
+
+- 파일 첫머리에서 `torch`를 가져오는 7개: `test_ddp_training_paths.py`, `test_export_attention_bound.py`,
+  `test_export_attention_pv.py`, `test_export_prune_dead_ffn.py`, `test_floored_weight_decay.py`,
+  `test_fused_kernels.py`, `test_muon_state_loading.py`
+- `test_perf_config.py`의 테스트 5개: 유효한 성능 설정을 읽으면 `perf_config.py`가 `torch`를 가져옵니다.
+  워크플로가 `--deselect`로 이름을 들어 빼므로 로그에 `5 deselected`로 남습니다.
+
+`scripts/test_ci_policy.py`는 모든 파일이 실행 목록이나 `torch` 목록 가운데 한쪽에 있는지, 실행하는 테스트가
+첫머리에서 가져오는 파일이 `scripts/ci_scope.py`의 `BOARD_PATHS`에 있는지 확인합니다. 업스트림 병합으로 새 파일이
+들어오면 어느 쪽인지 정할 때까지 실패합니다.
 
 NN 초기화 회귀는 실제 Eigen 모델로 `benchmarknn`의 NN 작업 스레드 1개·4개를 실행해
 준비 완료와 측정 시작 장벽을 통과하는지 확인합니다. 이어 같은 `benchmark` 프로세스에서
