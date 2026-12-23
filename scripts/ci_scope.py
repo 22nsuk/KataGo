@@ -16,15 +16,12 @@ from typing import Iterable
 
 
 BOARD_PATHS = (
-    'python/katago/__init__.py', 'python/katago/game/**', 'python/tests/test_board_zobrist.py',
+    'python/tests/**', 'python/katago/__init__.py', 'python/katago/game/**',
     'python/genrandomposes.py', 'python/genclumpyposes.py', 'python/query_analysis_engine_example.py',
-    'python/tests/test_position_generators.py', 'python/tests/test_analysis_client.py',
-    'python/tests/test_startposrules.py',
-    'python/katago/train/__init__.py', 'python/katago/train/perf_config.py', 'python/tests/test_perf_config.py',
+    'python/katago/train/__init__.py', 'python/katago/train/perf_config.py',
     'python/katago/utils/__init__.py', 'python/katago/utils/training_data_generator.py',
-    'python/tests/test_training_data_generator.py',
-    'python/tune_training_perf.py', 'python/tests/test_tune_training_perf.py',
-    'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
+    'python/tune_training_perf.py',
+    'conftest.py', 'python/conftest.py',
     'pytest.ini', 'python/pytest.ini',
 )
 CUDA_PATHS = (

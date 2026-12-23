@@ -69,6 +69,7 @@ class ScopeTests(unittest.TestCase):
                      'python/tests/test_perf_config.py', 'python/katago/utils/__init__.py',
                      'python/katago/utils/training_data_generator.py', 'python/tests/test_training_data_generator.py',
                      'python/tune_training_perf.py', 'python/tests/test_tune_training_perf.py',
+                     'python/tests/board_helper.py', 'python/tests/train/helpers.py',
                      'conftest.py', 'python/conftest.py', 'python/tests/conftest.py',
                      'pytest.ini', 'python/pytest.ini'):
             with self.subTest(path=name):
