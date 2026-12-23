@@ -35,10 +35,10 @@ jobs:
             # Count a job's own success, not a run in which it was skipped, and only on this branch:
             # a run on a tag or another branch at the same commit uploads no artifact for master.
             runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-macos.yml/runs?branch=$GITHUB_REF_NAME&head_sha=$GITHUB_SHA&per_page=100" \
-              --jq '.workflow_runs[].id')
+              --paginate --jq '.workflow_runs[].id')
             for run in $runs; do
               passed+=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
-                --jq '.jobs[] | select(.conclusion == "success") | .name')$'\n'
+                --paginate --jq '.jobs[] | select(.conclusion == "success") | .name')$'\n'
             done
           fi
           for job in build-macos build-macos-metal; do

@@ -349,6 +349,7 @@ class PolicyTests(unittest.TestCase):
         script = plan['steps'][0]['run']
         # Answers as GitHub does after --jq: the runs on master at this commit, then the names of the
         # jobs that passed in each. RUNS and JOBS_<run id> set the answers; "fail" is an API error.
+        # Without --paginate only the first 100 lines come back, as from a page of 100.
         gh = r"""#!/bin/bash
 case "$2" in
   *"/workflows/build-macos.yml/runs?branch=master&head_sha=$GITHUB_SHA&"*) answer=$RUNS ;;
@@ -356,6 +357,7 @@ case "$2" in
   *) answer=fail ;;
 esac
 [ "$answer" != fail ] || exit 1
+[[ " $* " == *" --paginate "* ]] || answer=$(head -n 100 <<< "$answer")
 printf '%s' "$answer"
 """
         both = 'build-macos=%s\nbuild-macos-metal=%s\n'
@@ -366,6 +368,8 @@ printf '%s' "$answer"
                 ('schedule', {'RUNS': '1', 'JOBS_1': 'plan\nbuild-macos'}, both % ('false', 'true')),
                 ('schedule', {'RUNS': '1', 'JOBS_1': 'plan\nbuild-macos-metal'}, both % ('true', 'false')),
                 ('schedule', {'RUNS': '2\n1', 'JOBS_1': 'plan\nbuild-macos', 'JOBS_2': 'plan\nbuild-macos-metal'},
+                 both % ('false', 'false')),
+                ('schedule', {'RUNS': '\n'.join(map(str, range(101, 0, -1))), 'JOBS_1': 'build-macos\nbuild-macos-metal'},
                  both % ('false', 'false')),
                 ('schedule', {'RUNS': 'fail'}, None),
                 ('schedule', {'RUNS': '2\n1', 'JOBS_1': 'plan', 'JOBS_2': 'fail'}, None),
