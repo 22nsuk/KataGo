@@ -85,7 +85,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(ci_gate.SELECTED_BY['general'], 'native')
 
     def test_macos_results_are_not_a_gate_input(self):
-        # Needing the macOS jobs would make ci-required wait for a runner GitHub may never assign.
+        # macOS runs apart from CI: ci-required would wait for a runner GitHub may never assign.
         self.assertFalse(any('macos' in job for job in ci_gate.SELECTED_BY))
         for result in ('success', 'failure', 'cancelled'):
             with self.subTest(result=result):

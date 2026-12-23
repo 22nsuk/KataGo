@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Decide ci-required from the results of the jobs it needs.
 
-macOS builds are not among them: GitHub sometimes assigns no macOS runner for a whole run,
-so their checks report on their own and a release confirms them (docs/KG_CI.md).
+macOS builds are not among them: GitHub often assigns no macOS runner, so build-macos.yml checks
+master once a day apart from CI, and a release confirms its result (docs/KG_CI.md).
 ONNX validation is suspended. Its workflow only reports that, and that report never counts
 as validation.
 """
@@ -14,8 +14,8 @@ import sys
 
 # Each required job, and the plan output that selects it.
 SELECTED_BY = {'general': 'native', 'engine': 'native', 'onnx': 'onnx', 'cuda': 'cuda', 'board': 'board'}
-MACOS_NOTE = ('macOS builds are not required here. Their own checks report the result, '
-              'and a release confirms them (docs/KG_CI.md).')
+MACOS_NOTE = ('macOS builds are not part of CI. A separate workflow checks master once a day, '
+              'and a release confirms its result (docs/KG_CI.md).')
 
 
 def validate(needs: dict) -> str:
