@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | CI | 모든 `master` 대상 PR와 `master` push | `plan` job이 CI 정책 테스트를 실행하고 변경 범위를 한 번 계산합니다. 그 결과로 아래 재사용 워크플로를 호출한 뒤, 항상 `ci-required`로 결과를 집계합니다. 수동 실행은 모든 검사를 선택하며, ONNX는 중단 보고로 통과합니다. |
 | Build and Test | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Linux·Windows의 OpenCL·ROCm 4개 빌드와 `runtests`를 실행합니다. GPU 실기 승인이 아닙니다. |
-| Build and Test (macOS) | 매일 네 번까지 `master`에서 예약 실행합니다. 이미 성공한 커밋은 건너뜁니다. CI는 호출하지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. macOS 코드를 바꾸는 PR과 릴리스 소스 확인에는 수동으로 실행합니다. |
+| Build and Test (macOS) | 매일 네 번까지 `master`에서 예약 실행합니다. `master`에서 이미 성공한 커밋은 건너뜁니다. CI는 호출하지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. macOS 코드를 바꾸는 PR과 릴리스 소스 확인에는 수동으로 실행합니다. |
 | Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, GPU와 무관한 기대 출력(`runOutputTests.txt`, `bookhtml/`)과 포크 fixture의 커밋본 비교([기대 출력](KG_EXPECTED_OUTPUTS.md)), [로컬 테스트 실행기](KG_LOCAL_TESTS.md)가 테스트 스크립트에서 읽는 단위 확인(katago 없이), 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
 | Training data ThreadSanitizer | 학습 데이터 변환·탐색 초기화·관련 테스트 모델·빌드 및 캐시 설정 경로가 바뀐 PR에서 별도 실행합니다. | Linux Eigen TSan 빌드로 다수 worker의 지연 Search 초기화를 검사합니다. `workflow_dispatch`로도 실행할 수 있으며 `ci-required`에는 포함하지 않습니다. [검사 방법](KG_TRAINING_DATA.md#회귀검사) |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
@@ -83,18 +83,37 @@ GitHub의 macOS arm64 러너가 자주 모자라, 배정받지 못한 job이 약
 
 그래서 macOS 두 job은 `build-macos.yml`에서 따로 실행하고, PR과 `master` push는 시작하지 않습니다.
 
-- 매일 11:37, 13:07, 14:37, 16:07(한국 시간)에 `master`의 최신 커밋을 검사합니다. 그 커밋에서 이미
-  성공한 job은 건너뜁니다. 실패나 취소 뒤에는 다음 시각에 다시 시도하며, 하루 네 번을 넘지 않습니다.
+- 매일 11:37, 13:07, 14:37, 16:07(한국 시간)에 `master`의 최신 커밋을 검사합니다. 그 커밋으로
+  `master`에서 이미 성공한 job은 건너뜁니다. 태그나 다른 브랜치에서 수동으로 성공한 것은 세지 않습니다.
+  그 실행은 `master`용 산출물과 캐시를 만들지 않기 때문입니다. 실패나 취소 뒤에는 다음 시각에 다시 시도하며, 하루 네 번을 넘지 않습니다.
   뒤의 시도가 성공했더라도 앞의 실제 빌드·시험 실패는 먼저 진단합니다.
 - 실패하거나 취소된 실행은 이 워크플로에 실패로 남습니다. 성공으로 바꾸거나 숨기지 않습니다.
 - macOS 코드(`cpp/neuralnet/metal*`, `cpp/external/katagocoreml`, `cpp/CMakeLists.txt` 등)를 바꾸는
-  PR은 병합 전에 그 브랜치에서 수동으로 실행합니다.
-  `gh workflow run build-macos.yml --repo 22nsuk/KataGo --ref <브랜치>`
+  PR은 병합 전에 PR head에서 수동으로 실행합니다. `--ref`는 이 저장소의 브랜치와 태그만 찾습니다.
+  포크 PR의 브랜치 이름을 그대로 넣으면 실행되지 않거나, 이름이 같은 이 저장소의 브랜치(예: `master`)를
+  검사합니다. 포크 PR은 변경을 먼저 검토하고, head 커밋을 이 저장소의 임시 브랜치로 올려 실행합니다.
+
+  ```sh
+  gh pr view <번호> --repo 22nsuk/KataGo --json isCrossRepository,headRefName,headRefOid
+  # isCrossRepository가 false일 때 (이 저장소의 브랜치)
+  gh workflow run build-macos.yml --repo 22nsuk/KataGo --ref <headRefName>
+  # isCrossRepository가 true일 때 (포크 PR)
+  git fetch https://github.com/22nsuk/KataGo.git refs/pull/<번호>/head
+  git push https://github.com/22nsuk/KataGo.git <headRefOid>:refs/heads/macos-check/pr-<번호>
+  gh workflow run build-macos.yml --repo 22nsuk/KataGo --ref macos-check/pr-<번호>
+  # 실행이 끝난 뒤
+  gh api "repos/22nsuk/KataGo/commits/<headRefOid>/check-runs?filter=all&per_page=100" --paginate \
+    --jq '.check_runs[] | select(.name == "build-macos" or .name == "build-macos-metal") | [.name, .conclusion, .head_sha, .html_url] | @tsv'
+  ```
+
+  마지막 명령은 그 커밋에서 실행된 결과만 보여 줍니다. `build-macos`와 `build-macos-metal`이 모두 있고
+  `success`여야 PR head를 검증한 것입니다. PR에 새 커밋이 올라오면 다시 실행합니다. 임시 브랜치는 확인한
+  뒤 지웁니다. 체크 결과는 커밋에 남습니다.
 
 대가는 macOS에서만 나는 회귀가 병합 뒤에 드러난다는 점입니다. 러너 부족이 이어지면 하루를 넘길 수
 있습니다. 릴리스 전에 macOS 결과를 확인해 보완합니다(아래 "릴리스 소스와 검증 대상").
 `scripts/test_ci_policy.py`는 macOS 러너를 쓰는 job이 `build-macos.yml`에만 있고 CI가 이 워크플로를
-호출하지 않는지, 예약 실행이 이미 성공한 job만 건너뛰는지 검사합니다.
+호출하지 않는지, 예약 실행이 `master`에서 이미 성공한 job만 건너뛰는지 검사합니다.
 
 ### pr-risk-gate 자동 병합 (시험)
 

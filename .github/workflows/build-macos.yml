@@ -3,7 +3,7 @@ name: Build and Test (macOS)
 # GitHub often has no free macOS runner and cancels the job after about 15 minutes, so CI does not
 # call this (docs/KG_CI.md). It checks master once a day instead. The four slots are at 11:37,
 # 13:07, 14:37 and 16:07 KST, when a runner was most often free; a slot runs only the jobs that have
-# not passed on the same commit yet. Start it by hand on a branch that changes macOS code, or on a
+# not passed on master at the same commit yet. Start it by hand on a branch that changes macOS code, or on a
 # commit to release.
 
 on:
@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      checks: read
+      actions: read
     outputs:
       build-macos: ${{ steps.evidence.outputs.build-macos }}
       build-macos-metal: ${{ steps.evidence.outputs.build-macos-metal }}
@@ -30,16 +30,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          passed=
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # Count a job's own success, not a run in which it was skipped, and only on this branch:
+            # a run on a tag or another branch at the same commit uploads no artifact for master.
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build-macos.yml/runs?branch=$GITHUB_REF_NAME&head_sha=$GITHUB_SHA&per_page=100" \
+              --jq '.workflow_runs[].id')
+            for run in $runs; do
+              passed+=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100" \
+                --jq '.jobs[] | select(.conclusion == "success") | .name')$'\n'
+            done
+          fi
           for job in build-macos build-macos-metal; do
             needed=true
-            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-              # Only the job's own success counts, not a run in which it was skipped.
-              passed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$job&filter=all&per_page=100" \
-                --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length')
-              if [ "$passed" -gt 0 ]; then
-                needed=false
-                echo "$job already passed on $GITHUB_SHA."
-              fi
+            if grep -Fxq "$job" <<< "$passed"; then
+              needed=false
+              echo "$job already passed on $GITHUB_REF_NAME at $GITHUB_SHA."
             fi
             echo "$job=$needed" >> "$GITHUB_OUTPUT"
           done

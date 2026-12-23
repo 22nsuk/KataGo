@@ -210,33 +210,46 @@ class PolicyTests(unittest.TestCase):
                     self.assertNotIn('if', test_steps[0])
 
     @unittest.skipIf(os.name == 'nt', 'the plan job runs on Linux')
-    def test_macos_schedule_skips_only_the_jobs_that_passed_on_the_commit(self):
+    def test_macos_schedule_skips_only_the_jobs_that_passed_on_master_at_the_commit(self):
         plan = load('.github/workflows/build-macos.yml')['jobs']['plan']
-        self.assertEqual(plan['permissions'], {'checks': 'read'})
+        self.assertEqual(plan['permissions'], {'actions': 'read'})
         script = plan['steps'][0]['run']
-        self.assertIn('check_name=$job&filter=all', script)
-        # Prints the count that the query's --jq filter leaves; "fail" stands for an API error.
-        gh = ('#!/bin/sh\ncase "$2" in *check_name=build-macos-metal\\&*) n=$METAL;; *) n=$OPENCL;; esac\n'
-              '[ "$n" = fail ] && exit 1\necho "$n"\n')
-        for event, opencl, metal, expected in (
-                ('schedule', '0', '0', 'build-macos=true\nbuild-macos-metal=true\n'),
-                ('schedule', '1', '0', 'build-macos=false\nbuild-macos-metal=true\n'),
-                ('schedule', '0', '2', 'build-macos=true\nbuild-macos-metal=false\n'),
-                ('schedule', 'fail', '0', None),
-                ('workflow_dispatch', '1', '1', 'build-macos=true\nbuild-macos-metal=true\n')):
-            with self.subTest(event=event, opencl=opencl, metal=metal), tempfile.TemporaryDirectory() as directory:
+        # Answers as GitHub does after --jq: the runs on master at this commit, then the names of the
+        # jobs that passed in each. RUNS and JOBS_<run id> set the answers; "fail" is an API error.
+        gh = r"""#!/bin/bash
+case "$2" in
+  *"/workflows/build-macos.yml/runs?branch=master&head_sha=$GITHUB_SHA&"*) answer=$RUNS ;;
+  */actions/runs/*/jobs\?filter=all*) run=${2#*/actions/runs/}; name=JOBS_${run%%/*}; answer=${!name} ;;
+  *) answer=fail ;;
+esac
+[ "$answer" != fail ] || exit 1
+printf '%s' "$answer"
+"""
+        both = 'build-macos=%s\nbuild-macos-metal=%s\n'
+        for event, answers, expected in (
+                # Also when a tag or another branch passed at this commit: that is no run on master.
+                ('schedule', {'RUNS': ''}, both % ('true', 'true')),
+                ('schedule', {'RUNS': '1', 'JOBS_1': 'plan'}, both % ('true', 'true')),
+                ('schedule', {'RUNS': '1', 'JOBS_1': 'plan\nbuild-macos'}, both % ('false', 'true')),
+                ('schedule', {'RUNS': '1', 'JOBS_1': 'plan\nbuild-macos-metal'}, both % ('true', 'false')),
+                ('schedule', {'RUNS': '2\n1', 'JOBS_1': 'plan\nbuild-macos', 'JOBS_2': 'plan\nbuild-macos-metal'},
+                 both % ('false', 'false')),
+                ('schedule', {'RUNS': 'fail'}, None),
+                ('schedule', {'RUNS': '2\n1', 'JOBS_1': 'plan', 'JOBS_2': 'fail'}, None),
+                ('workflow_dispatch', {'RUNS': '1', 'JOBS_1': 'build-macos\nbuild-macos-metal'},
+                 both % ('true', 'true'))):
+            with self.subTest(event=event, answers=answers), tempfile.TemporaryDirectory() as directory:
                 fake, output = Path(directory, 'gh'), Path(directory, 'output')
                 fake.write_text(gh)
                 fake.chmod(0o755)
                 output.touch()
                 result = subprocess.run(
                     ['bash', '-e', '-c', script], capture_output=True, text=True, timeout=30,
-                    env={**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'],
-                         'OPENCL': opencl, 'METAL': metal, 'GITHUB_EVENT_NAME': event,
-                         'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_SHA': 'a' * 40, 'GITHUB_OUTPUT': str(output)})
+                    env={**os.environ, **answers, 'PATH': directory + os.pathsep + os.environ['PATH'],
+                         'GITHUB_EVENT_NAME': event, 'GITHUB_REPOSITORY': 'owner/repo', 'GITHUB_REF_NAME': 'master',
+                         'GITHUB_SHA': 'a' * 40, 'GITHUB_OUTPUT': str(output)})
                 self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
-                if expected is not None:
-                    self.assertEqual(output.read_text(), expected)
+                self.assertEqual(output.read_text(), expected or '')
 
     def test_windows_rocm_version_failure_cannot_be_overwritten_by_runtests(self):
         job = load('.github/workflows/build.yml')['jobs']['build-windows-rocm']
