@@ -12,7 +12,7 @@ Not checked, and never reported as missing:
 - a local name that the same file also binds to something else (a parameter, a variable, another import)
 - a module reached through another variable (`m = modelconfigs`), getattr, or a string such as a mock.patch target
 - a name that some file assigns onto the module (`module.name = ...`)
-- imports inside a `try` that has an `except`
+- imports in the body or a handler of a `try` that has an `except`, and later uses of a module missing there
 
 A name that another file adds with `setattr(module, "name", ...)` is not seen either, and would be reported.
 A name bound only under a module-level `if`, `try` or loop counts as existing. Attributes of classes and objects,
@@ -104,7 +104,8 @@ def check(python):
     for path, tree in trees.items():
         package = list(path.parent.parts)
         guarded = {id(inner) for node in ast.walk(tree) if isinstance(node, ast.Try) and node.handlers
-                   for statement in node.body for inner in ast.walk(statement)}
+                   for statement in [*node.body, *node.handlers] for inner in ast.walk(statement)}
+        optional = set()  # missing modules, and their missing parents, that a guarded import names
         meanings = {}  # local name -> what the file binds it to: katago modules, or None for anything else
         for node in ast.walk(tree):
             for name in bound_names(node):
@@ -113,8 +114,12 @@ def check(python):
                 for alias in node.names:
                     target = alias.name if alias.asname else alias.name.split(".")[0]
                     meanings.setdefault(alias.asname or target, set()).add(target if is_katago(target) else None)
-                    if is_katago(alias.name) and alias.name not in modules and id(node) not in guarded:
-                        uses.append((path, node.lineno, *alias.name.rpartition(".")[::2]))
+                    if is_katago(alias.name) and alias.name not in modules:
+                        if id(node) in guarded:
+                            parts = alias.name.split(".")
+                            optional.update(".".join(parts[:i + 1]) for i in range(len(parts)))
+                        else:
+                            uses.append((path, node.lineno, *alias.name.rpartition(".")[::2]))
             elif isinstance(node, ast.ImportFrom):
                 source = import_source(node, package) or ""
                 for alias in node.names:
@@ -128,6 +133,8 @@ def check(python):
             if len(found) != 1 or None in found:
                 continue
             module = ".".join([*found, *chain[1:-1]])
+            if f"{module}.{chain[-1]}" in optional:
+                continue
             if module in modules and isinstance(node.ctx, ast.Load):
                 uses.append((path, node.lineno, module, chain[-1]))
             elif module in modules:
@@ -170,6 +177,9 @@ class KatagoNamesTest(unittest.TestCase):
                 self.assertEqual([entry.split()[1] for entry in missing], ["katago.a.gone"])
         _, missing = self.check_files({**module, "katago/b.py": "from . import a\na.gone"})
         self.assertEqual(missing, ["python/katago/b.py:2 katago.a.gone"])
+        guarded = "try:\n    import katago.a\nexcept ImportError:\n    pass\nkatago.a.gone"
+        _, missing = self.check_files({**module, "use.py": guarded})
+        self.assertEqual(missing, ["python/use.py:5 katago.a.gone"])
         _, missing = self.check_files({**module, "use.py": "import katago.old"})
         self.assertEqual(missing, ["python/use.py:1 katago.old"])
 
@@ -182,6 +192,9 @@ class KatagoNamesTest(unittest.TestCase):
             (plain, "from katago import a\ndef f(a):\n    return a.gone"),
             (plain, "from katago import a\na.gone = 1\na.gone"),
             (plain, "try:\n    from katago.a import gone\nexcept ImportError:\n    gone = None"),
+            (plain, "try:\n    import katago.old\nexcept ImportError:\n    pass\nelse:\n    katago.old.run()"),
+            (plain, "try:\n    import katago.old.b\nexcept ImportError:\n    pass\nelse:\n    katago.old.b.run()"),
+            (plain, "try:\n    import katago.a as m\nexcept ImportError:\n    import katago.old as m"),
         ):
             with self.subTest(source=source, use=use):
                 files = {"katago/__init__.py": "", "katago/a.py": source, "use.py": use}

@@ -279,8 +279,9 @@ Root 검사 job은 `python/test_*.py`를 이름으로 찾아 모두 실행합니
   워크플로가 `--deselect`로 이름을 들어 빼므로 로그에 `5 deselected`로 남습니다.
 
 `scripts/test_ci_policy.py`는 모든 파일이 실행 목록이나 `torch` 목록 가운데 한쪽에 있는지, 실행하는 테스트가
-첫머리에서 가져오는 파일이 `scripts/ci_scope.py`의 `BOARD_PATHS`에 있는지 확인합니다. 업스트림 병합으로 새 파일이
-들어오면 어느 쪽인지 정할 때까지 실패합니다.
+첫머리에서 가져오는 파일이 `scripts/ci_scope.py`의 `BOARD_PATHS`에 있는지, `--deselect`가 이름을 적은 테스트만
+빼는지(접두사로 맞춤) 확인합니다. 파일은 하위 폴더까지 pytest의 기본 이름 규칙(`test_*.py`, `*_test.py`)으로
+찾습니다. 업스트림 병합으로 새 파일이 들어오면 어느 쪽인지 정할 때까지 실패합니다.
 
 NN 초기화 회귀는 실제 Eigen 모델로 `benchmarknn`의 NN 작업 스레드 1개·4개를 실행해
 준비 완료와 측정 시작 장벽을 통과하는지 확인합니다. 이어 같은 `benchmark` 프로세스에서

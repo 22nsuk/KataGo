@@ -20,11 +20,11 @@ import ci_gate
 import ci_scope
 
 ROOT = Path(__file__).resolve().parents[1]
-# Files in python/tests that import torch at the top, which CI does not install. They run only by hand.
+# Files under python/tests that import torch at the top, which CI does not install. They run only by hand.
 TORCH_TESTS = {
-    'test_ddp_training_paths.py', 'test_export_attention_bound.py', 'test_export_attention_pv.py',
-    'test_export_prune_dead_ffn.py', 'test_floored_weight_decay.py', 'test_fused_kernels.py',
-    'test_muon_state_loading.py',
+    'tests/test_ddp_training_paths.py', 'tests/test_export_attention_bound.py', 'tests/test_export_attention_pv.py',
+    'tests/test_export_prune_dead_ffn.py', 'tests/test_floored_weight_decay.py', 'tests/test_fused_kernels.py',
+    'tests/test_muon_state_loading.py',
 }
 
 
@@ -127,28 +127,44 @@ class PolicyTests(unittest.TestCase):
         self.assertIn(test_file.as_posix(), ci_scope.BOARD_PATHS)
         self.assertEqual({path for path in ci_scope.BOARD_PATHS if path.endswith('conftest.py')}, expected)
 
-    def board_pytest_files(self):
+    def board_pytest_arguments(self):
         steps = load('.github/workflows/python-board.yml')['jobs']['board']['steps']
         runs = [command for step in steps for command in shell_commands(step.get('run', ''))
                 if command.startswith('python -m pytest ')]
         self.assertEqual(len(runs), 1)
-        return {Path(word).name for word in shlex.split(runs[0]) if re.fullmatch(r'tests/test_\w+\.py', word)}
+        return shlex.split(runs[0])
+
+    def board_pytest_files(self):
+        return {word for word in self.board_pytest_arguments() if word.endswith('.py')}
 
     def test_every_pytest_file_runs_in_the_board_job_or_needs_torch(self):
-        # A new file in python/tests, such as one from an upstream merge, fails here until it is put on one side.
+        # A new file under python/tests, such as one from an upstream merge, fails here until it is put on one side.
+        # These are the file names pytest collects by default, in every folder.
+        found = {path.relative_to(ROOT / 'python').as_posix() for pattern in ('test_*.py', '*_test.py')
+                 for path in (ROOT / 'python/tests').rglob(pattern)}
         run = self.board_pytest_files()
         self.assertFalse(run & TORCH_TESTS)
-        self.assertEqual(run | TORCH_TESTS, {path.name for path in (ROOT / 'python/tests').glob('test_*.py')})
+        self.assertEqual(run | TORCH_TESTS, found)
         for name in TORCH_TESTS:
             with self.subTest(file=name):
-                body = ast.parse((ROOT / 'python/tests' / name).read_text(encoding='utf-8')).body
+                body = ast.parse((ROOT / 'python' / name).read_text(encoding='utf-8')).body
                 self.assertIn('torch', {alias.name for node in body if isinstance(node, ast.Import)
                                         for alias in node.names}, 'It no longer needs torch at import; run it in CI')
+
+    def test_board_deselects_exactly_the_named_tests(self):
+        # pytest deselects by prefix, so a longer name would be left out too, with the same count in the log.
+        words = self.board_pytest_arguments()
+        named = [words[i + 1] for i, word in enumerate(words) if word == '--deselect']
+        self.assertEqual(len(named), sum('--deselect' in word for word in words), 'Write --deselect <test>')
+        tests = {f'{name}::{node.name}' for name in self.board_pytest_files()
+                 for node in ast.parse((ROOT / 'python' / name).read_text(encoding='utf-8')).body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+        self.assertEqual({test for test in tests if test.startswith(tuple(named))}, set(named))
 
     def test_board_scope_covers_what_its_tests_import(self):
         # Top-level imports only. Without the imported file in BOARD_PATHS, a PR that changes it skips the job.
         for name in self.board_pytest_files():
-            path = f'python/tests/{name}'
+            path = f'python/{name}'
             sources = {path}
             for node in ast.parse((ROOT / path).read_text(encoding='utf-8')).body:
                 if isinstance(node, ast.Import):
