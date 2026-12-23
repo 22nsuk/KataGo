@@ -24,7 +24,7 @@ from katago.train.model_pytorch import Model, TransformerAttentionBlock
     ids=["safe-default", "unsafe-default", "raised-limit", "lowered-limit", "ignore-limit"],
 )
 def test_export_attention_bound(tmp_path, bound, extra_args, succeeds, effective_limit):
-    config = modelconfigs.config_of_name["b7c96h3tfrs"].copy()
+    config = modelconfigs.get_config("b7c96h3tfrs")
     config["block_kind"] = config["block_kind"][:1]
     torch.manual_seed(0)
     model = Model(config, pos_len=19)
