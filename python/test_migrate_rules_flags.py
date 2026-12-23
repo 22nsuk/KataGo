@@ -70,56 +70,57 @@ class MigrateRulesFlagsTest(unittest.TestCase):
     def files(self):
         return {path.name: path.read_bytes() for path in self.folder.iterdir()}
 
-    def test_flags_are_set_in_place_and_nothing_else_changes(self):
+    def test_flags_are_set_in_a_new_file_and_nothing_else_changes(self):
         for version in (15, 16, 17):
             with self.subTest(version=version):
-                path = self.checkpoint("checkpoint.ckpt", version)
-                migrate(path, path)
+                # train.py saves under this name too, so an interrupted run can leave a file to recover from.
+                source = self.checkpoint(f"{version}.ckpt.tmp", version)
+                before = self.files()
+                output = self.folder / f"{version}.ckpt"
+                migrate(source, output)
                 config = {"version": version, **dict.fromkeys(FLAGS.values(), True)}
-                self.assertEqual(load(path), {"config": config, "model": [1, 2, 3]})
-                self.assertEqual(list(self.files()), ["checkpoint.ckpt"])
+                self.assertEqual(load(output), {"config": config, "model": [1, 2, 3]})
+                self.assertEqual(self.files(), {**before, output.name: output.read_bytes()})
 
-    def test_input_named_like_a_temporary_file_is_kept(self):
-        # train.py also saves to checkpoint.ckpt.tmp, so an interrupted run can leave a file of this name.
-        source = self.checkpoint("checkpoint.ckpt.tmp")
-        before = source.read_bytes()
-        migrate(source, self.folder / "checkpoint.ckpt")
-        self.assertEqual(sorted(self.files()), ["checkpoint.ckpt", "checkpoint.ckpt.tmp"])
-        self.assertEqual(source.read_bytes(), before)
+    def test_existing_output_is_refused(self):
+        source = self.checkpoint("checkpoint.ckpt")
+        other = self.checkpoint("other.ckpt")
+        before = self.files()
+        for output in (source, other):
+            with self.subTest(output=output.name), contextlib.redirect_stderr(io.StringIO()) as message:
+                with self.assertRaises(SystemExit):
+                    migrate(source, output)
+                self.assertIn("already exists", message.getvalue())
+                self.assertEqual(self.files(), before)
 
-    def test_failed_save_changes_no_file(self):
-        source = self.checkpoint("checkpoint.ckpt.tmp")
-        output = self.checkpoint("checkpoint.ckpt")
+    def test_failed_save_leaves_no_output(self):
+        source = self.checkpoint("checkpoint.ckpt")
         before = self.files()
         with self.assertRaisesRegex(OSError, "No space left"):
-            migrate(source, output, save=save_until_disk_is_full)
+            migrate(source, self.folder / "migrated.ckpt", save=save_until_disk_is_full)
         self.assertEqual(self.files(), before)
 
     @unittest.skipIf(os.name == "nt", "Windows has no permission bits for group and others")
-    def test_permissions_are_kept(self):
+    def test_output_is_private_from_the_start(self):
         self.addCleanup(os.umask, os.umask(0o022))
-        while_saving = set()
+        source = self.checkpoint("checkpoint.ckpt")
+        output = self.folder / "migrated.ckpt"
+        while_saving = []
 
         def recording_save(data, path):
             save(data, path)
-            while_saving.add(permissions(path))
+            while_saving.append(oct(permissions(path)))
 
-        for mode in (0o600, 0o640, 0o664):
-            source = self.checkpoint(f"{mode:o}.ckpt")
-            source.chmod(mode)
-            for output in (self.folder / f"{mode:o}-new.ckpt", source):
-                with self.subTest(mode=oct(mode), in_place=output == source):
-                    migrate(source, output, save=recording_save)
-                    self.assertEqual(oct(permissions(output)), oct(mode))
-        self.assertEqual({oct(mode) for mode in while_saving}, {"0o600"})
+        migrate(source, output, save=recording_save)
+        self.assertEqual(while_saving + [oct(permissions(output))], ["0o600", "0o600"])
 
     def test_versions_that_cannot_be_exported_with_the_flags_are_refused(self):
         for version in (11, 13, 14):
             with self.subTest(version=version):
-                path = self.checkpoint("checkpoint.ckpt", version)
+                source = self.checkpoint("checkpoint.ckpt", version)
                 before = self.files()
                 with self.assertRaisesRegex(RuntimeError, f"model version {version}"):
-                    migrate(path, path)
+                    migrate(source, self.folder / "migrated.ckpt")
                 self.assertEqual(self.files(), before)
 
 

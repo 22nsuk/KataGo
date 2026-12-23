@@ -1,8 +1,6 @@
 #!/usr/bin/python3
 import os
 import argparse
-import shutil
-import tempfile
 import torch
 
 import katago.train.load_model
@@ -25,14 +23,14 @@ Training saves the config it loaded, so later checkpoints of the run, forks copi
 
 Checkpoints with a model version below 15 are refused, since they cannot be exported with these keys set.
 
-The output may be the same path as the input: it is written to a temporary file and then renamed into place.
-An existing output file keeps its permissions, and a new one gets those of the input.
+The output must be a new file, so the input and other existing files are never touched. On Linux and macOS only you can
+read it at first: set the group and permissions you want before sharing it or moving it over the original.
 Running it again on an already migrated checkpoint changes nothing.
 """
 
 parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('-checkpoint', help='Checkpoint file path', required=True)
-parser.add_argument('-output', help='Output checkpoint file path (may equal -checkpoint)', required=True)
+parser.add_argument('-output', help='Output checkpoint file path (must not exist yet)', required=True)
 parser.add_argument('-always-compute-pass-alive-under-suicide-rules', action='store_true',
                     help='Set always_compute_pass_alive_under_suicide_rules in the model config')
 parser.add_argument('-exclude-territory-adjacent-to-atari', action='store_true',
@@ -49,6 +47,8 @@ if not keys_to_set:
 
 checkpoint_path = args["checkpoint"]
 output_path = args["output"]
+if os.path.exists(output_path):
+    parser.error(f"-output {output_path} already exists. Write to a new file, then move it into place yourself.")
 
 data = katago.train.load_model.load_checkpoint(checkpoint_path)
 if "config" not in data:
@@ -66,16 +66,12 @@ for key in keys_to_set:
     print(f"{key}: {config.get(key)!r} -> True")
     config[key] = True
 
-# A fixed name such as output_path + ".tmp" could be the input itself: train.py uses that name for its own saves.
-# mkstemp picks an unused name, and only the owner can read the file until it is complete.
-output_dir, output_name = os.path.split(output_path)
-tmp_fd, tmp_path = tempfile.mkstemp(prefix=output_name + ".", suffix=".tmp", dir=output_dir or ".")
-os.close(tmp_fd)
+# Replacing a file would lose its owner, group, ACL and other attributes, so only a new file is written. On Linux and
+# macOS, mode 600 keeps it private whatever group or default ACL its folder gives it.
+os.close(os.open(output_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
 try:
-    torch.save(data, tmp_path)
-    shutil.copymode(output_path if os.path.exists(output_path) else checkpoint_path, tmp_path)
-    os.replace(tmp_path, output_path)
-finally:
-    if os.path.exists(tmp_path):
-        os.remove(tmp_path)
+    torch.save(data, output_path)
+except BaseException:
+    os.remove(output_path)
+    raise
 print(f"Wrote {output_path}")
