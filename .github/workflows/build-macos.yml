@@ -1,21 +1,52 @@
 name: Build and Test (macOS)
 
-# CI calls this outside the required ci-required gate, because GitHub sometimes assigns no
-# macOS runner for a whole run. A release confirms these jobs instead (docs/KG_CI.md).
+# GitHub often has no free macOS runner and cancels the job after about 15 minutes, so CI does not
+# call this (docs/KG_CI.md). It checks master once a day instead. The four slots are at 11:37,
+# 13:07, 14:37 and 16:07 KST, when a runner was most often free; a slot runs only the jobs that have
+# not passed on the same commit yet. Start it by hand on a branch that changes macOS code, or on a
+# commit to release.
 
 on:
-  workflow_call:
+  schedule:
+    - cron: '37 2,5 * * *'
+    - cron: '7 4,7 * * *'
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-macos-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+    outputs:
+      build-macos: ${{ steps.evidence.outputs.build-macos }}
+      build-macos-metal: ${{ steps.evidence.outputs.build-macos-metal }}
+    steps:
+      - name: Skip the scheduled jobs that already passed on this commit
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for job in build-macos build-macos-metal; do
+            needed=true
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              # Only the job's own success counts, not a run in which it was skipped.
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=$job&filter=all&per_page=100" \
+                --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length')
+              if [ "$passed" -gt 0 ]; then
+                needed=false
+                echo "$job already passed on $GITHUB_SHA."
+              fi
+            fi
+            echo "$job=$needed" >> "$GITHUB_OUTPUT"
+          done
+
   build-macos:
+    needs: plan
+    if: ${{ needs.plan.outputs.build-macos == 'true' }}
     runs-on: macos-latest
     permissions:
       contents: read
@@ -51,7 +82,7 @@ jobs:
         run: |
           ./katago runtests
       - name: Upload artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.ref == 'refs/heads/master'
         uses: actions/upload-artifact@v4
         with:
           name: katago-macos-opencl
@@ -59,6 +90,8 @@ jobs:
           retention-days: 14
 
   build-macos-metal:
+    needs: plan
+    if: ${{ needs.plan.outputs.build-macos-metal == 'true' }}
     runs-on: macos-latest
     permissions:
       contents: read
@@ -168,7 +201,7 @@ jobs:
           [[ ${#leftovers[@]} -eq 0 ]]
 
       - name: Upload artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        if: github.ref == 'refs/heads/master'
         uses: actions/upload-artifact@v4
         with:
           name: katago-macos-metal

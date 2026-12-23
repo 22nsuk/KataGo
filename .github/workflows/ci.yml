@@ -43,13 +43,6 @@ jobs:
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.native != 'false') }}
     uses: ./.github/workflows/build.yml
 
-  # Not required by ci-required: GitHub sometimes assigns no macOS runner for a whole run.
-  # Its checks stay visible on the PR, and a release confirms them (docs/KG_CI.md).
-  macos:
-    needs: plan
-    if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.native != 'false') }}
-    uses: ./.github/workflows/build-macos.yml
-
   engine:
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || needs.plan.outputs.native != 'false') }}

@@ -5,15 +5,15 @@
 ## 실행 범위와 비용 관리
 
 캐시는 재사용할 입력이나 컴파일 결과를 제공할 뿐, 검증 성공을 대신하지 않습니다.
-코드가 바뀌면 기존 플랫폼 빌드와 네이티브 테스트를 유지합니다. macOS 빌드도 실행하지만
-필수 판정에는 넣지 않습니다(아래 "macOS는 필수 판정에 넣지 않습니다"). ONNX는 아래의
+코드가 바뀌면 기존 플랫폼 빌드와 네이티브 테스트를 유지합니다. macOS 빌드는 CI에서 빼고
+매일 따로 실행합니다(아래 "macOS는 CI에서 빼고 매일 따로 검사합니다"). ONNX는 아래의
 일시 중단 정책을 적용하며, 중단된 검사를 검증 성공으로 기록하지 않습니다.
 
 | 워크플로 | 자동 실행 | 수동 실행과 검증 범위 |
 | --- | --- | --- |
 | CI | 모든 `master` 대상 PR와 `master` push | `plan` job이 CI 정책 테스트를 실행하고 변경 범위를 한 번 계산합니다. 그 결과로 아래 재사용 워크플로를 호출한 뒤, 항상 `ci-required`로 결과를 집계합니다. 수동 실행은 모든 검사를 선택하며, ONNX는 중단 보고로 통과합니다. |
 | Build and Test | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Linux·Windows의 OpenCL·ROCm 4개 빌드와 `runtests`를 실행합니다. GPU 실기 승인이 아닙니다. |
-| Build and Test (macOS) | Build and Test와 같은 조건에서 CI가 호출합니다. `ci-required`는 이 결과를 기다리지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. 릴리스 소스 확인에 수동으로 실행할 수 있습니다. |
+| Build and Test (macOS) | 매일 네 번까지 `master`에서 예약 실행합니다. 이미 성공한 커밋은 건너뜁니다. CI는 호출하지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. macOS 코드를 바꾸는 PR과 릴리스 소스 확인에는 수동으로 실행합니다. |
 | Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, GPU와 무관한 기대 출력(`runOutputTests.txt`, `bookhtml/`)과 포크 fixture의 커밋본 비교([기대 출력](KG_EXPECTED_OUTPUTS.md)), [로컬 테스트 실행기](KG_LOCAL_TESTS.md)가 테스트 스크립트에서 읽는 단위 확인(katago 없이), 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
 | Training data ThreadSanitizer | 학습 데이터 변환·탐색 초기화·관련 테스트 모델·빌드 및 캐시 설정 경로가 바뀐 PR에서 별도 실행합니다. | Linux Eigen TSan 빌드로 다수 worker의 지연 Search 초기화를 검사합니다. `workflow_dispatch`로도 실행할 수 있으며 `ci-required`에는 포함하지 않습니다. [검사 방법](KG_TRAINING_DATA.md#회귀검사) |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
@@ -42,7 +42,7 @@ Board 검사의 import 경로에 포함되는 `python/katago/__init__.py`도 변
 Windows ROCm은 `version`과 `runtests`를 각각 필수 단계로 실행합니다.
 `version`이 실패하면 작업이 실패하고 `runtests`는 실행되지 않습니다.
 
-호출자와 여섯 재사용 워크플로 및 별도 TSan 워크플로는 서로 다른 concurrency 그룹을 사용하고,
+호출자와 다섯 재사용 워크플로 및 별도 TSan 워크플로는 서로 다른 concurrency 그룹을 사용하고,
 **같은 PR의 오래된 실행만 취소**합니다. 다른 PR, `master` push,
 수동 실행은 실행 ID로 분리해 서로 취소하지 않습니다. 기존 업로드 종류를 유지하면서
 일반 플랫폼·ONNX 산출물의 보관은 14일로 제한합니다. root 증거와 Python board JUnit
@@ -73,24 +73,28 @@ ONNX는 재사용 워크플로의 실행 결과와 별도로 전달되는 상태
 `master`를 반영해야 `ci-required`가 생성됩니다. 옛 커밋의 수동 실행 성공을 새 커밋의
 필수 체크 대신 사용하지 않습니다.
 
-### macOS는 필수 판정에 넣지 않습니다
+### macOS는 CI에서 빼고 매일 따로 검사합니다
 
-GitHub가 한 실행 내내 macOS 러너를 배정하지 않는 일이 되풀이됐습니다. 2026-12-07(UTC)에는
-CI 열 번이 이것 하나로 실패했습니다. 배정받지 못한 macOS job 14개는 러너 없이 15~20분 뒤
-취소됐고, 다른 검사가 모두 성공해도 `ci-required`가 실패했습니다. macOS job이 일반 빌드와 같은
-재사용 워크플로 안에 있어, 호출 job의 결과가 함께 실패했기 때문입니다.
+GitHub의 macOS arm64 러너가 자주 모자라, 배정받지 못한 job이 약 15분 뒤 취소됩니다. 처음에는
+`ci-required`에서만 macOS를 뺐지만, 다른 검사가 모두 성공한 CI 실행이 여전히 실패로 끝났고
+자동 병합도 막혔습니다. 2026년 12월 1~23일에 실패나 취소로 끝난 이 저장소와 KG-next의 CI 실행
+275건 가운데 201건은 macOS 러너 미배정만이 원인이었습니다. 같은 기간 미배정 비율은 평일 18시~다음 날
+9시가 77%, 평일 9~18시가 22%, 주말이 1%였습니다(한국 시간).
 
-그래서 macOS 두 job은 `build-macos.yml`에 두고, CI의 `macos` job이 호출합니다.
-`ci-required`의 `needs`에는 넣지 않습니다. 결과를 무시하더라도 `needs`에 있으면
-`ci-required`가 그 job이 끝날 때까지 기다리기 때문입니다. 이제 `ci-required`는 macOS를
-기다리지 않고 판정합니다. macOS 결과는 PR의 `macos / build-macos`와
-`macos / build-macos-metal` 체크로 따로 보입니다. macOS가 실패하거나 취소되면 실행 전체가
-실패로 표시될 수 있지만, 병합 판정은 `ci-required`입니다.
+그래서 macOS 두 job은 `build-macos.yml`에서 따로 실행하고, PR과 `master` push는 시작하지 않습니다.
 
-대가는 macOS에서만 나는 회귀를 PR 단계에서 막지 못한다는 점입니다. 릴리스 전에
-macOS 결과를 확인해 보완합니다(아래 "릴리스 소스와 검증 대상").
-`scripts/test_ci_policy.py`는 macOS 러너를 쓰는 job이 `build-macos.yml`에만 있고,
-`ci-required`가 그 job을 기다리지 않는지 검사합니다.
+- 매일 11:37, 13:07, 14:37, 16:07(한국 시간)에 `master`의 최신 커밋을 검사합니다. 그 커밋에서 이미
+  성공한 job은 건너뜁니다. 실패나 취소 뒤에는 다음 시각에 다시 시도하며, 하루 네 번을 넘지 않습니다.
+  뒤의 시도가 성공했더라도 앞의 실제 빌드·시험 실패는 먼저 진단합니다.
+- 실패하거나 취소된 실행은 이 워크플로에 실패로 남습니다. 성공으로 바꾸거나 숨기지 않습니다.
+- macOS 코드(`cpp/neuralnet/metal*`, `cpp/external/katagocoreml`, `cpp/CMakeLists.txt` 등)를 바꾸는
+  PR은 병합 전에 그 브랜치에서 수동으로 실행합니다.
+  `gh workflow run build-macos.yml --repo 22nsuk/KataGo --ref <브랜치>`
+
+대가는 macOS에서만 나는 회귀가 병합 뒤에 드러난다는 점입니다. 러너 부족이 이어지면 하루를 넘길 수
+있습니다. 릴리스 전에 macOS 결과를 확인해 보완합니다(아래 "릴리스 소스와 검증 대상").
+`scripts/test_ci_policy.py`는 macOS 러너를 쓰는 job이 `build-macos.yml`에만 있고 CI가 이 워크플로를
+호출하지 않는지, 예약 실행이 이미 성공한 job만 건너뛰는지 검사합니다.
 
 ### pr-risk-gate 자동 병합 (시험)
 
@@ -102,15 +106,16 @@ macOS 결과를 확인해 보완합니다(아래 "릴리스 소스와 검증 대
   바꾼 것입니다. 기준은 `config.toml`의 `safe`·`safe_with_tests`·`limits`이며 `review`와
   `critical`은 지금처럼 사람이 병합합니다.
 - 조건: 그 커밋의 검사가 모두 끝났고 실패·취소·대기가 하나도 없어야 합니다. `ci-required`보다
-  좁습니다. macOS job이 러너를 받지 못해 취소된 커밋은 `ci-required`가 통과해도 자동 병합하지
+  좁습니다. macOS job은 PR에서 자동으로 돌지 않으므로 보통 여기에 들지 않습니다. PR 브랜치에서
+  수동으로 실행했다가 실패하거나 러너를 받지 못해 취소되면, `ci-required`가 통과해도 자동 병합하지
   않습니다. 그 job만 다시 실행하거나 사람이 병합합니다.
 - 보호 설정은 그대로입니다. `ci-required`, 최신 base 반영, 대화 해결 요구를 우회하지 않으므로,
   base보다 뒤처졌거나 풀리지 않은 리뷰 대화가 남은 PR의 병합 요청은 GitHub이 거절하고
   게이트 코멘트에 그 오류가 남습니다.
 - 대가: 병합은 워크플로 토큰(`GITHUB_TOKEN`)이 합니다. GitHub은 이 토큰이 만든 push로 새
   워크플로를 시작하지 않으므로, 자동 병합된 커밋에서는 `master` push CI가 돌지 않습니다.
-  그 범위는 다음에 사람이 병합한 커밋의 `master` CI가 맡습니다. 릴리스 소스 SHA가 자동 병합된
-  커밋이면 아래 "릴리스 소스와 검증 대상"의 macOS 확인은 `build-macos.yml` 수동 실행으로 합니다.
+  그 범위는 다음에 사람이 병합한 커밋의 `master` CI가 맡습니다. macOS 검사는 예약 실행이라
+  영향받지 않습니다.
 - 멈추기: PR 하나는 `gate:hold` 라벨을 붙입니다. 전체는 `mode`를 `observe`로 되돌리고
   `pr-risk-gate-merge.yml`을 지운 PR을 병합합니다(스킬의 `install.py --enforce off`).
 
@@ -197,10 +202,11 @@ Root 검사는 코드 변경이 있는 `master` push에서도 실행됩니다. C
 실행 링크·probe 결과·배포 파일 해시를 함께 보존합니다. 이 릴리스 산출물 검증은
 `ci-required`를 통한 소스 병합 검증과 별개이며, 병합 체크 성공으로 대신하지 않습니다.
 
-macOS 빌드는 `ci-required`에 들지 않으므로, 같은 릴리스 소스 SHA에서
-`Build and Test (macOS)`의 두 job도 성공해야 합니다. 그 SHA의 `master` push CI에서
-`macos / build-macos`와 `macos / build-macos-metal`이 성공했으면 그 실행 링크를 보존합니다.
-취소됐거나 실패했으면 같은 방식으로 `build-macos.yml`을 수동 실행합니다. 실패를
+macOS 빌드는 CI에 들지 않으므로, 같은 릴리스 소스 SHA에서 `Build and Test (macOS)`의
+`build-macos`와 `build-macos-metal`도 성공해야 합니다. 그 SHA의 예약 실행에서 두 job이 성공했으면
+그 실행 링크를 보존합니다. job을 건너뛴 실행도 전체는 성공으로 보이므로 job의 결과를 봅니다.
+결과가 없거나 취소·실패했으면 같은 방식으로 `build-macos.yml`을 수동 실행합니다. 러너는 평일 낮이나
+주말에 더 잘 배정됩니다. 실패를
 알고도 릴리스하려면 그 이유를 릴리스 기록에 남깁니다.
 
 이 성공은 GPU 추론 승인이 아닙니다. 배포할 정확한 실행 파일과 모델·설정으로
@@ -229,7 +235,7 @@ SDK 경로·Homebrew 경로·파일 시간 정보가 과거 runner를 가리키�
 첫 실행이나 runner·도구체인·잠금 파일 변경 뒤에는 cache miss가 정상입니다.
 GitHub 캐시는 ref 범위로 격리됩니다. PR에서 만든 캐시는 다른 PR이 바로 읽지 못하며,
 기본 브랜치의 캐시는 후속 PR에서 사용할 수 있습니다. 일반 플랫폼 빌드와 Root 검사는
-`master` push가 캐시를 채웁니다. CUDA의 여러 PR 간 재사용이 필요하면 병합 후
+`master` push가, macOS 빌드는 `master` 예약 실행이 캐시를 채웁니다. CUDA의 여러 PR 간 재사용이 필요하면 병합 후
 해당 워크플로를 `master`에서 한 번 수동 실행할 수 있습니다. 캐시를 채우기 위한
 주기적 추가 빌드나 유료 저장 한도 확대는 설정하지 않습니다.
 
@@ -252,8 +258,8 @@ python3 -B -m unittest discover -s scripts -p test_windows_cuda_bundle.py -v
 검사합니다. 캐시 입력 검사는 다운로드 함수 자체에 정상/손상된 캐시를 넣어,
 네트워크를 사용하지 않는 cache hit에서도 무결성 검사가 유지되는지 확인합니다.
 구조 검사는 키 격리·기존 테스트 단계·ONNX 중단 guard·상태 출력·수동 opt-in의 연결을
-확인합니다. scope 계산과 이 정책 테스트가 `plan` 한 곳에서만 도는지, macOS job이 필수
-판정 밖에 있는지도 확인합니다. gate 회귀는 상태 출력 없는 ONNX 성공과 선택된 검사의
+확인합니다. scope 계산과 이 정책 테스트가 `plan` 한 곳에서만 도는지, macOS job이 CI
+밖에 있는지도 확인합니다. gate 회귀는 상태 출력 없는 ONNX 성공과 선택된 검사의
 실패·취소·생략·결과 누락을 거부하고, macOS 결과가 gate 입력에 섞이면 실패하는지 검사합니다.
 이 로컬 검사는 실제 플랫폼 CI 실행이나 중단 중 수행하지 않은 ONNX 검증을 대신하지 않습니다.
 
