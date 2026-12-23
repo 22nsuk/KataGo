@@ -71,10 +71,11 @@ def imported_modules(node):
     return []
 
 
-def files_loaded_by(test, python):
-    """The files under python/ that importing a pytest file runs, itself included, followed through their own imports.
+def files_loaded_by(test, python, required=False):
+    """The files under python/ that importing a pytest file may run, itself included, followed through their own imports.
 
-    Imports inside a function are left out. pytest puts python/ and the test's own folder (the first one up without an
+    Imports inside a function are left out. required also leaves out those under a `try`, `if` or other block, which
+    the file may do without. pytest puts python/ and the test's own folder (the first one up without an
     __init__.py) on sys.path.
     """
     folder = test.parent
@@ -92,7 +93,8 @@ def files_loaded_by(test, python):
             node = nodes.pop()
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 continue
-            nodes.extend(ast.iter_child_nodes(node))
+            if not required:
+                nodes.extend(ast.iter_child_nodes(node))
             for level, name in imported_modules(node):
                 parts = name.split('.') if name else []
                 for base in [path.parents[level - 1]] if level else [python, folder]:
@@ -103,9 +105,12 @@ def files_loaded_by(test, python):
 
 
 def needs_torch(test, python):
-    """Whether importing the file imports torch unconditionally, itself or through a file it loads."""
+    """Whether importing the file fails without torch: it, or a file it always loads, imports torch unconditionally.
+
+    This excuses a test from CI, so an optional helper that uses torch must not count.
+    """
     return any(level == 0 and name.split('.')[0] == 'torch'
-               for path in files_loaded_by(test, python)
+               for path in files_loaded_by(test, python, required=True)
                for node in ast.parse(path.read_text(encoding='utf-8')).body
                for level, name in imported_modules(node))
 
@@ -231,6 +236,7 @@ class PolicyTests(unittest.TestCase):
             'tests/pkg/near.py': 'from torch.nn import Module\n', 'tests/pkg/other.py': '',
             'tests/test_c.py': 'from torch import nn\n', 'tests/test_d.py': 'import torch.nn\n',
             'tests/test_e.py': 'try:\n    import torch\nexcept ImportError: pass\n',
+            'tests/test_f.py': 'try:\n    import fast\nexcept ImportError: pass\n', 'tests/fast.py': 'import torch\n',
         }
         with tempfile.TemporaryDirectory() as temp:
             python = Path(temp)
@@ -243,7 +249,8 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(loaded('tests/test_a.py'), {'tests/test_a.py', 'tests/helper.py', 'product.py'})
             self.assertEqual(loaded('tests/pkg/test_b.py'), {f'tests/pkg/{name}.py' for name in (
                 '__init__', 'test_b', 'near', 'other')})
-            self.assertEqual({name for name in 'abcde' if needs_torch(next(python.rglob(f'test_{name}.py')), python)},
+            self.assertEqual(loaded('tests/test_f.py'), {'tests/test_f.py', 'tests/fast.py'})
+            self.assertEqual({name for name in 'abcdef' if needs_torch(next(python.rglob(f'test_{name}.py')), python)},
                              {'b', 'c', 'd'})
 
     def test_ci_entrypoint_and_required_gate_cannot_silently_skip_checks(self):
