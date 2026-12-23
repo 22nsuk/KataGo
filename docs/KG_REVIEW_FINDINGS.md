@@ -113,7 +113,7 @@ The reviewed fork already contains the pinned upstream snapshot. Likely conflict
 
 Keep reuse and the CUDA bundle recipe on this fork. The reviewed upstream source does not advertise `kg-reuse-root-tree`; a stock binary without that capability cannot satisfy KG-next's reuse negotiation ([CUDA 13 notes](KG_CUDA13_WINDOWS.md)).
 
-CMake's user-architecture guard exists so a KG-next single-GPU or lockfile architecture list is not replaced by the version default (`cpp/cmake/kgcudaarch.cmake`, `_katago_cuda_architectures_given`, set before `enable_language(CUDA)`). That guard is fork-specific and should stay with the bundle recipe.
+CMake's user-architecture guard exists so a KG-next single-GPU or lockfile architecture list is not replaced by the version default (`cpp/CMakeLists.txt`, `_katago_cuda_architectures_given` before `enable_language(CUDA)`). That guard is fork-specific and should stay with the bundle recipe.
 
 ## Limits
 

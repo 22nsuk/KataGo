@@ -126,9 +126,8 @@ struct ComputeContext {
    * @param nnX The width of the input tensor.
    * @param nnY The height of the input tensor.
    * @param useFP16Mode Whether to use half-precision floating-point (FP16) mode.
-   * @param padBatch Whether to pad short MPSGraph batches.
    */
-  ComputeContext(int nnX, int nnY, enabled_t useFP16Mode, bool padBatch);
+  ComputeContext(int nnX, int nnY, enabled_t useFP16Mode);
 
   ~ComputeContext();
   ComputeContext() = delete;
@@ -223,6 +222,7 @@ struct ComputeHandle {
    * @param gpuIdx The index of the GPU to use.
    * @param serverThreadIdx The index of the server thread.
    * @param requireExactNNLen Whether exact NN length is required.
+   * @param maxBatchSize Maximum batch size for dynamic batch support.
    */
   ComputeHandle(
     ComputeContext* context,
@@ -230,7 +230,8 @@ struct ComputeHandle {
     bool inputsUseNHWC,
     int gpuIdx,
     int serverThreadIdx,
-    bool requireExactNNLen);
+    bool requireExactNNLen,
+    int maxBatchSize);
 
   ~ComputeHandle();
   ComputeHandle() = delete;
