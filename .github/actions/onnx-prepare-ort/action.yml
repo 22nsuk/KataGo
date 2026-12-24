@@ -145,6 +145,8 @@ runs:
       run: |
         New-Item -ItemType Directory -Force -Path "deps\install\ort" | Out-Null
         curl.exe -sfL -o "$env:RUNNER_TEMP\ort.zip" "https://github.com/microsoft/onnxruntime/releases/download/v${{ inputs.ort_version }}/onnxruntime-win-x64-${{ inputs.ort_version }}.zip"
+        python -B scripts/ci_onnx_runtime.py --target "${{ runner.os }}-${{ inputs.ep }}" --version "${{ inputs.ort_version }}" --archive "$env:RUNNER_TEMP\ort.zip" "onnxruntime-win-x64-${{ inputs.ort_version }}.zip"
+        if ($LASTEXITCODE -ne 0) { throw "The download does not match scripts/ci_onnx_runtime.lock.json" }
         Expand-Archive -Path "$env:RUNNER_TEMP\ort.zip" -DestinationPath "$env:RUNNER_TEMP\ort" -Force
         $inner = Get-ChildItem "$env:RUNNER_TEMP\ort" -Directory | Select-Object -First 1
         if ($inner) {
@@ -162,6 +164,7 @@ runs:
       run: |
         mkdir -p deps/install/ort
         curl -sfL -o "$RUNNER_TEMP/ort.tgz" "https://github.com/microsoft/onnxruntime/releases/download/v${{ inputs.ort_version }}/onnxruntime-linux-x64-${{ inputs.ort_version }}.tgz"
+        python3 -B scripts/ci_onnx_runtime.py --target "${{ runner.os }}-${{ inputs.ep }}" --version "${{ inputs.ort_version }}" --archive "$RUNNER_TEMP/ort.tgz" "onnxruntime-linux-x64-${{ inputs.ort_version }}.tgz"
         tar -xzf "$RUNNER_TEMP/ort.tgz" -C deps/install/ort --strip-components=1
         # No lib/*.dll hoist is needed here: Linux resolves libonnxruntime.so through the
         # binary's DT_RUNPATH, which onnx-build-katago rewrites to $ORIGIN at staging time.
@@ -175,6 +178,8 @@ runs:
         $src = "$env:RUNNER_TEMP\dml"
         New-Item -ItemType Directory -Force -Path "$src" | Out-Null
         curl.exe -sfL -o "$src\dml.nupkg" "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/${{ inputs.ort_version }}/microsoft.ml.onnxruntime.directml.${{ inputs.ort_version }}.nupkg"
+        python -B scripts/ci_onnx_runtime.py --target "${{ runner.os }}-${{ inputs.ep }}" --version "${{ inputs.ort_version }}" --archive "$src\dml.nupkg" "microsoft.ml.onnxruntime.directml.${{ inputs.ort_version }}.nupkg"
+        if ($LASTEXITCODE -ne 0) { throw "The download does not match scripts/ci_onnx_runtime.lock.json" }
         tar -xzf "$src\dml.nupkg" -C "$src"
         $root = "deps\install\ort"
         New-Item -ItemType Directory -Force -Path "$root\include","$root\lib","$root\bin" | Out-Null
@@ -196,6 +201,8 @@ runs:
         New-Item -ItemType Directory -Force -Path "$src" | Out-Null
         curl.exe -sfSL -o "$src\dml.nupkg" "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/${{ inputs.dml_version }}/microsoft.ai.directml.${{ inputs.dml_version }}.nupkg"
         if ($LASTEXITCODE -ne 0) { throw "Download of Microsoft.AI.DirectML ${{ inputs.dml_version }} failed (curl exit $LASTEXITCODE)" }
+        python -B scripts/ci_onnx_runtime.py --target "${{ runner.os }}-${{ inputs.ep }}" --version "${{ inputs.ort_version }}" --archive "$src\dml.nupkg" "microsoft.ai.directml.${{ inputs.dml_version }}.nupkg"
+        if ($LASTEXITCODE -ne 0) { throw "The download does not match scripts/ci_onnx_runtime.lock.json" }
         tar -xzf "$src\dml.nupkg" -C "$src"
         if ($LASTEXITCODE -ne 0) { throw "Extraction of Microsoft.AI.DirectML ${{ inputs.dml_version }} failed (tar exit $LASTEXITCODE)" }
         $dll = "$src\bin\x64-win\DirectML.dll"

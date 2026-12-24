@@ -157,8 +157,14 @@ TensorRT의 실제 GPU 추론은 별도로 확인해야 합니다. OpenVINO·Ten
 ### 고정한 ONNX Runtime
 
 `scripts/ci_onnx_runtime.lock.json`에 배포본의 주소와 SHA-256, 설치되는 모든 파일의 SHA-256을
-적었습니다. `scripts/ci_onnx_runtime.py`가 캐시에서 복원했든 새로 받았든 빌드마다 대조하며,
-파일이 바뀌거나 빠지거나 더 있으면 실패합니다. 대조는 캐시를 저장하기 전에 합니다.
+적었습니다. `scripts/ci_onnx_runtime.py`가 두 번 대조하고, 다르면 실패합니다.
+
+- 새로 받은 배포본은 압축을 풀기 전에 대조합니다.
+- 설치된 파일은 캐시에서 복원했든 새로 받았든 빌드마다, 캐시를 저장하기 전에 대조합니다. 파일이
+  바뀌거나 빠지거나 더 있으면 실패합니다. 디렉터리 링크와 빈 디렉터리도 거부합니다. CMake가
+  `include/onnxruntime` 디렉터리가 있으면 그쪽 헤더를 먼저 쓰기 때문입니다. 파일 링크는 대조한 파일을
+  가리킬 때만 허용합니다(Linux의 `.so` 링크).
+
 OpenVINO·TensorRT의 ORT는 배포본이 아니라 `ORT_REF` 커밋의 소스를 빌드하므로 이 잠금에 없습니다.
 zlib·protobuf·OpenVINO 배포본도 버전만 고정하고 해시는 대조하지 않습니다.
 

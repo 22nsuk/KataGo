@@ -594,7 +594,9 @@ printf '%s' "$answer"
 
     def test_onnx_runtime_is_checked_on_every_run_before_it_is_cached_or_built_with(self):
         steps = load('.github/actions/onnx-prepare-ort/action.yml')['runs']['steps']
-        check = next(i for i, step in enumerate(steps) if 'ci_onnx_runtime.py' in step.get('run', ''))
+        check = next(i for i, step in enumerate(steps) if step['name'] == 'Check ONNX Runtime against the lock')
+        self.assertIn('ci_onnx_runtime.py', steps[check]['run'])
+        self.assertNotIn('--archive', steps[check]['run'])
         # Source builds are pinned by commit instead. No condition on a cache hit.
         self.assertEqual(steps[check]['if'], "inputs.mode != 'from-source'")
         self.assertNotIn('continue-on-error', steps[check])
@@ -608,6 +610,29 @@ printf '%s' "$answer"
         matrix = load('.github/workflows/onnx-backend.yml')['jobs']['build-fast']['strategy']['matrix']['include']
         self.assertEqual({f"{systems[row['os']]}-{row['ep']}": row['ort_version'] for row in matrix},
                          {target: entry['version'] for target, entry in locked.items()})
+
+    def test_onnx_runtime_downloads_are_checked_between_download_and_extraction(self):
+        steps = load('.github/actions/onnx-prepare-ort/action.yml')['runs']['steps']
+        locked = json.loads((ROOT / 'scripts/ci_onnx_runtime.lock.json').read_text(encoding='utf-8'))['targets']
+        urls = {asset['url'] for entry in locked.values() for asset in entry['assets']}
+        seen = set()
+        for step in steps:
+            lines = [line.strip() for line in step.get('run', '').splitlines()]
+            for index, line in enumerate(lines):
+                if not line.startswith(('curl ', 'curl.exe ')) or not re.search('/microsoft[./]', line):
+                    continue
+                with self.subTest(step=step['name']):
+                    path, url = re.search(r'-o "([^"]+)" "([^"]+)"', line).groups()
+                    check = next(i for i, text in enumerate(lines) if '--archive' in text)
+                    extract = next(i for i, text in enumerate(lines) if text.startswith(('tar ', 'Expand-Archive ')))
+                    self.assertTrue(index < check < extract)
+                    self.assertTrue(lines[check].endswith(f'--archive "{path}" "{url.rsplit("/", 1)[1]}"'))
+                    if step['shell'] == 'pwsh':  # bash steps already run with -e
+                        self.assertRegex(lines[check + 1], r'^if \(\$LASTEXITCODE -ne 0\) \{ throw ')
+                    for name, version in (('ort', '1.24.4' if 'directml' in url else '1.28.0'), ('dml', '1.15.4')):
+                        url = url.replace('${{ inputs.%s_version }}' % name, version)
+                    seen.add(url)
+        self.assertEqual(seen, urls)
 
     def test_onnx_caches_left_from_before_the_suspension_are_never_restored(self):
         steps = load('.github/actions/onnx-prepare-ort/action.yml')['runs']['steps']
