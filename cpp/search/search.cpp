@@ -880,11 +880,12 @@ void Search::beginSearch(bool pondering) {
 
   if(rootSymmetryPruningEnabled()) {
     const std::vector<int>& avoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocBlack : avoidMoveUntilByLocWhite;
+    const std::vector<int>& oppAvoidMoveUntilByLoc = rootPla == P_BLACK ? avoidMoveUntilByLocWhite : avoidMoveUntilByLocBlack;
     bool nextSymDupLoc[Board::MAX_ARR_SIZE];
     vector<int> nextSymmetries;
     SymmetryHelpers::markDuplicateMoveLocs(
       rootBoard,rootHistory,rootPruneOnlySymmetries.empty() ? NULL : &rootPruneOnlySymmetries,
-      avoidMoveUntilByLoc,nextSymDupLoc,nextSymmetries
+      avoidMoveUntilByLoc,oppAvoidMoveUntilByLoc,nextSymDupLoc,nextSymmetries
     );
     // Compare against the partition used by the retained tree, including hidden children.
     // A different representative could otherwise delete a previously searched child below.
