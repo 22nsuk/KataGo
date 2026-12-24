@@ -1,0 +1,137 @@
+{
+  "comment": "Files ONNX Runtime CI may build with; checked by ci_onnx_runtime.py. How they were confirmed: docs/KG_CI.md.",
+  "targets": {
+    "Linux-cpu": {
+      "version": "1.28.0",
+      "assets": [
+        {
+          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-linux-x64-1.28.0.tgz",
+          "sha256": "a3e1b79d7bb1bf09696ce675f49e4064e6c81f6202b8225624fff0e93f8d6407"
+        }
+      ],
+      "roots": [
+        "install/ort"
+      ],
+      "files": {
+        "install/ort/GIT_COMMIT_ID": "40f2814e70e7d02460565104d089b42cf9e1df137495a4eae35654c4425840d7",
+        "install/ort/LICENSE": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+        "install/ort/Privacy.md": "9a15f9fd9d4c7b6dfc35f237f461863f84f8f73cf6189e330818a674d3828871",
+        "install/ort/README.md": "8ba52c692082f38b30549875486986f9d8cc00875dd689468fb61db2cd84961d",
+        "install/ort/ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+        "install/ort/VERSION_NUMBER": "229394bb3bac6e15d186324b7cbc90560803df8d7ee438a584118c4821b44e93",
+        "install/ort/include/core/providers/custom_op_context.h": "c1f2a96c0de1978b0f2fbf60bf1b2d50c6412d487c1f5d68ac5ffa8e01b46ee4",
+        "install/ort/include/core/providers/resource.h": "65480b7886a180f09f40999aaead120e41cb872b2efa187938d610bfe1977473",
+        "install/ort/include/cpu_provider_factory.h": "0de52d129c718c07ee71a16b4953d8d483df019746a11caad77a0650a2f4ed47",
+        "install/ort/include/onnxruntime_c_api.h": "b69a133143c0da61782b2b02cc8a620d21ac139231fd211719776d10385135c1",
+        "install/ort/include/onnxruntime_cxx_api.h": "c6bf005e4063b7db911d0a6b030452bcb9d4fc5e87530a39d94c4a5fcd311b61",
+        "install/ort/include/onnxruntime_cxx_inline.h": "97f960b1bc4a372918893ef4c77102dee725ccfce0d76607f4570b03e7e28325",
+        "install/ort/include/onnxruntime_env_config_keys.h": "2d531fef7dd4ffd22f35d219e1a795dbaa1c94a4a7fd29397c0982232e4ca332",
+        "install/ort/include/onnxruntime_ep_c_api.h": "db86df0f846b8d3bdbf429a5c76c5805293196575ca3c475878612591cd18e51",
+        "install/ort/include/onnxruntime_ep_device_ep_metadata_keys.h": "855ce482f28f6e10d6c364b7e7c39bc79ded58d2d12a6fe04d0a63fee5249a20",
+        "install/ort/include/onnxruntime_error_code.h": "5ce3b054e798eced8d14f5b86e98692fd33470463f96194ce0700a2d53dd8721",
+        "install/ort/include/onnxruntime_experimental_c_api.h": "8eba5f79972508e19ed9c2c0f5b78491ac4a34bf00c023f6b2adf5505bab3bfa",
+        "install/ort/include/onnxruntime_experimental_c_api.inc": "0fe7a1b9ca9df68c7f9ca9bf9654c52c63434b70d16c0cb7ba9f80c5386d0529",
+        "install/ort/include/onnxruntime_experimental_cxx_api.h": "f7a36d1547d85def0761c94fccb0f7d1afce7ad719c81df4c89a954f890ef3d4",
+        "install/ort/include/onnxruntime_float16.h": "88b242845d25981633a0bbd1c148e273cf8bfb016ea3f57c4af41a06530f72b0",
+        "install/ort/include/onnxruntime_lite_custom_op.h": "5ac84897a95ee5fa5b5bbbeb84dd51f0768e83b293716b147f114e63b28fdf85",
+        "install/ort/include/onnxruntime_run_options_config_keys.h": "973037c14b0f1af0854ae25cd676776f79dbcfd2a6791f6ee17a5374c2a62550",
+        "install/ort/include/onnxruntime_session_options_config_keys.h": "f3a80fcec7fa9e38de3191fc48714231892bc9c5dc8a06adecebf946a1937a29",
+        "install/ort/include/provider_options.h": "cb7206ffd06ba31b9f7e5f6089a6206f0c720c10c3adcc61db7f829c86691cfc",
+        "install/ort/lib/cmake/onnxruntime/onnxruntimeConfig.cmake": "880b8c3ceae1ac013b7442b852ae4f7674a439803a2f8dcb875f5043913e62bc",
+        "install/ort/lib/cmake/onnxruntime/onnxruntimeConfigVersion.cmake": "a09302eb64b69a1cd1f14759d0b233c44471c490c4c538fa10c95773ee5feb15",
+        "install/ort/lib/cmake/onnxruntime/onnxruntimeTargets-release.cmake": "0d000bfc7bc2c24b2d9c06ee68169b6a70827951ea5024234c16bceb1964de71",
+        "install/ort/lib/cmake/onnxruntime/onnxruntimeTargets.cmake": "0b84a062f97cfdb408a8eb17e5a2cc72df2bb171521785ff2f67aae39310da2a",
+        "install/ort/lib/libonnxruntime.so": "1461ef7cc3d9e49982591721683cc3e3a55580aeca9a5254e7aac47b75ee4bab",
+        "install/ort/lib/libonnxruntime.so.1": "1461ef7cc3d9e49982591721683cc3e3a55580aeca9a5254e7aac47b75ee4bab",
+        "install/ort/lib/libonnxruntime.so.1.28.0": "1461ef7cc3d9e49982591721683cc3e3a55580aeca9a5254e7aac47b75ee4bab",
+        "install/ort/lib/libonnxruntime_providers_shared.so": "086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d",
+        "install/ort/lib/pkgconfig/libonnxruntime.pc": "a2f7648ae8e956860bb1e35fac27e2aa1ababe1449a29d7207aca9c3d945fa65"
+      }
+    },
+    "Windows-cpu": {
+      "version": "1.28.0",
+      "assets": [
+        {
+          "url": "https://github.com/microsoft/onnxruntime/releases/download/v1.28.0/onnxruntime-win-x64-1.28.0.zip",
+          "sha256": "abef733dacbe2f571547a7150b479b5cb9cc0df22f96c24983a42cadb1b4f8bc"
+        }
+      ],
+      "roots": [
+        "install/ort"
+      ],
+      "files": {
+        "install/ort/GIT_COMMIT_ID": "c7b502512e05a29cca9fb4e220d5d847e67075173fdce3a125166fc60bfe4491",
+        "install/ort/LICENSE": "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674",
+        "install/ort/Privacy.md": "bfb7712b075f3f07e3ebee5dc2a296d1de32dbf71ad28663f73d1538cb6c3b08",
+        "install/ort/README.md": "2f4fe7bd0ce28472fc7b61f70b4e1978c3858177a7d02e63dc8d72be6ee383eb",
+        "install/ort/ThirdPartyNotices.txt": "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866",
+        "install/ort/VERSION_NUMBER": "b056072036db8b4f37fbdb84a6c45992ceea413fd481b7a0489288c0708f2fae",
+        "install/ort/bin/onnxruntime.dll": "18370c375f07357fa5874344a9d9ac17e6b6fe1eb18b1dd209d79483b4470257",
+        "install/ort/bin/onnxruntime_providers_shared.dll": "599629fa643707defe9156140ae5edd73531f221aa97b7585b1c9bb0a93586f8",
+        "install/ort/include/cpu_provider_factory.h": "e2f658eeace78d79a8df82f233dcdeea135db498a77766156054bfc0d1d06c21",
+        "install/ort/include/onnxruntime_c_api.h": "e3a01cdb382b2ba52267bf8a1a40d60b1197a1bac4da55667fe4d84e244f589a",
+        "install/ort/include/onnxruntime_cxx_api.h": "0765fc56924999b06b4c01f665d8fbd368582fed7a856a22ce1ed686a73e8be2",
+        "install/ort/include/onnxruntime_cxx_inline.h": "e6c0478ab86467cfb4ac8694df3081ad1d42585c16f024d107638fb197e92f4a",
+        "install/ort/include/onnxruntime_env_config_keys.h": "e56d37fd1e6497e9c8e8e5bd81732cd5414b4dc0867f3e8badb60101502d0435",
+        "install/ort/include/onnxruntime_ep_c_api.h": "612dd6c3b5c7fa8f936fe07e1d8da4dc4727890011305b4f67279b132aa1c8e0",
+        "install/ort/include/onnxruntime_ep_device_ep_metadata_keys.h": "d2970b305076cefa0e5b740758ac9b67c2450f7cebc89e2f7db6813c735a85d2",
+        "install/ort/include/onnxruntime_error_code.h": "6690bf0df3f7a7a9c4f38597dc3232042e432b48ea166cb5672f72a49d32b742",
+        "install/ort/include/onnxruntime_experimental_c_api.h": "6639049e3ae65548c251bebfc53ccedc2f2f275ebc1c342cbe6180f35a4c84cc",
+        "install/ort/include/onnxruntime_experimental_c_api.inc": "c48203a7c2081054349d3318adccb8fdd8252e8a80ee828cbcf69bfc3ff409fa",
+        "install/ort/include/onnxruntime_experimental_cxx_api.h": "b998fbb7abd4ce0760a6b2fecc731c68bdf7932327fe9c1aa8edb0b53747e3aa",
+        "install/ort/include/onnxruntime_float16.h": "9b45e1bc0fe19d9d53f272b168f5cab616e26eb00136c3a1b78f394c9b1b6757",
+        "install/ort/include/onnxruntime_lite_custom_op.h": "d65413bf8ca63fb71efcb0f9e14f996736367cf72ea3421d18b3370def1e483b",
+        "install/ort/include/onnxruntime_run_options_config_keys.h": "38cfec5817e67990f242bbf7177db730a4d60f5ed256b4832f02ac38c3fd6d06",
+        "install/ort/include/onnxruntime_session_options_config_keys.h": "79d27ec166bfca980e2349ec7240b7b36e7a7501165c310ca04750cbba5edcd0",
+        "install/ort/include/onnxruntime_training_c_api.h": "f920338841fce3ba9976882a8ec20155462298c12486a4e0bb6af29306d26330",
+        "install/ort/include/onnxruntime_training_cxx_api.h": "c4e31c020e3a087c751b31358bb97891ff1c11c5c6c47565e2fc2c1200ecf844",
+        "install/ort/include/onnxruntime_training_cxx_inline.h": "0a1b67caad64a7fc5a7aa489c8e4dc57ba11ba2d3c18b398a81ee3d864a50383",
+        "install/ort/include/provider_options.h": "74f8accd5b30fbfe8abb24ca279e634657b446bf5b9be520badaaebcea63cade",
+        "install/ort/lib/onnxruntime.dll": "18370c375f07357fa5874344a9d9ac17e6b6fe1eb18b1dd209d79483b4470257",
+        "install/ort/lib/onnxruntime.lib": "b9fc3cd678257d88a111b0773ede4bfceaf0fe95daab4379f2b2b37348a68781",
+        "install/ort/lib/onnxruntime.pdb": "612bbfb213a32a7416cfcac8828281e2d7d5c29bdcde3f50c2f6e91fc18fba40",
+        "install/ort/lib/onnxruntime_providers_shared.dll": "599629fa643707defe9156140ae5edd73531f221aa97b7585b1c9bb0a93586f8",
+        "install/ort/lib/onnxruntime_providers_shared.lib": "8f8ee251580eabd4374c11f59df8b4bfe397b638a78f0f438df68442e95030a7",
+        "install/ort/lib/onnxruntime_providers_shared.pdb": "5df485b13e5fe8bad2c147a477d5d8dde1b4c0c8b6b28df8f65dcb449b145fd1"
+      }
+    },
+    "Windows-directml": {
+      "version": "1.24.4",
+      "assets": [
+        {
+          "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg",
+          "sha256": "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
+        },
+        {
+          "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+          "sha256": "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
+        }
+      ],
+      "roots": [
+        "directml",
+        "install/ort"
+      ],
+      "files": {
+        "directml/DirectML.dll": "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1",
+        "install/ort/bin/onnxruntime.dll": "e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40",
+        "install/ort/bin/onnxruntime_providers_shared.dll": "265c8daf29637cb259cac8be9f08f2cd45f3883f0f0e4949cbfddd5b4cbec3b6",
+        "install/ort/include/cpu_provider_factory.h": "e2f658eeace78d79a8df82f233dcdeea135db498a77766156054bfc0d1d06c21",
+        "install/ort/include/dml_provider_factory.h": "e0bf35c3a45df1e41aa3659d8502ca525a669134c0f537a549ff555ae8c12261",
+        "install/ort/include/onnxruntime_c_api.h": "7f03541b0233c53b8c91855910c9382c4fb4a26b8fe099965c7c3cad1af2ced6",
+        "install/ort/include/onnxruntime_cxx_api.h": "e87667c6b012dbc558d30f9ba20c0c45409115250cf464d239289ffdaad64af2",
+        "install/ort/include/onnxruntime_cxx_inline.h": "4384055d20a0f329e5201c26a3b8cc39961c19aa0816bbe7062de21919261696",
+        "install/ort/include/onnxruntime_env_config_keys.h": "e56d37fd1e6497e9c8e8e5bd81732cd5414b4dc0867f3e8badb60101502d0435",
+        "install/ort/include/onnxruntime_ep_c_api.h": "7de0ebae527f18b39fbeb3129d5781a995e76f685842c2e16aa0468230e6368b",
+        "install/ort/include/onnxruntime_ep_device_ep_metadata_keys.h": "1c38be37547202840fa73207b3e572bbb1d40ce676523ff8ae04254226c75f27",
+        "install/ort/include/onnxruntime_float16.h": "9b45e1bc0fe19d9d53f272b168f5cab616e26eb00136c3a1b78f394c9b1b6757",
+        "install/ort/include/onnxruntime_lite_custom_op.h": "dc8c07b23fa4f3de619f23e793ea965be922d52add62409866ce7aef03acec01",
+        "install/ort/include/onnxruntime_run_options_config_keys.h": "38cfec5817e67990f242bbf7177db730a4d60f5ed256b4832f02ac38c3fd6d06",
+        "install/ort/include/onnxruntime_session_options_config_keys.h": "c8f53bc7723293fee23fcb606e6a2199d1588abcebd539a50e690d4607e00af5",
+        "install/ort/include/provider_options.h": "74f8accd5b30fbfe8abb24ca279e634657b446bf5b9be520badaaebcea63cade",
+        "install/ort/lib/onnxruntime.dll": "e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40",
+        "install/ort/lib/onnxruntime.lib": "281d55c95107ad75ac060569c005031baf1bb7fe1011bdc07a6bef1dee8792b5",
+        "install/ort/lib/onnxruntime_providers_shared.dll": "265c8daf29637cb259cac8be9f08f2cd45f3883f0f0e4949cbfddd5b4cbec3b6"
+      }
+    }
+  }
+}

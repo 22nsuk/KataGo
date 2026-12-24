@@ -6,11 +6,11 @@ GitHub's `on` key as a boolean. This is not a replacement for actionlint or CI.
 import ast
 from fnmatch import fnmatchcase
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -545,54 +545,134 @@ printf '%s' "$answer"
         self.assertNotIn('if', install)
         self.assertIn('vcpkg install', install['run'])
 
-    def test_suspended_onnx_blocks_every_build_before_runner_or_container_setup(self):
+    def test_onnx_builds_run_by_default_and_slow_ones_only_on_request(self):
         workflow = load('.github/workflows/onnx-backend.yml')
         self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['include_slow']['default'], 'false')
         jobs = workflow['jobs']
-        self.assertEqual(set(jobs), {'status', 'build-fast', 'build-slow', 'build-tensorrt'})
-        self.assertEqual(jobs['build-fast']['if'], 'false')
+        self.assertEqual(set(jobs), {'build-fast', 'build-slow', 'build-tensorrt', 'validation'})
+        for name, job in jobs.items():
+            self.assertNotIn('continue-on-error', job, name)
+        self.assertNotIn('if', jobs['build-fast'])
+        rows = {(row['ep'], row['os'], row['mode']) for row in jobs['build-fast']['strategy']['matrix']['include']}
+        self.assertEqual(rows, {('cpu', 'windows-latest', 'prebuilt'), ('cpu', 'ubuntu-latest', 'prebuilt'),
+                                ('directml', 'windows-latest', 'nuget')})
         for name in ('build-slow', 'build-tensorrt'):
-            with self.subTest(job=name):
-                self.assertEqual(jobs[name]['if'],
-                                 "false && github.event_name == 'workflow_dispatch' && inputs.include_slow")
+            self.assertEqual(jobs[name]['if'], "github.event_name == 'workflow_dispatch' && inputs.include_slow")
 
-    @unittest.skipIf(os.name == 'nt', 'Runs the Ubuntu reporting step with POSIX paths, bash and cat')
-    def test_suspension_report_produces_the_workflow_marker_without_runtime_tools(self):
+    @unittest.skipIf(os.name == 'nt', 'Runs the Ubuntu step with bash')
+    def test_onnx_validation_passes_only_when_every_selected_build_succeeded(self):
         workflow = load('.github/workflows/onnx-backend.yml')
         self.assertEqual(workflow['on']['workflow_call']['outputs']['validation']['value'],
-                         '${{ jobs.status.outputs.validation }}')
-        status = workflow['jobs']['status']
-        for field in ('if', 'needs', 'uses', 'container', 'services', 'continue-on-error'):
-            self.assertNotIn(field, status)
-        output_source = re.fullmatch(r'\$\{\{\s*steps\.([\w-]+)\.outputs\.validation\s*\}\}',
-                                     status['outputs']['validation'])
-        self.assertIsNotNone(output_source, 'The job output must come from the reporting step')
+                         '${{ jobs.validation.outputs.validation }}')
+        job = workflow['jobs']['validation']
+        self.assertEqual(job['if'], '${{ always() }}')
+        self.assertEqual(set(job['needs']), set(workflow['jobs']) - {'validation'})
+        self.assertEqual(job['outputs'], {'validation': '${{ steps.result.outputs.validation }}'})
+        step, = job['steps']
+        self.assertEqual(step['id'], 'result')
+        self.assertEqual(step['env'], {
+            'FAST': '${{ needs.build-fast.result }}', 'OPENVINO': '${{ needs.build-slow.result }}',
+            'TENSORRT': '${{ needs.build-tensorrt.result }}',
+            'INCLUDE_SLOW': "${{ github.event_name == 'workflow_dispatch' && inputs.include_slow }}"})
+        cases = [('success', 'skipped', 'skipped', slow, slow != 'true') for slow in ('false', '', 'true')]
+        cases += [('success', 'success', 'success', 'true', True), ('success', 'success', 'skipped', 'true', False),
+                  ('success', 'skipped', 'success', 'true', False), ('success', 'success', 'failure', 'true', False)]
+        cases += [(fast, 'skipped', 'skipped', 'false', False) for fast in ('failure', 'cancelled', 'skipped', '')]
+        with tempfile.TemporaryDirectory() as temp:
+            for index, (fast, openvino, tensorrt, slow, passes) in enumerate(cases):
+                with self.subTest(fast=fast, openvino=openvino, tensorrt=tensorrt, slow=slow):
+                    output = Path(temp) / f'output-{index}'
+                    output.touch()
+                    result = subprocess.run(
+                        ['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step['run']],
+                        env={'PATH': os.environ['PATH'], 'FAST': fast, 'OPENVINO': openvino, 'TENSORRT': tensorrt,
+                             'INCLUDE_SLOW': slow, 'GITHUB_OUTPUT': str(output),
+                             'GITHUB_STEP_SUMMARY': str(Path(temp) / 'summary')},
+                        capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                    self.assertEqual(output.read_text(), 'validation=passed\n' if passes else '')
+
+    def test_onnx_runtime_is_checked_on_every_run_before_it_is_cached_or_built_with(self):
+        steps = load('.github/actions/onnx-prepare-ort/action.yml')['runs']['steps']
+        check = next(i for i, step in enumerate(steps) if 'ci_onnx_runtime.py' in step.get('run', ''))
+        # Source builds are pinned by commit instead. No condition on a cache hit.
+        self.assertEqual(steps[check]['if'], "inputs.mode != 'from-source'")
+        self.assertNotIn('continue-on-error', steps[check])
+        for index, step in enumerate(steps):
+            if 'cache/save' in step.get('uses', ''):
+                self.assertLess(check, index)
+            if step['name'].startswith('Fetch') and 'inputs.ep == \'openvino\'' not in step.get('if', ''):
+                self.assertLess(index, check, step['name'])
+        locked = json.loads((ROOT / 'scripts/ci_onnx_runtime.lock.json').read_text(encoding='utf-8'))['targets']
+        systems = {'windows-latest': 'Windows', 'ubuntu-latest': 'Linux'}
+        matrix = load('.github/workflows/onnx-backend.yml')['jobs']['build-fast']['strategy']['matrix']['include']
+        self.assertEqual({f"{systems[row['os']]}-{row['ep']}": row['ort_version'] for row in matrix},
+                         {target: entry['version'] for target, entry in locked.items()})
+
+    def test_onnx_caches_left_from_before_the_suspension_are_never_restored(self):
+        steps = load('.github/actions/onnx-prepare-ort/action.yml')['runs']['steps']
+        caches = [step['with'] for step in steps if 'actions/cache' in step.get('uses', '')]
+        self.assertEqual(len(caches), 4)
+        for cache in caches:
+            self.assertRegex(cache['key'], r'^onnx-(common|ort)-r2-')
+            self.assertNotIn('restore-keys', cache)
+        # The TensorRT container has another toolchain than the hosted runner, with the same runner.os.
+        common = {cache['key'] for cache in caches if cache['key'].startswith('onnx-common')}
+        self.assertEqual(len(common), 1)
+        self.assertIn("inputs.ep == 'tensorrt' && 'ngc' || 'host'", common.pop())
+
+    def test_windows_onnx_dependency_builds_stop_at_the_first_failing_command(self):
+        steps = load('.github/actions/onnx-prepare-ort/action.yml')['runs']['steps']
+        builds = [step for step in steps if step.get('shell') == 'pwsh' and step['name'].startswith(('Build zlib', 'Build protobuf'))]
+        self.assertEqual(len(builds), 2)
+        for step in builds:
+            self.assertTrue(step['run'].startswith('$PSNativeCommandUseErrorActionPreference = $true'), step['name'])
+
+    @unittest.skipIf(os.name == 'nt', 'Runs the Linux container checkout with POSIX paths and sh')
+    def test_tensorrt_checks_out_the_dispatch_sha_after_the_branch_advances(self):
+        job = load('.github/workflows/onnx-backend.yml')['jobs']['build-tensorrt']
+        bootstrap = next(step['run'] for step in job['steps']
+                         if step.get('name', '').startswith('Bootstrap container'))
+        lines = bootstrap.splitlines()
+        start = next(index for index, line in enumerate(lines)
+                     if re.match(r'\s*git (?:init|clone)\b', line))
+        checkout = '\n'.join(lines[start:])
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            commands = root / 'bin'
-            commands.mkdir()
-            # The report needs only shell builtins and cat. An empty workspace and
-            # this PATH prevent it from depending on checkout, downloads or runtimes.
-            shutil.copy2(shutil.which('cat'), commands / 'cat')
-            summary = root / 'summary.md'
-            step_outputs = {}
-            for index, step in enumerate(status['steps']):
-                for field in ('uses', 'if', 'continue-on-error'):
-                    self.assertNotIn(field, step)
-                self.assertEqual(step['shell'], 'bash')
-                output = root / f'output-{index}.txt'
-                result = subprocess.run(
-                    [shutil.which('bash'), '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step['run']],
-                    cwd=root, env={'PATH': str(commands), 'GITHUB_OUTPUT': str(output),
-                                   'GITHUB_STEP_SUMMARY': str(summary)},
-                    capture_output=True, text=True, timeout=10)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                step_outputs[step.get('id')] = dict(line.split('=', 1) for line in
-                                                  output.read_text().splitlines()) if output.exists() else {}
-            self.assertEqual(step_outputs[output_source[1]]['validation'], 'suspended')
-            self.assertIn('NOT VALIDATED', summary.read_text())
-            self.assertFalse((root / 'deps').exists())
-            self.assertFalse((root / 'release').exists())
+            origin = root / 'origin'
+            # Rewrite only the remote URL to a local origin and reject every network
+            # transport. Run the workflow's actual checkout commands unchanged.
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            env.update(GIT_CONFIG_GLOBAL=str(root / 'gitconfig'), GIT_CONFIG_NOSYSTEM='1',
+                       GIT_ALLOW_PROTOCOL='file', GIT_CONFIG_COUNT='1',
+                       GIT_CONFIG_KEY_0=f'url.{origin.as_uri()}.insteadOf',
+                       GIT_CONFIG_VALUE_0='https://github.com/ci-fixture/KataGo.git',
+                       GITHUB_REPOSITORY='ci-fixture/KataGo', GITHUB_REF_NAME='master')
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], env=env, text=True,
+                                               stderr=subprocess.PIPE, timeout=10).strip()
+
+            git('init', '-q', '--initial-branch=master', str(origin))
+            for message in ('requested revision', 'new branch tip'):
+                git('-C', str(origin), '-c', 'user.name=CI Test', '-c', 'user.email=ci@example.invalid',
+                    'commit', '--allow-empty', '-qm', message)
+                if message == 'requested revision':
+                    requested = git('-C', str(origin), 'rev-parse', 'HEAD')
+            self.assertNotEqual(git('-C', str(origin), 'rev-parse', 'HEAD'), requested)
+            for source_sha in (requested, '0' * 40):
+                with self.subTest(source_sha=source_sha):
+                    workspace = root / source_sha
+                    workspace.mkdir()
+                    result = subprocess.run(
+                        ['sh', '-e', '-c', checkout], cwd=workspace,
+                        env={**env, 'GITHUB_SHA': source_sha, 'GITHUB_WORKSPACE': str(workspace)},
+                        capture_output=True, text=True, timeout=15)
+                    if source_sha == requested:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(git('-C', str(workspace), 'rev-parse', 'HEAD'), requested)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, 'Missing source SHA must fail checkout')
 
     def test_fork_entrypoint_links_exist(self):
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')

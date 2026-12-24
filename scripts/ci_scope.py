@@ -78,7 +78,7 @@ def select_checks(event_name: str, event: dict, cwd: Path | None = None) -> tupl
         return all_checks(event_name), 'CI policy change set; keep coverage'
     return {
         'native': True,
-        # ONNX is suspended, so this selects only its status report (docs/KG_CI.md).
+        # Any engine source can reach the ONNX build. Its lock and actions select every check above.
         'onnx': any(name.startswith('cpp/') for name in paths),
         'cuda': event_name != 'push' and any(fnmatchcase(name, pattern) for name in paths for pattern in CUDA_PATHS),
         'board': any(fnmatchcase(name, pattern) for name in paths for pattern in BOARD_PATHS),

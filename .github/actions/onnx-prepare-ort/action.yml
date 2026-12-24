@@ -71,12 +71,13 @@ runs:
         path: |
           deps/install/zlib
           deps/install/protobuf
-        key: onnx-common-${{ runner.os }}-pb-${{ inputs.pb_version }}-zl-${{ inputs.zlib_version }}
+        key: onnx-common-r2-${{ runner.os }}-${{ inputs.ep == 'tensorrt' && 'ngc' || 'host' }}-pb-${{ inputs.pb_version }}-zl-${{ inputs.zlib_version }}
 
     - name: Build zlib (static, Windows)
       if: steps.cache-common.outputs.cache-hit != 'true' && runner.os == 'Windows'
       shell: pwsh
       run: |
+        $PSNativeCommandUseErrorActionPreference = $true  # stop at the first failing command
         curl.exe -L -o "$env:RUNNER_TEMP\zlib.tar.gz" "https://github.com/madler/zlib/releases/download/v${{ inputs.zlib_version }}/zlib-${{ inputs.zlib_version }}.tar.gz"
         tar -xzf "$env:RUNNER_TEMP\zlib.tar.gz" -C "$env:RUNNER_TEMP"
         cmake -S "$env:RUNNER_TEMP\zlib-${{ inputs.zlib_version }}" -B "$env:RUNNER_TEMP\zlib-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}\deps\install\zlib
@@ -97,6 +98,7 @@ runs:
       if: steps.cache-common.outputs.cache-hit != 'true' && runner.os == 'Windows'
       shell: pwsh
       run: |
+        $PSNativeCommandUseErrorActionPreference = $true  # stop at the first failing command
         curl.exe -L -o "$env:RUNNER_TEMP\pb.tar.gz" "https://github.com/protocolbuffers/protobuf/releases/download/v${{ inputs.pb_tag }}/protobuf-cpp-${{ inputs.pb_version }}.tar.gz"
         tar -xzf "$env:RUNNER_TEMP\pb.tar.gz" -C "$env:RUNNER_TEMP"
         # protobuf_MSVC_STATIC_RUNTIME=OFF is REQUIRED: the protobuf default (/MT) would
@@ -134,7 +136,7 @@ runs:
         path: deps/install/ort
         # ov_version is part of the key: an ORT built against one OpenVINO toolkit must
         # not be restored when the toolkit version is bumped (empty for non-OpenVINO rows).
-        key: onnx-ort-${{ runner.os }}-${{ inputs.ep }}-${{ inputs.ort_version }}-${{ inputs.ort_ref }}-ov-${{ inputs.ov_version }}
+        key: onnx-ort-r2-${{ runner.os }}-${{ inputs.ep }}-${{ inputs.ort_version }}-${{ inputs.ort_ref }}-ov-${{ inputs.ov_version }}
 
     # --- prebuilt: official ORT release package (CPU EP ships inside it): zip on Windows, tgz on Linux ---
     - name: Fetch prebuilt ORT (Windows)
@@ -270,6 +272,14 @@ runs:
 
     # NOTE: MIGraphX from-source build slots in here once validated (needs ROCm; deferred).
 
+    # Fork addition: runs on cache hits too, and before saving, so a bad download is never cached.
+    - name: Check ONNX Runtime against the lock
+      if: inputs.mode != 'from-source'
+      shell: bash
+      run: |
+        "$(command -v python3 || command -v python)" -B scripts/ci_onnx_runtime.py \
+          --target "${{ runner.os }}-${{ inputs.ep }}" --version "${{ inputs.ort_version }}"
+
     # Save caches explicitly: actions/cache@v4's post-save does not reliably run inside
     # composite actions, so without these every run would rebuild zlib/protobuf and ORT.
     # Only save when this run actually built the dep (restore cache-missed); the key must
@@ -281,14 +291,14 @@ runs:
         path: |
           deps/install/zlib
           deps/install/protobuf
-        key: onnx-common-${{ runner.os }}-pb-${{ inputs.pb_version }}-zl-${{ inputs.zlib_version }}
+        key: onnx-common-r2-${{ runner.os }}-${{ inputs.ep == 'tensorrt' && 'ngc' || 'host' }}-pb-${{ inputs.pb_version }}-zl-${{ inputs.zlib_version }}
 
     - name: Save ORT cache
       if: steps.cache-ort.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: deps/install/ort
-        key: onnx-ort-${{ runner.os }}-${{ inputs.ep }}-${{ inputs.ort_version }}-${{ inputs.ort_ref }}-ov-${{ inputs.ov_version }}
+        key: onnx-ort-r2-${{ runner.os }}-${{ inputs.ep }}-${{ inputs.ort_version }}-${{ inputs.ort_ref }}-ov-${{ inputs.ov_version }}
 
     - name: Report ORT install tree
       shell: bash

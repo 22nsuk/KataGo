@@ -17,26 +17,21 @@ def completed(selected=True):
     return {
         'plan': {'result': 'success', 'outputs': dict.fromkeys(SCOPE, str(selected).lower())},
         **{job: {'result': 'success' if selected else 'skipped',
-                 'outputs': {'validation': 'suspended'} if job == 'onnx' and selected else {}}
+                 'outputs': {'validation': 'passed'} if job == 'onnx' and selected else {}}
            for job in ci_gate.SELECTED_BY},
     }
 
 
 class GateTests(unittest.TestCase):
-    def test_suspension_report_and_unselected_onnx_both_report_missing_validation(self):
-        self.assertIn('SUSPENDED / NOT VALIDATED', ci_gate.validate(completed()))
+    def test_message_says_whether_onnx_was_validated(self):
+        self.assertIn('inference on the CPU provider only', ci_gate.validate(completed()))
         self.assertIn('no ONNX validation was performed', ci_gate.validate(completed(False)))
 
-    def test_every_check_selected_passes_while_onnx_is_suspended(self):
-        # Manual runs and unreadable change sets select everything. ONNX can only report its
-        # suspension, so requiring more would fail every such run without protecting anything.
-        self.assertTrue(ci_gate.validate(completed()).startswith('Required CI checks passed.'))
-
-    def test_successful_wrapper_requires_exact_suspension_state(self):
+    def test_successful_wrapper_requires_exact_validation_state(self):
         # A reusable workflow with skipped children may succeed; that is not evidence
-        # of either test execution or our explicitly permitted suspension policy.
+        # that any test ran. The old suspension report is no longer accepted either.
         for outputs in (None, {}, [], '', {'validation': ''}, {'validation': True},
-                        {'validation': 'passed'}, {'validation': 'validated'},
+                        {'validation': 'suspended'}, {'validation': 'validated'},
                         {'validation': 'skipped'}, {'validation': 'unknown'}):
             with self.subTest(outputs=outputs):
                 needs = completed()
@@ -140,12 +135,12 @@ class GateTests(unittest.TestCase):
                     self.assertEqual(result.returncode, code, result.stderr)
                     self.assertEqual('All required CI checks passed' in result.stdout, code == 0)
 
-    def test_cli_publishes_suspension_failure_and_macos_note_in_step_summary(self):
-        deferred = completed()
-        blocked = copy.deepcopy(deferred)
+    def test_cli_publishes_result_and_macos_note_in_step_summary(self):
+        passing = completed()
+        blocked = copy.deepcopy(passing)
         blocked['onnx']['outputs'] = {}
         for flags in ([], ['-O']):
-            for needs, code, verdict in ((deferred, 0, 'NOT VALIDATED'), (blocked, 1, 'validation state')):
+            for needs, code, verdict in ((passing, 0, 'DirectML builds were tested'), (blocked, 1, 'validation state')):
                 with self.subTest(flags=flags, code=code), tempfile.TemporaryDirectory() as directory:
                     summary = Path(directory) / 'summary.md'
                     result = subprocess.run(
@@ -157,8 +152,8 @@ class GateTests(unittest.TestCase):
                     self.assertIn(verdict, text)
                     self.assertIn(ci_gate.MACOS_NOTE, text)
                     self.assertIn(ci_gate.MACOS_NOTE, result.stdout)
-                    self.assertNotIn('All required CI checks passed', result.stdout)
-                    self.assertIn('::error::' if code else '::warning::', result.stderr + result.stdout)
+                    self.assertEqual('All required CI checks passed' in result.stdout, code == 0)
+                    self.assertEqual('::error::' in result.stderr, code == 1)
 
 
 if __name__ == '__main__':
