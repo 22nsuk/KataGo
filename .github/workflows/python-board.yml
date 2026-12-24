@@ -14,7 +14,7 @@ permissions:
 jobs:
   board:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
@@ -25,25 +25,30 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
-      - name: Install test dependencies (no torch)
+      - name: Install test dependencies
         run: python -m pip install --disable-pip-version-check numpy==2.2.6 pytest==8.3.5 pillow==13.0.0 sgfmill==1.1.1
-      # The other files in python/tests need torch; TORCH_TESTS in scripts/test_ci_policy.py names them.
-      # Loading a valid performance config imports torch, so five tests of test_perf_config.py are deselected here.
-      # --deselect matches by prefix; scripts/test_ci_policy.py checks that it leaves out only the tests named here.
-      - name: Check boards, generated positions, start position rules, analysis client, and training helpers
+      # PyPI's torch brings the CUDA libraries; this index has the CPU build.
+      - name: Install CPU torch
+        run: python -m pip install --disable-pip-version-check --index-url https://download.pytorch.org/whl/cpu torch==2.16.0+cpu
+      # Every file in python/tests is either named here or in NOT_RUN in scripts/test_ci_policy.py, which gives the reason.
+      - name: Check boards, generated positions, analysis client, training helpers, optimizer, and model export
         working-directory: python
         run: |
           git rev-parse HEAD
-          git hash-object katago/game/board.py katago/game/startposrules.py genrandomposes.py genclumpyposes.py query_analysis_engine_example.py katago/train/perf_config.py katago/utils/training_data_generator.py tune_training_perf.py tests/test_board_zobrist.py tests/test_position_generators.py tests/test_analysis_client.py tests/test_startposrules.py tests/test_perf_config.py tests/test_training_data_generator.py tests/test_tune_training_perf.py
-          python -m pytest tests/test_board_zobrist.py tests/test_position_generators.py tests/test_analysis_client.py tests/test_startposrules.py \
+          set -- tests/test_board_zobrist.py tests/test_position_generators.py tests/test_analysis_client.py tests/test_startposrules.py \
             tests/test_perf_config.py tests/test_training_data_generator.py tests/test_tune_training_perf.py \
-            --deselect tests/test_perf_config.py::test_environment_overrides_config \
-            --deselect tests/test_perf_config.py::test_env_flag_reads_config_for_performance_toggles_only \
-            --deselect tests/test_perf_config.py::test_kernel_config_replaces_default \
-            --deselect tests/test_perf_config.py::test_inductor_settings_are_applied \
-            --deselect tests/test_perf_config.py::test_kernel_config_merges_onto_default_and_rejects_unknown_keys \
-            -v --junitxml="$RUNNER_TEMP/python-board.xml"
+            tests/test_muon_state_loading.py tests/test_floored_weight_decay.py \
+            tests/test_export_attention_bound.py tests/test_export_attention_pv.py
+          python -m pytest "$@" -v -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/python-board.xml"
+          python ../scripts/ci_pytest_skips.py ran "$RUNNER_TEMP/python-board.xml" "$@"
           git diff --exit-code
+      # This tests nothing. It fails when one of these files gains a test that runs without CUDA and so belongs above.
+      - name: Confirm that the files left out for lack of CUDA only skip
+        working-directory: python
+        run: |
+          set -- tests/test_ddp_training_paths.py tests/test_fused_kernels.py
+          python -m pytest "$@" -q -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/needs-cuda.xml"
+          python ../scripts/ci_pytest_skips.py skipped "$RUNNER_TEMP/needs-cuda.xml" "$@"
       - name: Preserve test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
