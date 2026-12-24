@@ -41,7 +41,8 @@ def tree_hashes(deps: Path, roots: list[str]) -> tuple[dict[str, str], list[str]
 
     for root in roots:
         if not (deps / root).is_dir():
-            continue  # its files are then reported as missing
+            bad.append(f'missing directory: {root}')  # otherwise --write would lock an empty list
+            continue
         add_directory(deps / root)
         for folder, directories, files in os.walk(deps / root):
             for directory in directories:

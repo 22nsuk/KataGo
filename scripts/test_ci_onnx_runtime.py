@@ -1,10 +1,13 @@
 """ONNX Runtime lock regressions, without network access."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import ci_onnx_runtime
 
@@ -82,6 +85,35 @@ class OnnxRuntimeLockTests(unittest.TestCase):
         self.assertEqual(self.problems(), ['link to a file that is not checked: install/ort/lib/runtime.so.1'])
         outside.unlink()
         self.assertIn('broken link or special file: install/ort/lib/runtime.so.1', self.problems())
+
+    def test_write_leaves_the_lock_alone_unless_every_root_has_files(self):
+        lock = self.deps / 'lock.json'
+        original = {'targets': {'Test-cpu': {'version': '1.0', 'roots': ['directml', 'install/ort'],
+                                             'files': {'install/ort/old': '0' * 64}}}}
+        lock.write_text(json.dumps(original), encoding='utf-8')
+
+        def write(deps):
+            arguments = ['ci_onnx_runtime.py', '--target', 'Test-cpu', '--version', '1.1', '--deps', str(deps), '--write']
+            output = io.StringIO()
+            with mock.patch.object(ci_onnx_runtime, 'LOCK', lock), mock.patch.object(sys, 'argv', arguments), \
+                    contextlib.redirect_stdout(output):
+                return ci_onnx_runtime.main(), output.getvalue()
+
+        directml = self.deps / 'directml'
+        for deps, message in ((self.deps / 'none', 'missing directory: install/ort'),
+                              (self.deps, 'missing directory: directml'), (self.deps, 'empty directory: directml')):
+            with self.subTest(message=message):
+                if message.startswith('empty'):
+                    directml.mkdir()
+                code, output = write(deps)
+                self.assertEqual(code, 1)
+                self.assertIn(message, output)
+                self.assertEqual(json.loads(lock.read_text(encoding='utf-8')), original)
+        (directml / 'DirectML.dll').write_bytes(b'directml')
+        self.assertEqual(write(self.deps)[0], 0)
+        entry = json.loads(lock.read_text(encoding='utf-8'))['targets']['Test-cpu']
+        self.assertEqual((entry['version'], list(entry['files'])),
+                         ('1.1', ['directml/DirectML.dll', 'install/ort/lib/runtime.so']))
 
     def test_archive_must_be_the_locked_asset(self):
         archive = self.deps / 'download'
