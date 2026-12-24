@@ -18,7 +18,7 @@ from typing import Iterable
 BOARD_PATHS = (
     'python/tests/**', 'python/katago/__init__.py', 'python/katago/game/**',
     'python/genrandomposes.py', 'python/genclumpyposes.py', 'python/query_analysis_engine_example.py',
-    'python/katago/train/__init__.py', 'python/katago/train/perf_config.py',
+    'python/katago/train/**', 'python/muon/**', 'python/export_model_pytorch.py',
     'python/katago/utils/__init__.py', 'python/katago/utils/training_data_generator.py',
     'python/tune_training_perf.py',
     'conftest.py', 'python/conftest.py',

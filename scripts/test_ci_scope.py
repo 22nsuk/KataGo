@@ -66,6 +66,9 @@ class ScopeTests(unittest.TestCase):
                      'python/tests/test_position_generators.py', 'python/tests/test_analysis_client.py',
                      'python/tests/test_startposrules.py',
                      'python/katago/train/__init__.py', 'python/katago/train/perf_config.py',
+                     'python/katago/train/model_pytorch.py', 'python/katago/train/modelconfigs.py',
+                     'python/katago/train/load_model.py', 'python/muon/muon.py', 'python/export_model_pytorch.py',
+                     'python/tests/test_export_attention_bound.py',
                      'python/tests/test_perf_config.py', 'python/katago/utils/__init__.py',
                      'python/katago/utils/training_data_generator.py', 'python/tests/test_training_data_generator.py',
                      'python/tune_training_perf.py', 'python/tests/test_tune_training_perf.py',
@@ -79,8 +82,8 @@ class ScopeTests(unittest.TestCase):
                 for event in ('pull_request', 'push'):
                     self.assertTrue(self.selected_checks(head, event)['board'])
 
-    def test_training_code_that_only_torch_tests_import_does_not_select_board(self):
-        self.write('python/katago/train/model_pytorch.py', '# changed\n')
+    def test_training_script_that_no_test_runs_does_not_select_board(self):
+        self.write('python/train.py', '# changed\n')
         self.assertFalse(self.selected_checks(self.commit())['board'])
 
     def test_unrelated_test_hook_does_not_select_board(self):
