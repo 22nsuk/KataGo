@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import yaml
@@ -75,23 +76,26 @@ def imported_modules(node):
 def files_loaded_by(test, python):
     """The files under python/ that a pytest file may run, itself included, followed through their own imports.
 
-    A script of python/ that the test names in a string, to start it as a program, counts too. Imports inside a
+    A script of python/ that the test or a helper in python/tests names in a string, to start it as a program, counts
+    too. Product code is not searched for such names: it may start scripts that no test reaches. Imports inside a
     function are left out. When two files could be the one imported, both are kept: pytest puts python/ and the test's
     own folder (the first one up without an __init__.py) on sys.path.
     """
     folder = test.parent
     while (folder / '__init__.py').is_file():
         folder = folder.parent
-    scripts = [node.value for node in ast.walk(ast.parse(test.read_text(encoding='utf-8')))
-               if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.fullmatch(r'\w+\.py', node.value)]
-    loaded, pending = set(), [test, *(python / name for name in scripts)]
+    loaded, pending = set(), [test]
     while pending:
         path = pending.pop()
         if path in loaded or not path.is_file():
             continue
         loaded.add(path)
         pending.append(path.parent / '__init__.py')
-        nodes = list(ast.parse(path.read_text(encoding='utf-8')).body)
+        tree = ast.parse(path.read_text(encoding='utf-8'))
+        if python / 'tests' in path.parents:
+            pending.extend(python / node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+                           and isinstance(node.value, str) and re.fullmatch(r'\w+\.py', node.value))
+        nodes = list(tree.body)
         while nodes:
             node = nodes.pop()
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -107,12 +111,31 @@ def files_loaded_by(test, python):
 
 
 def needs_cuda(test):
-    """Whether every test in the file is marked to skip without a CUDA device, so running it on CI would check nothing."""
+    """Whether every test in the file is marked to skip without CUDA devices and to run with them.
+
+    Running such a file on CI would check nothing. Each skipif condition is evaluated for both cases, from the file's
+    top-level assignments and a stand-in for torch.cuda. One that cannot be evaluated does not count, so that a wrong
+    yes cannot leave a CPU test out of CI.
+    """
     body = ast.parse(test.read_text(encoding='utf-8')).body
 
+    def skipped(condition, devices):
+        names = {'torch': SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: devices > 0,
+                                                              device_count=lambda: devices))}
+        for node in body:
+            if isinstance(node, ast.Assign):
+                try:
+                    exec(compile(ast.Module([node], []), str(test), 'exec'), names)
+                except Exception:  # It uses something else than torch.cuda; a condition that needs it fails below.
+                    pass
+        try:
+            return bool(eval(compile(ast.Expression(condition), str(test), 'eval'), names))
+        except Exception:
+            return None
+
     def skips(mark):
-        return (isinstance(mark, ast.Call) and ast.unparse(mark.func) == 'pytest.mark.skipif'
-                and 'cuda' in ast.unparse(mark).lower())
+        return (isinstance(mark, ast.Call) and ast.unparse(mark.func) == 'pytest.mark.skipif' and bool(mark.args)
+                and skipped(mark.args[0], 0) is True and skipped(mark.args[0], 8) is False)
     if any(isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == 'pytestmark' and skips(node.value)
            for node in body):
         return True
@@ -243,6 +266,8 @@ class PolicyTests(unittest.TestCase):
             'tests/pkg/near.py': 'from torch.nn import Module\n', 'tests/pkg/other.py': '',
             'tests/test_c.py': 'def test_c():\n    run([python, str(folder / "export.py"), "missing.py"])\n',
             'export.py': 'import product\n',
+            'tests/test_d.py': 'import starter\nimport tuner\n', 'tests/starter.py': 'def go():\n    run("export.py")\n',
+            'tuner.py': 'def tune():\n    run("lazy.py")\n',
             'tests/test_g.py': 'import train\n', 'tests/train.py': '', 'train.py': 'import torch\n',
         }
         with tempfile.TemporaryDirectory() as temp:
@@ -257,18 +282,27 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(loaded('tests/pkg/test_b.py'), {f'tests/pkg/{name}.py' for name in (
                 '__init__', 'test_b', 'near', 'other')})
             self.assertEqual(loaded('tests/test_c.py'), {'tests/test_c.py', 'export.py', 'product.py'})
+            self.assertEqual(loaded('tests/test_d.py'), {'tests/test_d.py', 'tests/starter.py', 'export.py',
+                                                         'product.py', 'tuner.py'})
             self.assertEqual(loaded('tests/test_g.py'), {'tests/test_g.py', 'tests/train.py', 'train.py'})
 
     def test_only_files_whose_every_test_skips_without_cuda_need_cuda(self):
-        mark = 'pytest.mark.skipif(cuda_count < 1, reason="requires a CUDA device")'
+        count = 'cuda_count = torch.cuda.device_count() if torch.cuda.is_available() else 0\n'
+        marked = '@pytest.mark.skipif(%s, reason="cuda")\ndef test_a(): pass\n'
         with tempfile.TemporaryDirectory() as temp:
             test = Path(temp) / 'test_x.py'
             for text, expected in (
-                    (f'pytestmark = {mark}\ndef test_a(): pass\n', True),
-                    (f'@{mark}\ndef test_a(): pass\n@other\n@{mark}\ndef test_b(): pass\ndef helper(): pass\n', True),
-                    (f'@{mark}\ndef test_a(): pass\ndef test_b(): pass\n', False),
-                    ('@pytest.mark.skipif(windows, reason="Linux only")\ndef test_a(): pass\n', False),
-                    ('import torch\ndef test_a(): torch.cuda.is_available()\n', False),
+                    ('ok = torch.cuda.is_available()\npytestmark = pytest.mark.skipif(not ok)\ndef test_a(): pass\n', True),
+                    (count + '@other\n' + marked % 'cuda_count < 2' + 'def helper(): pass\n', True),
+                    (count + marked % 'cuda_count < 1' + 'def test_b(): pass\n', False),
+                    # Runs only without CUDA, so CI is the place for it.
+                    (count + marked % 'cuda_count > 0', False),
+                    (marked % 'torch.cuda.is_available()', False),
+                    # Not about CUDA, or not known from the source.
+                    (marked % 'True', False),
+                    (marked % 'os.name == "nt"', False),
+                    (marked % 'not cuda_works()', False),
+                    ('def test_a(): torch.cuda.is_available()\n', False),
                     ('def helper(): pass\n', False)):
                 with self.subTest(text=text):
                     test.write_text(text, encoding='utf-8')

@@ -312,9 +312,10 @@ CUDA 장치와 `triton`이 있는 환경에서 `python/` 폴더의 `pytest`로 �
 - 모든 파일이 실행 목록이나 실행하지 않는 목록(`NOT_RUN`, 이유 포함) 가운데 한쪽에 있는지. 하위 폴더까지 pytest의 기본
   이름 규칙(`test_*.py`, `*_test.py`)으로 찾으므로, 업스트림 병합으로 새 파일이 들어오면 어느 쪽인지 정할 때까지 실패합니다.
 - CUDA가 없으면 모두 건너뛰는 파일이 실행 목록에 없는지, 그 이유로 뺀 파일에 CPU 테스트가 새로 생기지 않았는지.
+  `skipif` 조건을 CUDA 장치가 없을 때와 있을 때로 나눠 계산하며, 계산할 수 없는 조건은 CUDA 전용으로 보지 않습니다.
 - 실행하는 파일을 통째로 돌리는지(`--deselect`, `-k` 등으로 일부를 빼지 않음).
 - 실행하는 테스트가 첫머리에서 가져오거나 프로그램으로 실행하는 `python/`의 파일이, 헬퍼와 상대 import를 거친 것까지
-  `scripts/ci_scope.py`의 `BOARD_PATHS`에 있는지. 함수 안의 import는 따라가지 않습니다. 학습 코드(`python/katago/train/`,
+  `scripts/ci_scope.py`의 `BOARD_PATHS`에 있는지. 함수 안의 import와 제품 코드가 띄우는 프로그램은 따라가지 않습니다. 학습 코드(`python/katago/train/`,
   `python/muon/`)는 폴더째 범위에 넣었습니다.
 
 NN 초기화 회귀는 실제 Eigen 모델로 `benchmarknn`의 NN 작업 스레드 1개·4개를 실행해
