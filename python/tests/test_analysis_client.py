@@ -6,7 +6,6 @@ calls and owns child cleanup, so a pre-fix EOF loop cannot leak a test process.
 
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import random
 import runpy
