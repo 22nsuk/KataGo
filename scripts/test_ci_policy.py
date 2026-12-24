@@ -180,31 +180,28 @@ class PolicyTests(unittest.TestCase):
             self.assertTrue(in_board_scope(path), path)
         self.assertLessEqual({path for path in ci_scope.BOARD_PATHS if path.endswith('conftest.py')}, expected)
 
-    def board_pytest_arguments(self):
-        """The arguments of the job's two pytest commands: the files it tests, then the ones it expects to only skip."""
+    def board_pytest_files(self, group=0):
+        """The files of the job's two pytest steps: 0, the ones it tests; 1, the ones it expects to only skip."""
         job = load('.github/workflows/python-board.yml')['jobs']['board']
         # A failed test must fail the job, and with it ci-required.
         for key in ('if', 'continue-on-error', 'defaults'):
             self.assertNotIn(key, job)
-        found = []
-        for step in job['steps']:
-            commands = shell_commands(step.get('run', ''))
-            runs = [i for i, command in enumerate(commands) if command.startswith('python -m pytest ')]
-            if not runs:
-                continue
-            for key in ('if', 'continue-on-error', 'shell'):
-                self.assertNotIn(key, step)
-            self.assertEqual(len(runs), 1)
-            found.append(shlex.split(commands[runs[0]])[3:])
-            # The report that pytest just wrote decides whether the files ran or only skipped.
-            report = found[-1][-1].removeprefix('--junitxml=')
-            mode = ('ran', 'skipped')[len(found) - 1]
-            self.assertEqual(commands[runs[0] + 1], f'python ../scripts/ci_pytest_skips.py {mode} "{report}"')
-        self.assertEqual(len(found), 2)
-        return found
-
-    def board_pytest_files(self, command=0):
-        return {word for word in self.board_pytest_arguments()[command] if word.endswith('.py')}
+        steps = [step for step in job['steps'] if 'pytest' in ''.join(shell_commands(step.get('run', '')))
+                 and 'pip install' not in step['run']]
+        self.assertEqual(len(steps), 2)
+        for key in ('if', 'continue-on-error', 'shell'):
+            self.assertNotIn(key, steps[group])
+        commands = shell_commands(steps[group]['run'])
+        start = next(i for i, command in enumerate(commands) if command.startswith('set -- '))
+        # Both commands get exactly these files. An option such as --deselect or -k would leave out tests of a file
+        # that the list says runs, and without the second command a file that only skipped would pass for tested.
+        flag, mode, report = (('-v', 'ran', 'python-board'), ('-q', 'skipped', 'needs-cuda'))[group]
+        self.assertEqual(commands[start + 1:start + 3], [
+            f'python -m pytest "$@" {flag} -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/{report}.xml"',
+            f'python ../scripts/ci_pytest_skips.py {mode} "$RUNNER_TEMP/{report}.xml" "$@"'])
+        files = shlex.split(commands[start])[2:]
+        self.assertTrue(all(re.fullmatch(r'tests/[\w/]+\.py', file) for file in files), files)
+        return set(files)
 
     def test_every_pytest_file_runs_in_the_board_job_or_has_a_reason_not_to(self):
         # A new file under python/tests, such as one from an upstream merge, fails here until it is put on one side.
@@ -216,13 +213,6 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(run | set(NOT_RUN), found)
         # The job itself checks that these only skip.
         self.assertEqual(self.board_pytest_files(1), {name for name, why in NOT_RUN.items() if why == NEEDS_CUDA})
-
-    def test_board_job_runs_whole_files(self):
-        # --deselect, -k, -m and the like would leave out tests that the file list says run.
-        for command, options in enumerate((['-v', '-o', 'junit_family=xunit1', '--junitxml=$RUNNER_TEMP/python-board.xml'],
-                                           ['-q', '-o', 'junit_family=xunit1', '--junitxml=$RUNNER_TEMP/needs-cuda.xml'])):
-            files = self.board_pytest_files(command)
-            self.assertEqual([word for word in self.board_pytest_arguments()[command] if word not in files], options)
 
     def test_board_scope_covers_what_its_tests_import(self):
         # Without a loaded file in BOARD_PATHS, a PR that changes only that file skips the job.

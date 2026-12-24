@@ -35,20 +35,20 @@ jobs:
         working-directory: python
         run: |
           git rev-parse HEAD
-          python -m pytest tests/test_board_zobrist.py tests/test_position_generators.py tests/test_analysis_client.py tests/test_startposrules.py \
+          set -- tests/test_board_zobrist.py tests/test_position_generators.py tests/test_analysis_client.py tests/test_startposrules.py \
             tests/test_perf_config.py tests/test_training_data_generator.py tests/test_tune_training_perf.py \
             tests/test_muon_state_loading.py tests/test_floored_weight_decay.py \
-            tests/test_export_attention_bound.py tests/test_export_attention_pv.py \
-            -v -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/python-board.xml"
-          python ../scripts/ci_pytest_skips.py ran "$RUNNER_TEMP/python-board.xml"
+            tests/test_export_attention_bound.py tests/test_export_attention_pv.py
+          python -m pytest "$@" -v -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/python-board.xml"
+          python ../scripts/ci_pytest_skips.py ran "$RUNNER_TEMP/python-board.xml" "$@"
           git diff --exit-code
       # This tests nothing. It fails when one of these files gains a test that runs without CUDA and so belongs above.
       - name: Confirm that the files left out for lack of CUDA only skip
         working-directory: python
         run: |
-          python -m pytest tests/test_ddp_training_paths.py tests/test_fused_kernels.py \
-            -q -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/needs-cuda.xml"
-          python ../scripts/ci_pytest_skips.py skipped "$RUNNER_TEMP/needs-cuda.xml"
+          set -- tests/test_ddp_training_paths.py tests/test_fused_kernels.py
+          python -m pytest "$@" -q -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/needs-cuda.xml"
+          python ../scripts/ci_pytest_skips.py skipped "$RUNNER_TEMP/needs-cuda.xml" "$@"
       - name: Preserve test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
