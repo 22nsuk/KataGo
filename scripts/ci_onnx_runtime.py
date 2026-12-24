@@ -58,7 +58,7 @@ def tree_hashes(deps: Path, roots: list[str]) -> tuple[dict[str, str], list[str]
     checked = {deps / name for name in found} - set(links)
     bad += [f'link to a file that is not checked: {path.relative_to(deps).as_posix()}'
             for path in links if path.resolve() not in checked]
-    return found, sorted(bad)
+    return dict(sorted(found.items())), sorted(bad)
 
 
 def problems(entry: dict, deps: Path) -> list[str]:
