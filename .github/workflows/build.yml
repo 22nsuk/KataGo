@@ -73,7 +73,7 @@ jobs:
 
     - name: Upload artifact
       if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: katago-linux-opencl
         path: ${{ runner.temp }}/katago-linux-opencl/katago
@@ -231,7 +231,7 @@ jobs:
         persist-credentials: false
 
     - name: Setup MSVC
-      uses: microsoft/setup-msbuild@v2
+      uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
 
     - name: Identify vcpkg binary cache
       id: vcpkg-cache
@@ -279,7 +279,7 @@ jobs:
 
     - name: Upload artifact
       if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: katago-windows-opencl
         path: cpp/Release/

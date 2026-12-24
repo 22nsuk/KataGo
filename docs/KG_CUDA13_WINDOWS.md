@@ -70,7 +70,7 @@ if ($LASTEXITCODE -ne 0) { throw 'zlib install failed' }
 
 cmake -S cpp -B $buildRoot -G 'Visual Studio 17 2022' -A x64 `
   -T "v143,version=14.44,cuda=$cudaRoot" `
-  -DUSE_BACKEND=CUDA -DNO_LIBZIP=1 -DBUILD_DISTRIBUTED=0 `
+  -DUSE_BACKEND=CUDA -DBUILD_DISTRIBUTED=0 `
   -DCMAKE_CUDA_ARCHITECTURES=89 `
   "-DCUDAToolkit_ROOT=$cudaRoot" `
   "-DCUDNN_INCLUDE_DIR=$cudnnRoot/include" `
