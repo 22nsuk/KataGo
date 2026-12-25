@@ -5,11 +5,52 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <tuple>
 
 namespace fc {
+
+const Experiments& experiments() {
+  static const Experiments instance = []() {
+    auto get = [](const char* name, double defaultValue) {
+      const char* s = std::getenv(name);
+      return s == nullptr || *s == 0 ? defaultValue : std::atof(s);
+    };
+    Experiments e;
+    e.smallQkv = (int)get("KATAGO_FC_SMALL_QKV",0);
+    e.smallAttention = (int)get("KATAGO_FC_SMALL_ATTENTION",0);
+    e.smallOut = (int)get("KATAGO_FC_SMALL_OUT",0);
+    e.smallUp = (int)get("KATAGO_FC_SMALL_UP",0);
+    e.smallDown = (int)get("KATAGO_FC_SMALL_DOWN",0);
+    e.mediumDown = (int)get("KATAGO_FC_MEDIUM_DOWN",0);
+    e.normRotation = (int)get("KATAGO_FC_NORM_ROTATION",8);
+    e.ffnRotation = (int)get("KATAGO_FC_FFN_ROTATION",8);
+    e.balanceIn = get("KATAGO_FC_BALANCE_IN",0);
+    e.balanceFfn = get("KATAGO_FC_BALANCE_FFN",0);
+    e.valueRotation = (int)get("KATAGO_FC_VALUE_ROTATION",0);
+    e.gptqOrder = get("KATAGO_FC_GPTQ_ORDER",0) != 0;
+    e.gptqDamping = get("KATAGO_FC_GPTQ_DAMPING",0.01);
+    if((e.normRotation != 8 && e.normRotation != 32 && e.normRotation != 128) || (e.ffnRotation != 8 && e.ffnRotation != 32))
+      throw StringError("FastCUDA: unsupported KATAGO_FC_NORM_ROTATION or KATAGO_FC_FFN_ROTATION");
+    if(!(e.gptqDamping > 0.0) || e.balanceIn < 0.0 || e.balanceIn > 1.0 || e.balanceFfn < 0.0 || e.balanceFfn > 1.0)
+      throw StringError("FastCUDA: KATAGO_FC_GPTQ_DAMPING or KATAGO_FC_BALANCE_* out of range");
+    return e;
+  }();
+  return instance;
+}
+
+int normRotationSize(int channels, int paddedFfn) {
+  if(!usesHadamard(channels))
+    return 0;
+  return channels == 384 && paddedFfn == 1152 ? experiments().normRotation : 8;
+}
+int ffnRotationSize(int channels, int paddedFfn) {
+  if(!usesHadamard(channels))
+    return 0;
+  return channels == 384 && paddedFfn == 1152 ? experiments().ffnRotation : 8;
+}
 
 bool supportsFastKernels(int majorComputeCapability) {
   return majorComputeCapability >= 8 && currentDeviceHasKernels();
@@ -62,10 +103,10 @@ void transposeWeights(const MatMulLayerDesc& mm, std::vector<float>& dst, size_t
 
 // Fixed signs break correlations among neighboring channels. Keep
 // packing independent of the model filename, device and thread order.
-std::vector<float> rotationDiagonal(int channels) {
+std::vector<float> rotationDiagonal(int channels, int blockSize) {
   std::vector<float> diagonal(channels);
   uint32_t state = 0x9e3779b9u;
-  constexpr float scale = 0.3535533905932738f;
+  const float scale = blockSize == 8 ? 0.3535533905932738f : (float)std::sqrt(1.0 / blockSize);
   for(int i = 0; i < channels; i++) {
     state ^= state << 13;
     state ^= state >> 17;
@@ -77,13 +118,14 @@ std::vector<float> rotationDiagonal(int channels) {
 
 // Insert the same orthogonal change of basis on both sides of the dot
 // product. For a row x after RMS normalization and a projection row w,
-// (x D H) (w D H)^T = x w^T, since H H^T = 8 I and D^2 = I / 8.
+// (x D H) (w D H)^T = x w^T, since H H^T = n I and D^2 = I / n for
+// transforms of n points, usually 8.
 // Fold D into gamma, so the only runtime work before INT8 quantization
-// is the 8-point Hadamard transform in rmsNormKernel. Nothing is
+// is the Hadamard transform in rmsNormKernel. Nothing is
 // changed in the residual stream or the attention head layout.
-void rotateInputs(std::vector<float>& w, std::vector<float>& gamma) {
-  rotateRows(w,(int)gamma.size());
-  const std::vector<float> diagonal = rotationDiagonal((int)gamma.size());
+void rotateInputs(std::vector<float>& w, std::vector<float>& gamma, int blockSize) {
+  rotateRows(w,(int)gamma.size(),blockSize);
+  const std::vector<float> diagonal = rotationDiagonal((int)gamma.size(),blockSize);
   for(size_t i = 0; i < gamma.size(); i++)
     gamma[i] *= diagonal[i];
 }
@@ -115,15 +157,15 @@ std::vector<float> packRope(const TransformerAttentionDesc& attn, int nnXLen, in
 }
 } // namespace
 
-void rotateRows(std::vector<float>& w, int channelsInt) {
+void rotateRows(std::vector<float>& w, int channelsInt, int blockSize) {
   const size_t channels = channelsInt;
-  testAssert(channels > 0 && channels % 8 == 0 && w.size() % channels == 0);
-  const std::vector<float> diagonal = rotationDiagonal(channelsInt);
+  testAssert(channels > 0 && channels % blockSize == 0 && w.size() % channels == 0);
+  const std::vector<float> diagonal = rotationDiagonal(channelsInt,blockSize);
   for(size_t row = 0; row < w.size(); row += channels) {
     float* x = w.data() + row;
     for(size_t i = 0; i < channels; i++)
       x[i] *= diagonal[i];
-    for(size_t step = 1; step < 8; step *= 2) {
+    for(size_t step = 1; step < (size_t)blockSize; step *= 2) {
       for(size_t block = 0; block < channels; block += step * 2) {
         for(size_t i = block; i < block + step; i++) {
           const float a = x[i];
@@ -136,7 +178,7 @@ void rotateRows(std::vector<float>& w, int channelsInt) {
   }
 }
 
-HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn) {
+HostPair packPairUnrotated(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn) {
   const size_t C = ffn.numChannels;
   const size_t F = paddedFfn;
   testAssert(paddedFfn >= ffn.ffnChannels);
@@ -153,18 +195,30 @@ HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc
   transposeWeights(ffn.linearGate,pair.wUg,F,C);
   pair.wDown.resize(C * F);
   transposeWeights(ffn.linear2,pair.wDown,0,F);
+  return pair;
+}
 
-  if(usesHadamard((int)C)) {
-    rotateInputs(pair.wQkv,pair.norm1.gamma);
-    rotateInputs(pair.wUg,pair.norm2.gamma);
-    // Rotate the input of linear2 as well. The gate, which SwiGLU multiplies by, applies the diagonal, and ffnUpKernel
-    // applies the Hadamard transform.
-    rotateRows(pair.wDown,(int)F);
-    const std::vector<float> diagonal = rotationDiagonal((int)F);
-    for(size_t f = 0; f < F; f++)
-      for(size_t c = 0; c < C; c++)
-        pair.wUg[(F + f) * C + c] *= diagonal[f];
-  }
+void rotatePair(HostPair& pair) {
+  const size_t C = pair.norm1.gamma.size();
+  const size_t F = pair.wDown.size() / C;
+  if(!usesHadamard((int)C))
+    return;
+  const int normBlock = normRotationSize((int)C,(int)F);
+  const int ffnBlock = ffnRotationSize((int)C,(int)F);
+  rotateInputs(pair.wQkv,pair.norm1.gamma,normBlock);
+  rotateInputs(pair.wUg,pair.norm2.gamma,normBlock);
+  // Rotate the input of linear2 as well. The gate, which SwiGLU multiplies by, applies the diagonal, and ffnUpKernel
+  // applies the Hadamard transform.
+  rotateRows(pair.wDown,(int)F,ffnBlock);
+  const std::vector<float> diagonal = rotationDiagonal((int)F,ffnBlock);
+  for(size_t f = 0; f < F; f++)
+    for(size_t c = 0; c < C; c++)
+      pair.wUg[(F + f) * C + c] *= diagonal[f];
+}
+
+HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn) {
+  HostPair pair = packPairUnrotated(attn,ffn,paddedFfn);
+  rotatePair(pair);
   return pair;
 }
 

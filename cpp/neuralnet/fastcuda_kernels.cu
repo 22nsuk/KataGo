@@ -32,7 +32,6 @@ void checkCuda(cudaError_t err, int line) {
 
 constexpr int MASK_WORDS = 12; // Mask bits per input, in 32-bit words, whatever its size
 constexpr int ATTENTION_WARPS = 12;
-constexpr int FFN_UP_WARPS = 8;
 
 //--------------------------------------------------------------------------------------------------
 // Device helpers
@@ -210,7 +209,8 @@ __global__ void packWeightsKernel(
 
 // LANES lanes of a warp handle one row, each owning several vectors of 4 consecutive channels.
 // MaxC is the number of channels, or the largest supported number if Variable.
-template<int MaxC, int LANES, bool Rotate, bool Variable>
+// Rotate is the size of the Hadamard transform, 0, 8 or up to 4*LANES.
+template<int MaxC, int LANES, int Rotate, bool Variable>
 __global__ void __launch_bounds__(256, 4)
 rmsNormKernel(
   const half* __restrict__ X,
@@ -219,7 +219,7 @@ rmsNormKernel(
   float* __restrict__ rowScale,
   int M, int Mp_alloc, float eps, int runtimeC
 ) {
-  static_assert(MaxC % (4*LANES) == 0 && LANES >= 2);
+  static_assert(MaxC % (4*LANES) == 0 && LANES >= 2 && Rotate <= 4*LANES);
   constexpr int VECS = MaxC / (4*LANES);
   const int channels = Variable ? runtimeC : MaxC;
   const int row = (blockIdx.x * blockDim.x + threadIdx.x) / LANES;
@@ -256,17 +256,20 @@ rmsNormKernel(
     float2 gb = __half22float2(*reinterpret_cast<const half2*>(&graw.y));
     ss = fmaf(a.x, a.x, fmaf(a.y, a.y, fmaf(b.x, b.x, fmaf(b.y, b.y, ss))));
     float y0 = a.x * ga.x, y1 = a.y * ga.y, y2 = b.x * gb.x, y3 = b.y * gb.y;
-    if constexpr (Rotate) {
+    if constexpr (Rotate != 0) {
       // An 8-point Hadamard transform. The matching weight rows and gamma were
       // prepared by rotateInputs in fastcuda_dispatch.cpp. Adjacent lanes finish
       // the last butterfly without a second pass over the activations.
       const float a0 = y0+y1, a1 = y0-y1, a2 = y2+y3, a3 = y2-y3;
       y0 = a0+a2; y1 = a1+a3; y2 = a0-a2; y3 = a1-a3;
-      const float sign = (lane & 1) ? -1.0f : 1.0f;
-      y0 = __shfl_xor_sync(group,y0,1,LANES) + sign*y0;
-      y1 = __shfl_xor_sync(group,y1,1,LANES) + sign*y1;
-      y2 = __shfl_xor_sync(group,y2,1,LANES) + sign*y2;
-      y3 = __shfl_xor_sync(group,y3,1,LANES) + sign*y3;
+      #pragma unroll
+      for (int mask = 1; mask < Rotate / 4; mask *= 2) {
+        const float sign = (lane & mask) ? -1.0f : 1.0f;
+        y0 = __shfl_xor_sync(group,y0,mask,LANES) + sign*y0;
+        y1 = __shfl_xor_sync(group,y1,mask,LANES) + sign*y1;
+        y2 = __shfl_xor_sync(group,y2,mask,LANES) + sign*y2;
+        y3 = __shfl_xor_sync(group,y3,mask,LANES) + sign*y3;
+      }
     }
     vals[v][0] = y0; vals[v][1] = y1; vals[v][2] = y2; vals[v][3] = y3;
     mx = fmaxf(mx, fmaxf(fmaxf(fabsf(y0), fabsf(y1)), fmaxf(fabsf(y2), fabsf(y3))));
@@ -844,6 +847,27 @@ attentionKernel(
 // In all projections, a zero template width means that the width is given at launch instead. The grid
 // always covers the output with an integral number of tiles.
 
+// Runs load(slot, stage) and compute(slot, stage) for all stages with STAGES buffers, of which STAGES-1 are prefetched.
+// An empty group is committed when nothing is left to load, so that the wait always covers the current stage. This keeps
+// more loads in flight than the two-buffer loops below, which helps when few blocks run and the memory latency dominates.
+template<int STAGES, typename Load, typename Compute>
+__device__ __forceinline__ void runPipeline(int numStages, Load&& load, Compute&& compute) {
+  static_assert(STAGES >= 3);
+  #pragma unroll
+  for (int s = 0; s < STAGES - 1; s++) {
+    if (s < numStages) load(s, s);
+    else asm volatile("cp.async.commit_group;\n");
+  }
+  #pragma unroll 1
+  for (int ks = 0; ks < numStages; ks++) {
+    asm volatile("cp.async.wait_group %0;\n" :: "n"(STAGES - 2));
+    __syncthreads();
+    if (ks + STAGES - 1 < numStages) load((ks + STAGES - 1) % STAGES, ks + STAGES - 1);
+    else asm volatile("cp.async.commit_group;\n");
+    compute(ks % STAGES, ks);
+  }
+}
+
 // Copies columns [kOff, kOff+64) of Rows rows of src, each K bytes long, into shared memory.
 // K is a multiple of 32, so the last tile of a row may be half empty and is filled with zeros.
 template<bool Partial, int Rows, int Threads>
@@ -992,7 +1016,9 @@ qkvKernel(
   };
 
   const int K_STAGES = (K_DIM + 63) / 64;
-  if constexpr (STAGES == 3) {
+  if constexpr (STAGES >= 4) {
+    runPipeline<STAGES>(K_STAGES, load_stage, [&](int cur, int) { compute_stage(cur); });
+  } else if constexpr (STAGES == 3) {
     load_stage(0, 0);
     load_stage(1, 1);
     #pragma unroll
@@ -1071,8 +1097,9 @@ qkvKernel(
 
 // The two input projections of the FFN and SwiGLU, with INT8 output and one scale per token and group
 // of 64 channels.
-template<int FixedK, int FixedF, int STAGES, bool Rotate>
-__global__ void __launch_bounds__(FFN_UP_WARPS * 32, 2)
+// Rotate is the size of the Hadamard transform of the output, 0, 8 or 32. BM is the number of rows per tile.
+template<int FixedK, int FixedF, int STAGES, int Rotate, int BM = 128>
+__global__ void __launch_bounds__(BM / 16 * 32, 2)
 ffnUpKernel(
   const int8_t* __restrict__ A,
   const float*  __restrict__ sA,
@@ -1085,8 +1112,7 @@ ffnUpKernel(
   const int C_DIM = FixedK ? FixedK : runtimeK;
   const int FFN_DIM = FixedF ? FixedF : int(gridDim.y) * 64;
   constexpr bool PARTIAL = FixedK == 0 || FixedK % 64 != 0;
-  constexpr int NTH = FFN_UP_WARPS * 32;
-  constexpr int BM = 128;
+  constexpr int NTH = BM / 16 * 32;
   constexpr int WM = 32;
   constexpr int MR = WM / 16;
 
@@ -1172,7 +1198,9 @@ ffnUpKernel(
   };
 
   const int KS = (C_DIM + 63) / 64;
-  if constexpr (STAGES == 3) {
+  if constexpr (STAGES >= 4) {
+    runPipeline<STAGES>(KS, ld, [&](int cur, int) { comp(cur); });
+  } else if constexpr (STAGES == 3) {
     ld(0, 0); ld(1, 1);
     #pragma unroll
     for (int ks = 0; ks < KS; ks++) {
@@ -1226,7 +1254,7 @@ ffnUpKernel(
         float g1 = (float)accG[mr][nt][hr*2+1] * sa * swg[nt].y;
         float2 th = fast_tanh2(h0, h1);
         float su0 = fmaf(h0, th.x, h0), su1 = fmaf(h1, th.y, h1);
-        if constexpr (Rotate) {
+        if constexpr (Rotate != 0) {
           // The first of the three steps of an 8-point Hadamard transform. Because of laneOrder32, p holds 8 consecutive
           // channels. The matching rows of the output projection and the gate were prepared by packPair in
           // fastcuda_dispatch.cpp.
@@ -1242,7 +1270,7 @@ ffnUpKernel(
       #pragma unroll
       for (int nt = 0; nt < 4; nt++)
         hp[ridx][nt] = live ? __floats2half2_rn(p[nt*2], p[nt*2+1]) : __float2half2_rn(0.0f);
-      if constexpr (Rotate) {
+      if constexpr (Rotate != 0) {
         #pragma unroll
         for (int step = 1; step < 4; step *= 2) {
           #pragma unroll
@@ -1251,6 +1279,18 @@ ffnUpKernel(
             const __half2 a = hp[ridx][i], b = hp[ridx][i+step];
             hp[ridx][i] = __hadd2(a, b);
             hp[ridx][i+step] = __hsub2(a, b);
+          }
+        }
+        if constexpr (Rotate == 32) {
+          // The four lanes of a row hold 8 consecutive channels each, so two more steps give a 32-point transform.
+          #pragma unroll
+          for (int mask = 1; mask < 4; mask *= 2) {
+            const bool upper = (q4 & mask) != 0;
+            #pragma unroll
+            for (int i = 0; i < 4; i++) {
+              const __half2 other = __shfl_xor_sync(0xffffffffu, hp[ridx][i], mask);
+              hp[ridx][i] = upper ? __hsub2(other, hp[ridx][i]) : __hadd2(hp[ridx][i], other);
+            }
           }
         }
       }
@@ -1297,8 +1337,8 @@ ffnUpKernel(
 
 // The output projection of attention, added to the residual stream in D. The input has one scale per
 // token and group of 32 channels.
-template<int FixedK, int FixedN, int BN>
-__global__ void __launch_bounds__(4 * BN, 2)
+template<int FixedK, int FixedN, int BN, int BM = 128, int STAGES = 2>
+__global__ void __launch_bounds__(BM / 32 * BN, 2)
 attentionOutKernel(
   const int8_t* __restrict__ A,
   const float*  __restrict__ sA_col,
@@ -1309,9 +1349,9 @@ attentionOutKernel(
 ) {
   const int K_DIM = FixedK ? FixedK : runtimeK;
   const int N_DIM = FixedN ? FixedN : int(gridDim.y) * BN;
-  constexpr int BM = 128, WM = 32, WN = 32, WM_W = BM / WM, WN_W = BN / WN, MR = WM / 16, NT = WN / 8;
+  constexpr int WM = 32, WN = 32, WM_W = BM / WM, WN_W = BN / WN, MR = WM / 16, NT = WN / 8;
   constexpr int NTH = WM_W * WN_W * 32;
-  __shared__ __align__(16) struct { int8_t a[2][BM * 64]; int8_t w[2][BN * 64]; } smem;
+  __shared__ __align__(16) struct { int8_t a[STAGES][BM * 64]; int8_t w[STAGES][BN * 64]; } smem;
 
   const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, gr = lane >> 2, q4 = lane & 3;
   const int wm = (WN_W == 2) ? (warp >> 1) : ((WN_W == 4) ? (warp >> 2) : (warp / WN_W));
@@ -1388,16 +1428,20 @@ attentionOutKernel(
   };
 
   const int KS = (K_DIM + 63) / 64;
-  ld(0, 0);
-  #pragma unroll 1
-  for (int ks = 0; ks < KS; ks++) {
-    int cur = ks & 1;
-    // The previous stage is free once every warp reaches this barrier.
-    // Prefetch while computing instead of taking two barriers per step.
-    asm volatile("cp.async.wait_group 0;\n");
-    __syncthreads();
-    if (ks + 1 < KS) ld(cur ^ 1, ks + 1);
-    comp(cur, ks);
+  if constexpr (STAGES >= 3) {
+    runPipeline<STAGES>(KS, ld, comp);
+  } else {
+    ld(0, 0);
+    #pragma unroll 1
+    for (int ks = 0; ks < KS; ks++) {
+      int cur = ks & 1;
+      // The previous stage is free once every warp reaches this barrier.
+      // Prefetch while computing instead of taking two barriers per step.
+      asm volatile("cp.async.wait_group 0;\n");
+      __syncthreads();
+      if (ks + 1 < KS) ld(cur ^ 1, ks + 1);
+      comp(cur, ks);
+    }
   }
 
   #pragma unroll
@@ -1442,8 +1486,8 @@ attentionOutKernel(
 
 // The output projection of the FFN, added to the residual stream in D. The input has one scale per
 // token and group of 64 channels.
-template<int FixedK, int FixedN, int BN, int WN, int UNROLL>
-__global__ void __launch_bounds__(4 * (BN / WN) * 32, 2)
+template<int FixedK, int FixedN, int BN, int WN, int UNROLL, int BM = 128, int STAGES = 2>
+__global__ void __launch_bounds__(BM / 32 * (BN / WN) * 32, 2)
 ffnDownKernel(
   const int8_t* __restrict__ A,
   const float*  __restrict__ sA_col,
@@ -1454,9 +1498,9 @@ ffnDownKernel(
 ) {
   const int K_DIM = FixedK ? FixedK : runtimeK;
   const int N_DIM = FixedN ? FixedN : int(gridDim.y) * BN;
-  constexpr int BM = 128, WM = 32, WM_W = BM / WM, WN_W = BN / WN, MR = WM / 16, NT = WN / 8;
+  constexpr int WM = 32, WM_W = BM / WM, WN_W = BN / WN, MR = WM / 16, NT = WN / 8;
   constexpr int NTH = WM_W * WN_W * 32;
-  __shared__ __align__(16) struct { int8_t a[2][BM * 64]; int8_t w[2][BN * 64]; } smem;
+  __shared__ __align__(16) struct { int8_t a[STAGES][BM * 64]; int8_t w[STAGES][BN * 64]; } smem;
 
   const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, gr = lane >> 2, q4 = lane & 3;
   const int wm = (WN_W == 2) ? (warp >> 1) : ((WN_W == 4) ? (warp >> 2) : (warp / WN_W));
@@ -1563,16 +1607,20 @@ ffnDownKernel(
   };
 
   const int KS = K_DIM / 64;
-  ld(0, 0);
-  #pragma unroll UNROLL
-  for (int ks = 0; ks < KS; ks++) {
-    int cur = ks & 1;
-    // The previous stage is free once every warp reaches this barrier.
-    // Prefetch while computing instead of taking two barriers per step.
-    asm volatile("cp.async.wait_group 0;\n");
-    __syncthreads();
-    if (ks + 1 < KS) ld(cur ^ 1, ks + 1);
-    comp(cur, ks);
+  if constexpr (STAGES >= 3) {
+    runPipeline<STAGES>(KS, ld, comp);
+  } else {
+    ld(0, 0);
+    #pragma unroll UNROLL
+    for (int ks = 0; ks < KS; ks++) {
+      int cur = ks & 1;
+      // The previous stage is free once every warp reaches this barrier.
+      // Prefetch while computing instead of taking two barriers per step.
+      asm volatile("cp.async.wait_group 0;\n");
+      __syncthreads();
+      if (ks + 1 < KS) ld(cur ^ 1, ks + 1);
+      comp(cur, ks);
+    }
   }
 
   #pragma unroll
@@ -1725,6 +1773,8 @@ struct Stack {
   int ffn;
   int area;
   int sm;
+  int normRotation;
+  int ffnRotation;
   DeviceBuffers buffers;
   std::vector<DevicePair> pairs;
 };
@@ -1744,6 +1794,7 @@ constexpr size_t maskedBytes(int paddedArea) {
 // tiles, including for non-power-of-two batches. QKV is dead by the time
 // the FFN intermediate is produced, so both use the same scratch region.
 struct StackScratch {
+  const int batch;
   const int rows;
   const int padded;
   int8_t* quant;
@@ -1753,8 +1804,8 @@ struct StackScratch {
   uint32_t* maskBits;
   size_t bytes = 0;
 
-  StackScratch(const Stack& stack, int batch, void* workspace) :
-    rows(batch * stack.area), padded(((rows + 127) / 128 + 1) * 128) {
+  StackScratch(const Stack& stack, int batch_, void* workspace) :
+    batch(batch_), rows(batch * stack.area), padded(((rows + 127) / 128 + 1) * 128) {
     auto take = [&](size_t len) {
       auto ptr = workspace ? static_cast<uint8_t*>(workspace) + bytes : nullptr;
       bytes += (len + 255) & ~size_t(255);
@@ -1785,6 +1836,12 @@ void attention(const Stack& stack, int batch, const DevicePair* pair, StackScrat
   // For widths that are not a multiple of 128, qkvKernel has already applied RoPE.
   const bool rotated = stack.channels % 128 != 0;
   const bool oneSplit = !rotated && stack.sm >= 90;
+  if(stack.area == 361 && !rotated && (!pair || batch <= experiments().smallAttention)) {
+    // With 12 warps for 6 query tiles, half of the warps only help to load K and V.
+    run(attentionKernel<Masked,4,false>,4,384);
+    if(pair)
+      return;
+  }
   if(stack.area == 361) {
     if(rotated) run(attentionKernel<Masked,2,true>,2,384);
     else if(oneSplit) run(attentionKernel<Masked,1,false>,1,384);
@@ -1829,6 +1886,12 @@ void qkv(const Stack& stack, const DevicePair& l, StackScratch& b, cudaStream_t 
     kernel<<<tileGrid(b.rows,tileRows,columns,tileColumns),threads,0,s>>>(
       b.quant,b.rowScale,l.qkv.w,l.qkv.scale,b.qkv,b.rows,l.rope,stack.area,stack.channels);
   };
+  if constexpr (C == 384) {
+    if(b.batch <= experiments().smallQkv) {
+      run(qkvKernel<C,64,64,2,2,2,4,false,false>,64,64,128);
+      return;
+    }
+  }
   if constexpr (C == 0) {
     if(stack.channels % 128 != 0)
       run(qkvKernel<0,128,96,4,3,2,3,false,true>,128,96,384);
@@ -1849,10 +1912,16 @@ void qkv(const Stack& stack, const DevicePair& l, StackScratch& b, cudaStream_t 
 
 template<int C>
 void attentionOut(const Stack& stack, const DevicePair& l, half* x, StackScratch& b, cudaStream_t s) {
-  auto run = [&](auto kernel, int tileColumns) {
-    kernel<<<tileGrid(b.rows,128,stack.channels,tileColumns),4 * tileColumns,0,s>>>(
+  auto run = [&](auto kernel, int tileColumns, int tileRows = 128) {
+    kernel<<<tileGrid(b.rows,tileRows,stack.channels,tileColumns),tileRows / 32 * tileColumns,0,s>>>(
       b.quant,b.groupScale,l.out.w,l.out.scale,x,b.rows,b.padded,stack.channels);
   };
+  if constexpr (C == 384) {
+    if(b.batch <= experiments().smallOut) {
+      run(attentionOutKernel<C,C,64,64,4>,64,64);
+      return;
+    }
+  }
   if constexpr (C == 0) {
     if(stack.channels % 64 != 0)
       run(attentionOutKernel<0,0,32>,32);
@@ -1867,29 +1936,52 @@ void attentionOut(const Stack& stack, const DevicePair& l, half* x, StackScratch
 
 template<int C, int F>
 void ffnUp(const Stack& stack, const DevicePair& l, StackScratch& b, cudaStream_t s) {
-  auto run = [&](auto kernel) {
-    kernel<<<tileGrid(b.rows,128,stack.ffn,64),FFN_UP_WARPS * 32,0,s>>>(
+  auto run = [&](auto kernel, int tileRows = 128) {
+    kernel<<<tileGrid(b.rows,tileRows,stack.ffn,64),tileRows / 16 * 32,0,s>>>(
       b.quant,b.rowScale,l.upGate.w,l.upGate.scale,reinterpret_cast<int8_t*>(b.qkv),b.groupScale,b.rows,b.padded,
       stack.channels);
   };
+  if constexpr (C == 384 && F == 1152) {
+    const bool small = b.batch <= experiments().smallUp;
+    if(stack.ffnRotation == 32) {
+      if(small) run(ffnUpKernel<C,F,4,32,64>,64);
+      else if(stack.sm >= 89) run(ffnUpKernel<C,F,3,32>);
+      else run(ffnUpKernel<C,F,2,32>);
+      return;
+    }
+    if(small) {
+      run(ffnUpKernel<C,F,4,8,64>,64);
+      return;
+    }
+  }
   if constexpr (C == 0) {
     if(usesHadamard(stack.channels))
-      run(ffnUpKernel<0,0,2,true>);
+      run(ffnUpKernel<0,0,2,8>);
     else
-      run(ffnUpKernel<0,0,2,false>);
+      run(ffnUpKernel<0,0,2,0>);
   }
   else if((stack.sm == 89 && C != 192) || (stack.sm >= 90 && C >= 256))
-    run(ffnUpKernel<C,F,3,usesHadamard(C)>);
+    run(ffnUpKernel<C,F,3,usesHadamard(C) ? 8 : 0>);
   else
-    run(ffnUpKernel<C,F,2,usesHadamard(C)>);
+    run(ffnUpKernel<C,F,2,usesHadamard(C) ? 8 : 0>);
 }
 
 template<int C, int F>
 void ffnDown(const Stack& stack, const DevicePair& l, half* x, StackScratch& b, cudaStream_t s) {
-  auto run = [&](auto kernel, int tileColumns, int warpColumns) {
-    kernel<<<tileGrid(b.rows,128,stack.channels,tileColumns),4 * 32 * (tileColumns / warpColumns),0,s>>>(
+  auto run = [&](auto kernel, int tileColumns, int warpColumns, int tileRows = 128) {
+    kernel<<<tileGrid(b.rows,tileRows,stack.channels,tileColumns),tileRows / 32 * 32 * (tileColumns / warpColumns),0,s>>>(
       reinterpret_cast<int8_t*>(b.qkv),b.groupScale,l.down.w,l.down.scale,x,b.rows,b.padded,stack.ffn);
   };
+  if constexpr (C == 384 && F == 1152) {
+    if(b.batch <= experiments().smallDown) {
+      run(ffnDownKernel<F,C,64,32,1,64,4>,64,32,64);
+      return;
+    }
+    if(b.batch <= experiments().mediumDown) {
+      run(ffnDownKernel<F,C,64,32,1,128,3>,64,32,128);
+      return;
+    }
+  }
   if constexpr (C == 0) {
     if(stack.channels % 64 != 0)
       run(ffnDownKernel<0,0,32,32,1>,32,32);
@@ -1923,16 +2015,26 @@ void rmsNorm(const Stack& stack, const half* x, const half* gamma, float eps, St
     kernel<<<b.padded / 8,8 * lanes,0,s>>>(x,gamma,b.quant,b.rowScale,b.rows,b.padded,eps,c);
   };
   if constexpr (C == 0) {
-    if(!usesHadamard(c)) run(rmsNormKernel<256,32,false,true>,32);
-    else if(c <= 256) run(rmsNormKernel<256,32,true,true>,32);
-    else if(c <= 384) run(rmsNormKernel<384,32,true,true>,32);
-    else if(c <= 512) run(rmsNormKernel<512,32,true,true>,32);
-    else if(c <= 768) run(rmsNormKernel<768,32,true,true>,32);
-    else run(rmsNormKernel<1024,32,true,true>,32);
+    if(!usesHadamard(c)) run(rmsNormKernel<256,32,0,true>,32);
+    else if(c <= 256) run(rmsNormKernel<256,32,8,true>,32);
+    else if(c <= 384) run(rmsNormKernel<384,32,8,true>,32);
+    else if(c <= 512) run(rmsNormKernel<512,32,8,true>,32);
+    else if(c <= 768) run(rmsNormKernel<768,32,8,true>,32);
+    else run(rmsNormKernel<1024,32,8,true>,32);
   }
   else {
     constexpr int lanes = C % 64 != 0 ? 8 : C % 128 != 0 ? 16 : 32;
-    run(rmsNormKernel<C,lanes,usesHadamard(C),false>,lanes);
+    if constexpr (C == 384) {
+      if(stack.normRotation == 128) {
+        run(rmsNormKernel<C,lanes,128,false>,lanes);
+        return;
+      }
+      if(stack.normRotation == 32) {
+        run(rmsNormKernel<C,lanes,32,false>,lanes);
+        return;
+      }
+    }
+    run(rmsNormKernel<C,lanes,usesHadamard(C) ? 8 : 0,false>,lanes);
   }
 }
 
@@ -2011,6 +2113,8 @@ std::shared_ptr<Stack> uploadStack(
   stack->ffn = ffn;
   stack->area = area;
   stack->sm = sm;
+  stack->normRotation = normRotationSize(channels,ffn);
+  stack->ffnRotation = ffnRotationSize(channels,ffn);
   const auto* k = findStack(channels,ffn);
   if(k && k->ffn == ffn)
     stack->run = k->run;
