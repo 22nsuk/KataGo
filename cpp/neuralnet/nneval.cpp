@@ -448,6 +448,15 @@ bool NNEvaluator::isAnyThreadUsingFP16() const {
   return false;
 }
 
+bool NNEvaluator::isAnyThreadUsingInt8() const {
+  lock_guard<std::mutex> lock(bufferMutex);
+  for(const int& isUsingInt8: serverThreadsIsUsingInt8) {
+    if(isUsingInt8)
+      return true;
+  }
+  return false;
+}
+
 static void serveEvals(
   string randSeedThisThread,
   NNEvaluator* nnEval,
@@ -520,6 +529,7 @@ void NNEvaluator::spawnServerThreads() {
   {
     lock_guard<std::mutex> lock(bufferMutex);
     serverThreadsIsUsingFP16.resize(numThreads,0);
+    serverThreadsIsUsingInt8.resize(numThreads,0);
   }
 
   queryQueue.unsetReadOnly();
@@ -558,6 +568,7 @@ void NNEvaluator::killServerThreads() {
     delete serverThreads[i];
   serverThreads.clear();
   serverThreadsIsUsingFP16.clear();
+  serverThreadsIsUsingInt8.clear();
 
   // Can unset now that threads are dead
   isKilled = false;
@@ -718,11 +729,13 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   testAssert(numThreadsToUse > 0);
 
   // Left populated after the benchmark returns, deliberately: callers query
-  // isAnyThreadUsingFP16() afterward to report what precision was measured.
+  // isAnyThreadUsingFP16() and isAnyThreadUsingInt8() afterward to report what precision was measured.
   {
     std::lock_guard<std::mutex> lock(bufferMutex);
     if(serverThreadsIsUsingFP16.size() < (size_t)numThreadsToUse)
       serverThreadsIsUsingFP16.resize(numThreadsToUse,0);
+    if(serverThreadsIsUsingInt8.size() < (size_t)numThreadsToUse)
+      serverThreadsIsUsingInt8.resize(numThreadsToUse,0);
   }
 
   NNEvalBenchmarkResult result;
@@ -780,6 +793,8 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
             std::lock_guard<std::mutex> lock(bufferMutex);
             if((size_t)threadIdx < serverThreadsIsUsingFP16.size())
               serverThreadsIsUsingFP16[threadIdx] = NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
+            if((size_t)threadIdx < serverThreadsIsUsingInt8.size())
+              serverThreadsIsUsingInt8[threadIdx] = NeuralNet::isUsingInt8(gpuHandle) ? 1 : 0;
           }
 
           MiscNNInputParams nnInputParams;
@@ -928,7 +943,9 @@ void NNEvaluator::serve(
   {
     lock_guard<std::mutex> lock(bufferMutex);
     testAssert(serverThreadIdx < serverThreadsIsUsingFP16.size());
+    testAssert(serverThreadIdx < serverThreadsIsUsingInt8.size());
     serverThreadsIsUsingFP16[serverThreadIdx] = gpuHandle == NULL ? 0 : NeuralNet::isUsingFP16(gpuHandle) ? 1 : 0;
+    serverThreadsIsUsingInt8[serverThreadIdx] = gpuHandle == NULL ? 0 : NeuralNet::isUsingInt8(gpuHandle) ? 1 : 0;
     numServerThreadsStartingUp--;
     if(numServerThreadsStartingUp <= 0)
       mainThreadWaitingForSpawn.notify_all();
