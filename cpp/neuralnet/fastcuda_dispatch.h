@@ -25,10 +25,12 @@ bool supportsFastKernels(int majorComputeCapability);
 
 // Whether the kernels can run this attention block and the FFN block after it.
 bool matchesPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn);
-// The weights of the pair as the kernels expect them, with zeros for the padding of the FFN.
+// The weights of the pair as the kernels expect them, with zeros for the padding of the FFN. Leaves ropeCosSin empty,
+// since it depends on the size of the input.
 HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
 // Applies a fixed orthogonal rotation of the columns to each row of w. In stacks where usesHadamard is true, the
-// inputs of the first projections are rotated in the same way, which spreads outliers over several channels.
+// inputs of the Q, K and V projections and of all FFN projections are rotated in the same way, which spreads outliers
+// over several channels.
 void rotateRows(std::vector<float>& w, int channels);
 // Scales each V row and inversely the matching column of the output projection, so that the values of all channels
 // have similar magnitudes. Returns the factor applied to each V row.
@@ -38,7 +40,7 @@ struct Calibration;
 // Finds the longest run of supported pairs starting at blocks[start], uploads it, and sets consumed to its number of
 // blocks. Returns null if there is none. calibration may be null, and must outlive the stack.
 std::shared_ptr<Stack> makeStack(
-  int sm, int channels, const std::vector<std::pair<int,unique_ptr_void>>& blocks,
+  int sm, int channels, int nnXLen, int nnYLen, const std::vector<std::pair<int,unique_ptr_void>>& blocks,
   int start, int& consumed, cudaStream_t stream, const Calibration* calibration);
 
 } // namespace fc
