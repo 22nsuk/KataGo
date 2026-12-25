@@ -27,7 +27,6 @@
 
 #ifdef USE_CUTLASS_FUSED_FFN
 #include "../neuralnet/cudafusedffn.h"
-#include "../neuralnet/cudaint8.h"
 #endif
 
 // Backend selector for the shared implementation file included below. See the comment at the
