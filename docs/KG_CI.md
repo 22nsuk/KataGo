@@ -6,17 +6,17 @@
 
 캐시는 재사용할 입력이나 컴파일 결과를 제공할 뿐, 검증 성공을 대신하지 않습니다.
 코드가 바뀌면 기존 플랫폼 빌드와 네이티브 테스트를 유지합니다. macOS 빌드는 CI에서 빼고
-매일 따로 실행합니다(아래 "macOS는 CI에서 빼고 매일 따로 검사합니다"). ONNX는 아래의
-일시 중단 정책을 적용하며, 중단된 검사를 검증 성공으로 기록하지 않습니다.
+매일 따로 실행합니다(아래 "macOS는 CI에서 빼고 매일 따로 검사합니다"). ONNX는 2026-12-25에
+재개했으며, 범위와 근거는 아래 ONNX 절에 있습니다.
 
 | 워크플로 | 자동 실행 | 수동 실행과 검증 범위 |
 | --- | --- | --- |
-| CI | 모든 `master` 대상 PR와 `master` push | `plan` job이 CI 정책 테스트를 실행하고 변경 범위를 한 번 계산합니다. 그 결과로 아래 재사용 워크플로를 호출한 뒤, 항상 `ci-required`로 결과를 집계합니다. 수동 실행은 모든 검사를 선택하며, ONNX는 중단 보고로 통과합니다. |
+| CI | 모든 `master` 대상 PR와 `master` push | `plan` job이 CI 정책 테스트를 실행하고 변경 범위를 한 번 계산합니다. 그 결과로 아래 재사용 워크플로를 호출한 뒤, 항상 `ci-required`로 결과를 집계합니다. 수동 실행은 모든 검사를 선택합니다. |
 | Build and Test | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Linux·Windows의 OpenCL·ROCm 4개 빌드와 `runtests`를 실행합니다. GPU 실기 승인이 아닙니다. |
 | Build and Test (macOS) | 매일 네 번까지 `master`에서 예약 실행합니다. `master`에서 이미 성공한 커밋은 건너뜁니다. CI는 호출하지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. macOS 코드를 바꾸는 PR과 릴리스 소스 확인에는 수동으로 실행합니다. |
 | Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, GPU와 무관한 기대 출력(`runOutputTests.txt`, `bookhtml/`)과 포크 fixture의 커밋본 비교([기대 출력](KG_EXPECTED_OUTPUTS.md)), [로컬 테스트 실행기](KG_LOCAL_TESTS.md)가 테스트 스크립트에서 읽는 단위 확인(katago 없이), 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
 | Training data ThreadSanitizer | 학습 데이터 변환·탐색 초기화·관련 테스트 모델·빌드 및 캐시 설정 경로가 바뀐 PR에서 별도 실행합니다. | Linux Eigen TSan 빌드로 다수 worker의 지연 Search 초기화를 검사합니다. `workflow_dispatch`로도 실행할 수 있으며 `ci-required`에는 포함하지 않습니다. [검사 방법](KG_TRAINING_DATA.md#회귀검사) |
-| ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | 현재는 `suspended` 상태 보고만 실행합니다. CPU·DirectML·OpenVINO·TensorRT의 의존성 복원·다운로드·빌드·실행을 모두 중단하며, 개별 수동 실행의 `include_slow=true`도 이를 해제하지 않습니다. |
+| ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | CPU Linux·CPU Windows·DirectML을 빌드하고 `runtests`, CPU 제공자의 실제 추론, ONNX 모델 파일 테스트를 실행합니다. OpenVINO·TensorRT는 이 워크플로를 `include_slow=true`로 수동 실행할 때만 빌드합니다. GPU 추론은 검사하지 않습니다. |
 | Windows CUDA source bundles | C++·번들 스크립트·잠금 파일·CI 설정 변경 PR에서 CI가 호출합니다. | CUDA 12·13 프로필을 모두 빌드·검사합니다. `master` push는 중복 번들을 만들지 않으며, 릴리스 소스 검증은 별도로 수동 실행합니다. |
 | Python board regressions | 바둑판 코드, 국면 생성기와 분석 요청 헬퍼, 학습 코드(`python/katago/train/`, `python/muon/`, `tune_training_perf.py`)와 모델 내보내기(`export_model_pytorch.py`), 학습 데이터 파일 선택(`training_data_generator.py`), `python/tests` 아래 파일, `python/katago/__init__.py`, 상위 conftest, pytest 설정 또는 CI 설정이 바뀐 PR와 `master` push에서 실행합니다. | Python 3.12와 CPU용 `torch`에서 Board 해시·캡처 undo, 두 생성기의 출력과 분석 요청 좌표, 분석 클라이언트의 EOF·예외 처리와 프로세스 정리, 학습 성능 설정과 튜닝의 판정 함수, 학습 데이터 파일의 재시작·재섞기 순서, Muon 옵티마이저의 상태 복원과 weight decay 하한, 어텐션 모델 내보내기를 검사합니다. GPU가 필요한 테스트는 실행하지 않습니다([검증과 효과 측정](#검증과-효과-측정)). |
 
@@ -48,7 +48,6 @@ Windows ROCm은 `version`과 `runtests`를 각각 필수 단계로 실행합니�
 일반 플랫폼·ONNX 산출물의 보관은 14일로 제한합니다. root 증거와 Python board JUnit
 결과와 `training-workers-tsan-proof`(실행별 로그·결과)는 7일, CUDA 산출물·증거는 14일입니다.
 중요한 증거는 만료 전에 별도로 보존해야 합니다.
-ONNX 중단 중에는 ONNX 빌드 산출물을 새로 만들지 않습니다.
 
 ## 필수 체크와 병합 보호
 
@@ -56,7 +55,7 @@ ONNX 중단 중에는 ONNX 빌드 산출물을 새로 만들지 않습니다.
 일반 빌드, 선택된 엔진·ONNX·CUDA·Board 검사의 결과를 확인합니다. 선택된 검사의
 실패·취소·생략, 누락된 결과, 잘못된 scope 출력은 모두 실패입니다. `false`로 명시적으로
 제외한 검사만 `skipped`를 허용합니다. 이 판정은 Python 최적화 모드에서도 비활성화되지 않습니다.
-ONNX는 재사용 워크플로의 실행 결과와 별도로 전달되는 상태를 확인합니다.
+ONNX는 재사용 워크플로의 실행 결과와 별도로 전달되는 `validation=passed`를 확인합니다.
 재사용 워크플로의 `success`만으로 빌드·추론 성공을 인정하지 않습니다(아래 ONNX 절).
 
 문서 전용 PR에서도 CI와 정책 검사 및 최종 체크가 실행됩니다. 따라서 경로 필터로
@@ -138,74 +137,61 @@ GitHub의 macOS arm64 러너가 자주 모자라, 배정받지 못한 job이 약
 - 멈추기: PR 하나는 `gate:hold` 라벨을 붙입니다. 전체는 `mode`를 `observe`로 되돌리고
   `pr-risk-gate-merge.yml`을 지운 PR을 병합합니다(스킬의 `install.py --enforce off`).
 
-## ONNX 일시 중단과 검증 상태
+## ONNX 검증
+
+기본 실행은 CPU Linux·CPU Windows·DirectML 세 조합입니다. 각 조합은 KataGo를 빌드하고
+`runtests`와 `runtinynntests`, `runonnxmodelfiletests`, `dumponnx` 왕복을 실행합니다. GitHub
+러너에는 GPU가 없으므로 DirectML 조합도 **추론은 CPU 제공자로만** 검사합니다. DirectML·OpenVINO·
+TensorRT의 실제 GPU 추론은 별도로 확인해야 합니다. OpenVINO·TensorRT는 ORT를 소스에서 빌드해
+오래 걸리므로 `include_slow=true` 수동 실행에서만 돕니다. 그 제공자를 검증·배포하려면 해당 조합의
+실행 증거를 따로 확보합니다.
+
+`cpp/` 변경, CI 설정 변경, 수동 실행, 빈 변경 집합, 이력·이벤트 확인 실패에서 ONNX 검증이
+필수입니다. 워크플로·action·잠금 파일은 CI 설정에 들어갑니다. 문서 전용 변경이나 `cpp/` 밖의
+코드만 바뀐 변경에서는 실행하지 않습니다.
+
+마지막 `ONNX validation` 작업은 세 조합이 모두 성공하고, 수동으로 고른 느린 조합도 성공했을 때만
+`validation=passed`를 내보냅니다. `ci-required`는 선택된 ONNX 작업에서 정확히 이 값을 요구합니다.
+하위 작업이 전부 생략되어 겉으로만 성공한 실행, 누락되거나 다른 값, 실패·취소는 모두 실패입니다.
+
+### 고정한 ONNX Runtime
+
+`scripts/ci_onnx_runtime.lock.json`에 배포본의 주소와 SHA-256, 설치되는 모든 파일의 SHA-256을
+적었습니다. `scripts/ci_onnx_runtime.py`가 두 번 대조하고, 다르면 실패합니다.
+
+- 새로 받은 배포본은 압축을 풀기 전에 대조합니다.
+- 설치된 파일은 캐시에서 복원했든 새로 받았든 빌드마다, 캐시를 저장하기 전에 대조합니다. 파일이
+  바뀌거나 빠지거나 더 있으면 실패합니다. 디렉터리 링크와 빈 디렉터리도 거부합니다. CMake가
+  `include/onnxruntime` 디렉터리가 있으면 그쪽 헤더를 먼저 쓰기 때문입니다. 파일 링크는 대조한 파일을
+  가리킬 때만 허용합니다(Linux의 `.so` 링크).
+
+OpenVINO·TensorRT의 ORT는 배포본이 아니라 `ORT_REF` 커밋의 소스를 빌드하므로 이 잠금에 없습니다.
+zlib·protobuf·OpenVINO 배포본도 버전만 고정하고 해시는 대조하지 않습니다.
+
+버전을 올릴 때는 새 배포본의 출처를 확인해 잠금 파일의 `assets`를 고치고, action과 같은 구조로 푼
+폴더에 `python3 scripts/ci_onnx_runtime.py --target <대상> --version <버전> --deps <폴더> --write`를
+실행합니다. CI가 받은 파일로 잠금 값을 만들지 않습니다.
+
+### 중단과 재개 기록
 
 업스트림은 2026-11-27(한국시간)의
 [`d743f217`](https://github.com/lightvector/KataGo/commit/d743f217ddc76c323f8fa46a51960b0c9ea1f662)에서
-ONNX 작업 세 개를 모두 중단했습니다. 커밋의 설명은 Microsoft의 저장소 조사와
-`microsoft/onnxruntime` 비공개 전환을 사유로 들며, 공개 복구와 영향받은 버전·배포 자산의
-확인을 재개 조건으로 제시합니다. 2026-11-28 확인 시
-[저장소 API](https://api.github.com/repos/microsoft/onnxruntime)와
-[`v1.28.0` 릴리스 API](https://api.github.com/repos/microsoft/onnxruntime/releases/tags/v1.28.0)는
-404를 반환했습니다. 이 응답이나 업스트림의 예방적 중단만으로 포크에 고정된
-런타임이나 캐시가 변조됐다고 판단하지는 않습니다.
+Microsoft의 저장소 조사와 `microsoft/onnxruntime` 비공개 전환을 이유로 ONNX 작업을 중단했고,
+포크도 따랐습니다. 2026-12-25(한국시간)에 다음을 확인하고 재개했습니다.
 
-포크도 ONNX의 세 빌드 작업을 job 수준에서 막습니다. 따라서 캐시 적중 여부와 관계없이
-ORT 의존성 준비 action과 KataGo 빌드·추론 테스트에 진입하지 않습니다. 자동 호출과
-개별 수동 실행 모두 상태 보고 작업만 실행하고, 재사용 워크플로 출력
-`validation=suspended`와 실행 요약으로 **ONNX 미검증**을 표시합니다.
-상태 보고 작업의 `success`는 보고 완료를 뜻하며 ONNX 빌드·추론 성공을 뜻하지 않습니다.
+- 공급자 설명: [Microsoft의 글](https://devblogs.microsoft.com/foundry/foundry-local-repository-update)에
+  따르면 저장소는 12월 10일 다시 공개됐습니다. main·릴리스 브랜치, 태그, 공식 릴리스에서 무단 변경의
+  증거를 찾지 못했고, 영향받은 배포물은 nightly 휠 네 개(`1.33.0.dev20261116009`, `…116010`,
+  `…117018`, `…117024`)입니다. 포크는 이 휠을 쓰지 않습니다.
+- 업스트림은 [`2e446b7f`](https://github.com/lightvector/KataGo/commit/2e446b7f)에서 같은 버전으로 재개했습니다.
+- CPU용 1.28.0: GitHub 배포본의 라이브러리(`.so`, `.dll`, `.lib`)가 중단 전인 2026-07-25에 NuGet에 게시된
+  `Microsoft.ML.OnnxRuntime` 1.28.0의 파일과 바이트까지 같습니다. 배포본에 적힌 소스 커밋은
+  `da9b5e364c465de65c49d91e696cd6485270757f`입니다.
+- DirectML용 `Microsoft.ML.OnnxRuntime.DirectML` 1.24.4(2026-03-17 게시)와 `Microsoft.AI.DirectML`
+  1.15.4(2024-10-28 게시): 받은 패키지가 NuGet 카탈로그의 SHA-512와 같습니다.
 
-변경 범위의 `onnx` 출력은 이 상태 보고 작업을 실행할지만 정합니다. `cpp/` 변경, CI 설정
-변경, 수동 실행, 빈 변경 집합, 이력·이벤트 확인 실패에서 `true`입니다. 문서 전용 변경이나
-`cpp/` 밖의 코드만 바뀐 변경에서는 `false`입니다. 값은 문자열 `true` 또는 `false`여야 하며,
-누락이나 다른 값은 실패로 처리합니다.
-
-`ci-required`는 ONNX 작업이 선택됐으면 그 결과가 `success`이고 출력이 정확히
-`validation=suspended`인지 확인합니다. 작업이 전부 생략되어 겉으로 성공한 경우에도
-상태 출력이 없으면 실패합니다. 알 수 없는 상태, 누락된 출력, 선택된 ONNX 작업의
-실패·취소·생략은 모두 실패입니다. 통과할 때에는 ONNX 중단을 경고와 실행 요약에 함께
-표시하며, 전체 백엔드 검증 성공으로 표현하지 않습니다.
-
-중단 중에는 어떤 변경도 실제 ONNX 검증을 요구하지 않습니다. 이전에는
-`onnx_required` 출력이 ONNX 전용 외부 코드·스키마·테스트·모델, ONNX action,
-`onnx-backend.yml`의 런타임 입력을 바꾼 변경과 전체 수동 실행을 막았습니다. 그러나 중단
-중에는 그 검증을 실행할 방법이 없어, 그런 변경은 병합할 수 없었고 수동 실행은 늘
-실패했습니다. 재개할 때는 아래 4번 조건대로 정확한 SHA에서 세 조합을 다시 검증하므로,
-그 사이에 병합된 ONNX 입력도 그때 함께 검증됩니다. 그래서 이 분기를 지우고 상태 보고
-확인만 남겼습니다. 중단 정책 자체를 바꾸는 워크플로·scope·gate 변경은 일반 CI 변경으로
-검토하고, 회귀 검사로 중단 경계와 다른 필수 검사가 유지되는지 확인합니다.
-
-개별 ONNX 워크플로의 수동 실행은 중단 이유를 확인하는 용도로 사용할 수 있습니다.
-그 실행의 성공을 전체 CI 성공이나 ONNX 배포 승인 증거로 사용하지 않습니다.
-ONNX 중단 중에도 일반 빌드·Root·CUDA·Board 워크플로를 각각 수동 실행할 수 있습니다.
-
-### 재개 조건
-
-재개는 별도 변경에서 다음 조건을 함께 충족한 뒤 수행합니다. 저장소나 URL의 HTTP 200
-응답만으로 자동 재개하지 않습니다.
-
-1. 공식 저장소의 공개 복구와 공급자의 영향 범위 설명을 확인하여 사용할 정확한 ORT
-   버전·소스 ref·배포 자산을 확정하고, 그 선택을 뒷받침하는 출처와 제공되는 해시·서명을
-   기록합니다.
-2. ORT 캐시 namespace를 변경하여 중단 전 payload를 새 검증 없이 재사용하지 않도록 합니다.
-   필요한 다운로드·빌드 입력도 확정한 자산과 일치하도록 갱신합니다.
-3. 세 작업의 중단 guard, 중단 상태 출력과 gate 판정을 함께 변경합니다. 복구된 검증 상태는
-   실제 선택된 하위 작업의 성공을 집계한 뒤에만 내보내며, 모든 작업이 생략된 실행을
-   검증 성공으로 인정하지 않습니다. 어떤 변경에서 ONNX 검증을 필수로 할지(예: ONNX 전용
-   입력의 변경)도 이때 scope와 gate에 다시 정합니다.
-4. 정확한 대상 소스 SHA에서 기본 CPU Linux·CPU Windows·DirectML 세 조합의 빌드와
-   테스트를 확인합니다. OpenVINO·TensorRT의 수동 `include_slow=true` 조건은 유지하고,
-   해당 제공자를 검증·배포하려면 그 조합의 별도 실행 증거도 확보합니다.
-
-기존 ONNX 공통 의존성 캐시는 호스트와 컨테이너의 도구체인 차이를 충분히 구분하지
-않으므로 재개 시 이 경계도 확인해야 합니다. Windows 의존성 빌드에서 여러 네이티브
-명령을 연속 실행하는 단계는 앞선 명령의 실패가 다음 명령에 가려지지 않는지도 확인합니다.
-
-TensorRT 작업을 재개하기 전에 컨테이너의 Git `safe.directory`를 작업 디렉터리로 제한하고,
-브랜치 이름으로 clone하는 단계를 실행의 `GITHUB_SHA`를 checkout하는 단계로 교체합니다.
-브랜치가 전진해도 `git rev-parse HEAD`가 요청한 SHA와 일치하고, 해당 SHA를 가져올 수 없으면
-빌드가 시작되지 않는지 회귀 검사로 확인합니다. GPU 추론은 별도로 검증합니다.
+같은 일이 다시 생기면 세 작업을 job 수준에서 막고, `validation=passed`를 내보내지 않습니다. 중단된
+검사를 성공으로 적지 않습니다. 재개할 때는 캐시 키의 `r2`를 올립니다.
 
 ## 릴리스 소스와 검증 대상
 
@@ -241,7 +227,7 @@ macOS 빌드는 CI에 들지 않으므로, 같은 릴리스 소스 SHA에서 `Bu
 | Windows OpenCL 의존성 | vcpkg의 ABI별 binary archive만 저장합니다. OS·아키텍처·runner 이미지·vcpkg revision·triplet·워크플로 내용의 정확한 키를 사용합니다. | `vcpkg install`을 항상 실행해 현재 ABI에 맞는 패키지만 사용합니다. |
 | Windows CUDA 다운로드 | 대상 프로필·OS·아키텍처·해당 `windows_cuda*.lock.json` 해시로 구분합니다. 압축 다운로드만 저장하며 다른 잠금 파일로의 fallback은 없습니다. | 모든 입력의 잠금 SHA-256/기재된 크기를 재검사한 뒤 새 SDK 구성, 소스 빌드, PE 검사, 네이티브 테스트, ZIP 검증을 수행합니다. |
 | 기존 TheRock 의존성 | 기존 공급자별 캐시와 검증 방식을 유지합니다. | 기존 공급자 캐시에 새로운 서명·해시 보증을 추가하지 않습니다. |
-| ONNX 의존성 | 중단 중에는 기존 ORT 캐시를 복원하거나 새로 저장하지 않습니다. | 다운로드와 빌드·실행도 중단합니다. 재개 시 캐시 namespace를 변경하고 확정된 입력으로 검증합니다. |
+| ONNX 의존성 | zlib·protobuf와 ORT를 `onnx-common-r2-`, `onnx-ort-r2-` 키로 나눠 저장합니다. 공통 키는 OS와 호스트·TensorRT 컨테이너를, ORT 키는 제공자·버전·소스 커밋을 구분합니다. 중단 전 키는 읽지 않습니다. | 배포본 ORT(CPU·DirectML)는 모든 파일을 `scripts/ci_onnx_runtime.lock.json`과 대조한 뒤 KataGo를 빌드·테스트합니다. |
 
 CMakeCache, CMakeFiles, Ninja 상태 파일은 더 이상 공유 캐시로 복원하지 않습니다.
 SDK 경로·Homebrew 경로·파일 시간 정보가 과거 runner를 가리키는 문제를 피하고,
@@ -276,11 +262,11 @@ python3 -B -m unittest discover -s scripts -p test_windows_cuda_bundle.py -v
 변경 범위 판정은 실제 임시 Git 저장소의 수정·삭제·이름 변경·310개 이상의 파일로
 검사합니다. 캐시 입력 검사는 다운로드 함수 자체에 정상/손상된 캐시를 넣어,
 네트워크를 사용하지 않는 cache hit에서도 무결성 검사가 유지되는지 확인합니다.
-구조 검사는 키 격리·기존 테스트 단계·ONNX 중단 guard·상태 출력·수동 opt-in의 연결을
-확인합니다. scope 계산과 이 정책 테스트가 `plan` 한 곳에서만 도는지, macOS job이 CI
+구조 검사는 키 격리·기존 테스트 단계·ONNX의 기본 실행과 수동 opt-in·결과 집계·잠금 확인의
+위치를 확인합니다. scope 계산과 이 정책 테스트가 `plan` 한 곳에서만 도는지, macOS job이 CI
 밖에 있는지도 확인합니다. gate 회귀는 상태 출력 없는 ONNX 성공과 선택된 검사의
 실패·취소·생략·결과 누락을 거부하고, macOS 결과가 gate 입력에 섞이면 실패하는지 검사합니다.
-이 로컬 검사는 실제 플랫폼 CI 실행이나 중단 중 수행하지 않은 ONNX 검증을 대신하지 않습니다.
+이 로컬 검사는 실제 플랫폼 CI 실행을 대신하지 않습니다.
 
 Root 검사 job은 `python/test_*.py`를 이름으로 찾아 모두 실행합니다(`python/kg_python_tests.py`).
 `unittest.TestCase`를 정의한 파일은 엔진 빌드 전에, `--engine`을 받는 스크립트는 빌드한 Eigen 엔진과

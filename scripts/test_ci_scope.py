@@ -111,7 +111,7 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(self.selected_checks(self.commit()),
                          {'native': True, 'onnx': False, 'cuda': False, 'board': False})
 
-    def test_onnx_engine_sources_select_suspension_report_on_pr_and_push(self):
+    def test_onnx_engine_sources_select_onnx_on_pr_and_push(self):
         for name in ('cpp/neuralnet/onnxbackend.cpp', 'cpp/neuralnet/onnxmodelbuilder.h',
                      'cpp/command/dumponnx.cpp'):
             with self.subTest(path=name):
@@ -122,11 +122,11 @@ class ScopeTests(unittest.TestCase):
                     self.assertEqual(self.selected_checks(head, event), {
                         'native': True, 'onnx': True, 'cuda': event == 'pull_request', 'board': False})
 
-    def test_every_onnx_input_selects_only_the_suspension_report(self):
-        # While ONNX cannot run, no change set can ask for more than the status report.
+    def test_every_onnx_input_selects_onnx(self):
         for name in ('cpp/tests/testonnxmodelfile.cpp', 'cpp/tests/models/network.ONNX',
                      'cpp/external/onnx/onnx.proto', '.github/actions/onnx-prepare-ort/action.yml',
-                     '.github/workflows/onnx-backend.yml'):
+                     '.github/workflows/onnx-backend.yml', 'scripts/ci_onnx_runtime.py',
+                     'scripts/ci_onnx_runtime.lock.json'):
             with self.subTest(path=name):
                 self.git('reset', '--hard', self.base)
                 self.write(name, '# changed\n')
@@ -136,7 +136,7 @@ class ScopeTests(unittest.TestCase):
                     self.assertTrue(checks['onnx'])
                     self.assertEqual(set(checks), {'native', 'onnx', 'cuda', 'board'})
 
-    def test_shared_cmake_change_selects_the_onnx_report(self):
+    def test_shared_cmake_change_selects_onnx(self):
         self.write('cpp/CMakeLists.txt', '# shared build\n')
         self.assertTrue(self.selected_checks(self.commit())['onnx'])
 

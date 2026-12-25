@@ -22,12 +22,9 @@
 # its ORT, and extending the release-staging step in onnx-build-katago if it ships extra
 # runtimes.
 #
-# TEMPORARILY SUSPENDED, following upstream d743f217ddc76c323f8fa46a51960b0c9ea1f662.
-# The status job reports missing validation; it does not run or approve ONNX Runtime.
-# Every build is blocked before runner/container setup, cache restore or downloads,
-# including manual include_slow=true. ci-required only checks that this status was reported;
-# no change set can require ONNX validation while it cannot run. See docs/KG_CI.md for the
-# evidence/cache reset, and the gate rule, required before restoring these jobs.
+# Fork additions (docs/KG_CI.md): the prebuilt and nuget runtimes must match
+# scripts/ci_onnx_runtime.lock.json before they are cached or built with, and the last job reports
+# `validation=passed` only after every selected build succeeded. ci-required needs that output.
 
 name: ONNX backend build & test
 
@@ -35,8 +32,8 @@ on:
   workflow_call:
     outputs:
       validation:
-        description: ONNX validation state; suspended does not mean tests passed.
-        value: ${{ jobs.status.outputs.validation }}
+        description: passed only when every selected ONNX build and test succeeded.
+        value: ${{ jobs.validation.outputs.validation }}
     inputs:
       include_slow:
         type: boolean
@@ -44,7 +41,7 @@ on:
   workflow_dispatch:
     inputs:
       include_slow:
-        description: Also build OpenVINO and TensorRT after ONNX validation is restored. Currently suspended.
+        description: Also build OpenVINO and TensorRT ONNX Runtime from source.
         type: boolean
         default: false
 
@@ -64,33 +61,7 @@ env:
   OV_VERSION: 2026.2.1
 
 jobs:
-  status:
-    name: ONNX suspended (not validated)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      validation: ${{ steps.suspension.outputs.validation }}
-    steps:
-      - name: Report suspended ONNX validation
-        id: suspension
-        shell: bash
-        run: |
-          echo 'validation=suspended' >> "$GITHUB_OUTPUT"
-          echo '::warning::ONNX validation is suspended. No ONNX Runtime was restored, downloaded, built or executed. See docs/KG_CI.md.'
-          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          ## ONNX: SUSPENDED — NOT VALIDATED
-
-          CPU, DirectML, OpenVINO and TensorRT builds and tests are disabled, including manual runs.
-          No ONNX Runtime cache is restored and no runtime or ONNX artifact is produced.
-          This successful status report is not a successful ONNX test.
-
-          Suspension follows [upstream d743f217](https://github.com/lightvector/KataGo/commit/d743f217ddc76c323f8fa46a51960b0c9ea1f662).
-          See `docs/KG_CI.md` for the temporary merge policy and restoration requirements.
-          EOF
-
   build-fast:
-    # Intentional constant-false quarantine; do not remove to satisfy a lint warning.
-    if: false
     name: ${{ matrix.ep }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -140,7 +111,7 @@ jobs:
 
   build-slow:
     # from-source ORT builds (1-3h) only on manual dispatch with include_slow=true.
-    if: false && github.event_name == 'workflow_dispatch' && inputs.include_slow
+    if: github.event_name == 'workflow_dispatch' && inputs.include_slow
     name: ${{ matrix.ep }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 300
@@ -195,7 +166,7 @@ jobs:
     # combo ORT is built/tested against), so the CUDA/cuDNN/TensorRT SDKs are preinstalled
     # and no SDK install step is needed. github-hosted runners have no GPU, so this job
     # verifies build + EP wiring only; real GPU inference is validated on a GPU machine.
-    if: false && github.event_name == 'workflow_dispatch' && inputs.include_slow
+    if: github.event_name == 'workflow_dispatch' && inputs.include_slow
     runs-on: ubuntu-latest
     timeout-minutes: 300
     container:
@@ -218,8 +189,12 @@ jobs:
           cmake --version | head -1
           # The workspace is a docker mount owned by a different uid, so git refuses it
           # ("dubious ownership") when KataGo regenerates gitinfo.h during the build.
-          git config --global --add safe.directory '*'
-          git clone --depth 1 --branch "${GITHUB_REF_NAME}" "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Prepare ONNX Runtime (tensorrt)
         uses: ./.github/actions/onnx-prepare-ort
@@ -240,3 +215,31 @@ jobs:
           name: katago-Linux-onnx-tensorrt
           path: release/
           retention-days: 14
+
+  validation:
+    name: ONNX validation
+    needs: [build-fast, build-slow, build-tensorrt]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      validation: ${{ steps.result.outputs.validation }}
+    steps:
+      - name: Require every selected ONNX build
+        id: result
+        shell: bash
+        env:
+          FAST: ${{ needs.build-fast.result }}
+          OPENVINO: ${{ needs.build-slow.result }}
+          TENSORRT: ${{ needs.build-tensorrt.result }}
+          INCLUDE_SLOW: ${{ github.event_name == 'workflow_dispatch' && inputs.include_slow }}
+        run: |
+          slow=skipped
+          if [ "$INCLUDE_SLOW" = true ]; then slow=success; fi
+          echo "CPU and DirectML: $FAST (need success). OpenVINO: $OPENVINO, TensorRT: $TENSORRT (need $slow)." \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$FAST" != success ] || [ "$OPENVINO" != "$slow" ] || [ "$TENSORRT" != "$slow" ]; then
+            echo '::error::A selected ONNX build failed, was cancelled or did not run.'
+            exit 1
+          fi
+          echo 'validation=passed' >> "$GITHUB_OUTPUT"

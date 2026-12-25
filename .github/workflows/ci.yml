@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Enforce required checks and report the ONNX suspension
+      - name: Enforce required checks
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
         run: python3 -B scripts/ci_gate.py

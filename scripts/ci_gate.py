@@ -3,8 +3,8 @@
 
 macOS builds are not among them: GitHub often assigns no macOS runner, so build-macos.yml checks
 master once a day apart from CI, and a release confirms its result (docs/KG_CI.md).
-ONNX validation is suspended. Its workflow only reports that, and that report never counts
-as validation.
+The ONNX workflow must also output `validation=passed`: it does so only after every selected
+build succeeded, while a reusable workflow whose jobs were all skipped still reports success.
 """
 import json
 import os
@@ -37,9 +37,10 @@ def validate(needs: dict) -> str:
     if needs['onnx']['result'] == 'skipped':
         return 'All required CI checks passed. ONNX was not selected; no ONNX validation was performed.'
     report = needs['onnx'].get('outputs')
-    if not isinstance(report, dict) or report.get('validation') != 'suspended':
+    if not isinstance(report, dict) or report.get('validation') != 'passed':
         raise ValueError('Missing or unexpected ONNX validation state; job success alone is not validation')
-    return 'Required CI checks passed. ONNX is SUSPENDED / NOT VALIDATED: its workflow only reported the suspension.'
+    return ('All required CI checks passed. ONNX: CPU (Linux, Windows) and DirectML builds were tested, '
+            'with inference on the CPU provider only.')
 
 
 def main() -> int:
@@ -53,8 +54,6 @@ def main() -> int:
     print(MACOS_NOTE)
     if code:
         print(f'::error::{message}', file=sys.stderr)
-    elif 'SUSPENDED' in message:
-        print(f'::warning::{message}')
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as summary:
             summary.write(f'## CI validation\n\n{message}\n\n{MACOS_NOTE}\n')
