@@ -106,14 +106,36 @@ uses the fused FFN kernel for the transformer FFN shapes it supports, once its
 startup probe passes. The log then says `using CUTLASS fused FFN kernel`.
 
 `cudaUseInt8` comes from upstream PR
-[#1315](https://github.com/lightvector/KataGo/pull/1315), merged here at its head
-`781e745c` while it was still open upstream. It defaults to `false`. With `true`,
-an FP16 handle on such a GPU can run the transformer QKV and FFN projections in
-INT8, the FFN ones in place of the fused FFN kernel. Which projections qualify
-depends on the model's widths and, for QKV, on `cudaCombineQKV`; the rest stay
-FP16. INT8 trades accuracy for speed: `cpp/runcudaopttests.sh` allows its INT8
-cases a larger FP16 error than the other cases, and the speedup depends on the GPU
-and batch size.
+[#1335](https://github.com/lightvector/KataGo/pull/1335), merged here at its head
+`28e17f26` while it was still open upstream. It replaces the INT8 projections of
+upstream PR #1315, which used the same key. It defaults to `false`. With `true`, an
+FP16 handle on a compute capability 8.0+ GPU runs whole transformer blocks in INT8
+for nets with 32 channels per attention head on boards up to 19x19, and the log says
+`using INT8 for transformer blocks`. Otherwise it stays in FP16 and logs the reason.
+[Compiling.md](../Compiling.md#int8-for-transformers-in-cuda) has the requirements
+and the related keys. This fork adds two changes to that PR:
+
+- Nets whose blocks have 384 channels and an FFN width of 1152 use kernels with
+  smaller tiles for batches of up to 8 (`SMALL_TILE_BATCH_*` in
+  `cpp/neuralnet/fastcuda_kernels.cu`). The limits were chosen on an RTX 4090.
+- Calibration scales the inputs of the QKV and FFN projections before quantizing
+  them, and rounds the weights with the largest inputs first
+  (`cpp/neuralnet/fastcuda_calibrate.cpp`).
+
+Use INT8 with one NN server thread per GPU (`numNNServerThreadsPerModel = 1`), and do
+not run other work on that GPU at the same time. On an RTX 4090 (driver 616.92,
+Windows), INT8 occasionally returned wrong outputs or stopped with an illegal memory
+access while a second server thread or another process used the GPU. The cause is
+unknown. INT8 alone and FP16 showed no such error in the same test, which does not
+prove that they are free of it. `benchmark` therefore does not test two server threads
+with INT8, and `testgpuerror` evaluates INT8 and FP32 one after the other.
+
+`numNNServerThreadsPerModel` counts threads per net, so it does not prevent the
+overlap when one process loads several nets on a GPU. `match` does that when the
+bots use different nets. `contribute` does it by default: it also plays rating games
+(`maxRatingMatches = 1`) and tests new nets while games run. Leave INT8 off for both
+until the cause is known, above all for `contribute`, whose games become training
+data.
 
 To decide on `cudaUseInt8` for a GPU, run `benchmark` or `benchmarknn` twice, with
 `-override-config cudaUseInt8=true` and with `false`, and check the error with
