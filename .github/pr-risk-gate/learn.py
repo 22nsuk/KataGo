@@ -32,6 +32,7 @@ REF_REVERTED = re.compile(r"#(\d+)\s*(?:을|를|의\s*변경을?)?\s*(?:되돌|�
 # 뒤 PR이 앞 PR을 번호로 가리킨 자리. owner/repo#12 와 "upstream #12"는 다른 저장소의 번호라 뺀다.
 FOLLOW_UP = re.compile(r"follow[- ]?ups?|후속", re.IGNORECASE)
 MENTION = re.compile(r"(?<![\w/])#(\d+)\b|\bPR\s+#?(\d+)\b", re.IGNORECASE)
+EXAMPLE = re.compile(r"\(예: #\d+(?:, #\d+)*\)")
 NAMING_CUE = re.compile(r"follow[- ]?ups?|review|introduced|caused by|후속|리뷰", re.IGNORECASE)
 
 
@@ -46,10 +47,11 @@ def mentioned_numbers(text):
 def named_numbers(title, body):
     """고치는 PR이 '이 PR의 후속'이라고 가리킨 번호. 제목의 번호와, 본문에서 후속·리뷰를 말한 문장의 번호만 읽는다.
 
-    본문의 아무 번호나 읽으면 "#34가 병합된 master 기준"처럼 배경으로 든 PR이 걸린다.
+    본문의 아무 번호나 읽으면 "#34가 병합된 master 기준"처럼 배경으로 든 PR이 걸린다. PR 템플릿의 안내에 든 "(예: #12, #15)"도 읽지 않는다.
+    주석을 통째로 빼지 않는 것은, 코드로 적은 <!-- 뒤의 보이는 문장까지 사라져서다.
     """
     found = mentioned_numbers(title)
-    for sentence in re.split(r"(?<=[.!?。])\s+|\n", body):
+    for sentence in re.split(r"(?<=[.!?。])\s+|\n", EXAMPLE.sub("", body)):
         if NAMING_CUE.search(sentence):
             found |= mentioned_numbers(sentence)
     return found

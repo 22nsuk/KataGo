@@ -17,7 +17,7 @@ from itertools import takewhile
 from pathlib import Path
 from urllib.parse import quote
 
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 MARKER = "<!-- pr-risk-gate -->"
 OWN_DIR = ".github/pr-risk-gate/"
 # Actions가 pull_request로 깨운 실행. 이때 워크플로 파일은 PR이 고칠 수 있는 사본이라 머지(merge 명령)는 하지 않는다.
@@ -148,6 +148,10 @@ BLOCKING_FINDING = re.compile(r"\[(P[0-2])\b[^\]\n]*\]")
 # 잠시 뒤 다시 하면 되는 실패. 읽기만 다시 한다(쓰기는 이미 됐을 수 있다). 4xx는 다시 해도 같아서 넣지 않는다.
 TRANSIENT = re.compile(r"HTTP 5\d\d|unexpected end of JSON input|unexpected EOF|connection reset|i/o timeout"
                        r"|TLS handshake timeout|error connecting to", re.IGNORECASE)
+# 리뷰가 막은 PR의 코멘트 끝에 적는 말. 기준의 전체는 스킬의 references/github-setup.md "P2를 후속 작업으로 넘길 때".
+BY_HAND = ("P0·P1, 이 PR 때문에 데이터 손실·비밀값 노출·기능 고장이 생기는 지적, 어느 쪽인지 분명하지 않은 지적은 먼저 고쳐요. "
+           "틀린 지적이거나, 이슈나 후속 PR로 남긴 P2(전부터 있었고 이 PR이 더 나쁘게 하지 않은 문제, 드물고 되돌리기 쉬운 문제)면 "
+           "CI가 통과한 뒤 사람이 직접 머지해도 돼요.")
 ANSWER_LIMIT = 5000  # 코멘트에 싣는 GitHub의 답. 코멘트는 65536자까지라, 넘으면 실행 기록에 전체를 남긴다
 RETRY_WAITS = (2, 5)  # 초. 다시 하는 횟수만큼 적는다
 CHECKED = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*(.+)$")
@@ -789,14 +793,15 @@ def review_stop(repo, pr, cfg, seen):
     """리뷰가 이 PR의 머지를 막는가. (sweep 표에 적을 짧은 말, 코멘트에 적을 메모) 또는 None."""
     reviews = gh(pull_endpoint(repo, pr["number"]) + "/reviews?per_page=100", paginate=True)
     if changes_requested(reviews):
-        return "변경 요청 있음", "변경 요청 리뷰가 남아 있어서 머지하지 않아요. 사람이 보고 머지해 주세요."
+        return "변경 요청 있음", "변경 요청 리뷰가 남아 있어서 머지하지 않아요. 풀리려면 리뷰어가 승인하거나 철회해야 해요. " + BY_HAND
     held = review_block(repo, pr, reviews, cfg.trusted, seen)
     if not held:
         return None
     review, why = held
     link = f"[독립 리뷰]({review['html_url']})" if review.get("html_url") else "독립 리뷰"
     return "리뷰가 막음", (f"{link}가 막고 있어서 머지하지 않아요{f' ({why} 지적)' if why else ''}. "
-                       "고친 커밋을 올리면 막음이 풀리고, CI가 통과하면 머지해요(기본 브랜치를 합친 커밋은 세지 않아요). 그대로 받아들일 지적이면 사람이 직접 머지해 주세요.")
+                       "고친 커밋을 올리면 막음이 풀리고, CI가 통과하면 머지해요(기본 브랜치를 합친 커밋은 세지 않아요). "
+                       + BY_HAND)
 
 
 def merge_ready(repo, pr, cfg, ci=None):
