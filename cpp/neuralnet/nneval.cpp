@@ -457,6 +457,15 @@ bool NNEvaluator::isAnyThreadUsingInt8() const {
   return false;
 }
 
+bool NNEvaluator::areAllThreadsUsingInt8() const {
+  lock_guard<std::mutex> lock(bufferMutex);
+  for(const int& isUsingInt8: serverThreadsIsUsingInt8) {
+    if(!isUsingInt8)
+      return false;
+  }
+  return serverThreadsIsUsingInt8.size() > 0;
+}
+
 static void serveEvals(
   string randSeedThisThread,
   NNEvaluator* nnEval,
