@@ -827,9 +827,16 @@ bool Tests::runBackendErrorTest(
     }
     if(verbose)
       logger.write("Running batched evaluations " + verboseLabel);
+    //Exceptions must not escape the worker threads, so they are collected and rethrown here.
+    std::vector<std::exception_ptr> threadErrors(maxBatchSize);
     auto runThread = [&](int threadIdx) {
-      for(size_t i = threadIdx; i<hists.size(); i += maxBatchSize)
-        batched[i] = evalBoard(nnE,hists[i]);
+      try {
+        for(size_t i = threadIdx; i<hists.size(); i += maxBatchSize)
+          batched[i] = evalBoard(nnE,hists[i]);
+      }
+      catch(...) {
+        threadErrors[threadIdx] = std::current_exception();
+      }
     };
     Rand rand(seed);
     std::vector<uint32_t> permutation(maxBatchSize);
@@ -840,6 +847,10 @@ bool Tests::runBackendErrorTest(
       threads.emplace_back(runThread,permutation[i]);
     for(int i = 0; i<maxBatchSize; i++)
       threads[i].join();
+    for(const std::exception_ptr& err: threadErrors) {
+      if(err != nullptr)
+        std::rethrow_exception(err);
+    }
   };
 
   //When the backend has no separate fp32 evaluator, the "fp32" pass is the current config itself.
@@ -848,6 +859,7 @@ bool Tests::runBackendErrorTest(
   Rand seedRand;
   const uint64_t fp32Seed = seedRand.nextUInt64();
   const uint64_t currentSeed = seedRand.nextUInt64();
+  bool int8EvalFailed = false;
   if(nnEval32 == nnEval) {
     runUnbatchedAndBatched(nnEval32,"using current config",fp32,fp32Batched,fp32Seed);
   }
@@ -879,8 +891,19 @@ bool Tests::runBackendErrorTest(
       fp32Thread.join();
     if(fp32Exception != nullptr)
       std::rethrow_exception(fp32Exception);
-    if(currentException != nullptr)
-      std::rethrow_exception(currentException);
+    if(currentException != nullptr) {
+      try {
+        std::rethrow_exception(currentException);
+      }
+      catch(const std::exception& e) {
+        //Bad INT8 evaluations can throw, such as for nonfinite outputs. Count that as INT8 failing the test, rather
+        //than as an error running it, so that the caller can use FP16 instead.
+        if(!nnEval->isAnyThreadUsingInt8())
+          throw;
+        logger.write(string("Error: evaluating with INT8 failed: ") + e.what());
+        int8EvalFailed = true;
+      }
+    }
   }
 
   if(loadedReferenceValuesFromFile) {
@@ -938,7 +961,7 @@ bool Tests::runBackendErrorTest(
     ("batched " + refEvalDesc + " error vs reference file") : ("batched vs unbatched " + refEvalDesc);
 
   fp32BatchSuccessBuf = true;
-  bool success = true;
+  bool success = !int8EvalFailed;
 
   auto checkFp32 = [&](const string& name, const std::vector<std::shared_ptr<NNOutput>>& values) {
     GpuErrorStats stats;
@@ -952,7 +975,7 @@ bool Tests::runBackendErrorTest(
   checkFp32(fp32Label, fp32);
   checkFp32(batchedFp32Label, fp32Batched);
 
-  if(nnEval32 != nnEval) {
+  if(nnEval32 != nnEval && !int8EvalFailed) {
     const bool usingInt8 = nnEval->isAnyThreadUsingInt8();
     const GpuErrorLimits limits99 = (usingInt8 ? INT8_LIMITS_99 : FP16_LIMITS_99).scaled(fp16ToleranceFactor);
     const GpuErrorLimits limitsMax = (usingInt8 ? INT8_LIMITS_MAX : FP16_LIMITS_MAX).scaled(fp16ToleranceFactor);
