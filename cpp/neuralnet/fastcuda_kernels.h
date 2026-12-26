@@ -64,6 +64,8 @@ struct Experiments {
   int valueRotation;  // KATAGO_FC_VALUE_ROTATION = 0 off, 1 Hadamard, 2 balanced transform and Hadamard
   bool gptqOrder;     // KATAGO_FC_GPTQ_ORDER
   double gptqDamping; // KATAGO_FC_GPTQ_DAMPING
+  bool offsetSlope;   // KATAGO_FC_OFFSET_SLOPE, also corrects errors proportional to the win-loss, score mean and lead
+  int offsetPasses;   // KATAGO_FC_OFFSET_PASSES = 1 to 8, the symmetries of each position used for the offsets
 };
 const Experiments& experiments();
 // The sizes of the Hadamard transforms of the inputs of the Q, K, V, linear1 and gate projections, and of linear2.

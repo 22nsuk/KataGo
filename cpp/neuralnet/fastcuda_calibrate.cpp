@@ -520,14 +520,32 @@ OutputOffsets fitOffsets(
 ) {
   testAssert(reference.size() == quantized.size() && reference.size() > 0);
   const double mult = params.outputScaleMultiplier;
-  auto fit = [&](auto&& value, auto&& weight) {
+  // With a slope, the error is modeled as offset + slope * the quantized output, by weighted least squares.
+  auto fit = [&](auto&& value, auto&& weight, float* slope = nullptr) {
     double sum = 0.0, weightSum = 0.0;
     for(size_t i = 0; i < reference.size(); i++) {
       const double w = weight(reference[i]);
       sum += w * ((double)value(quantized[i]) - (double)value(reference[i]));
       weightSum += w;
     }
-    const double offset = sum / weightSum;
+    double offset = sum / weightSum;
+    if(slope != nullptr && experiments().offsetSlope) {
+      double mean = 0.0;
+      for(size_t i = 0; i < reference.size(); i++)
+        mean += weight(reference[i]) * (double)value(quantized[i]) / weightSum;
+      double covariance = 0.0, variance = 0.0;
+      for(size_t i = 0; i < reference.size(); i++) {
+        const double w = weight(reference[i]);
+        const double x = (double)value(quantized[i]) - mean;
+        covariance += w * x * ((double)value(quantized[i]) - (double)value(reference[i]));
+        variance += w * x * x;
+      }
+      const double fitted = variance > 0.0 ? covariance / variance : 0.0;
+      if(!std::isfinite(fitted))
+        throw StringError("FastCUDA calibration: non-finite outputs");
+      *slope = (float)fitted;
+      offset -= fitted * mean;
+    }
     if(!std::isfinite(offset))
       throw StringError("FastCUDA calibration: non-finite outputs");
     return (float)offset;
@@ -543,9 +561,10 @@ OutputOffsets fitOffsets(
       const double loss = std::exp((o.loss - top) * mult);
       const double total = win + loss + std::exp((o.noResult - top) * mult);
       return win * loss / (total * total);
-    });
-  offsets.scoreMean = fit([](const RawOutputs& o) { return o.scoreMean; },one);
-  offsets.lead = fit([](const RawOutputs& o) { return o.lead; },one);
+    },
+    &offsets.winMinusLossSlope);
+  offsets.scoreMean = fit([](const RawOutputs& o) { return o.scoreMean; },one,&offsets.scoreMeanSlope);
+  offsets.lead = fit([](const RawOutputs& o) { return o.lead; },one,&offsets.leadSlope);
   offsets.scoreStdev = fit(
     [](const RawOutputs& o) { return o.scoreStdev; },
     [&](const RawOutputs& o) { return sigmoid(o.scoreStdev * mult); });
@@ -570,11 +589,12 @@ RawOutputs getRawOutputs(const NNOutput& o) {
 }
 
 void subtractOffsets(const OutputOffsets& offsets, NNOutput& o) {
-  o.whiteWinProb -= 0.5f * offsets.winMinusLoss;
-  o.whiteLossProb += 0.5f * offsets.winMinusLoss;
-  o.whiteScoreMean -= offsets.scoreMean;
+  const float winMinusLoss = offsets.winMinusLoss + offsets.winMinusLossSlope * (o.whiteWinProb - o.whiteLossProb);
+  o.whiteWinProb -= 0.5f * winMinusLoss;
+  o.whiteLossProb += 0.5f * winMinusLoss;
+  o.whiteScoreMean -= offsets.scoreMean + offsets.scoreMeanSlope * o.whiteScoreMean;
   o.whiteScoreMeanSq -= offsets.scoreStdev;
-  o.whiteLead -= offsets.lead;
+  o.whiteLead -= offsets.lead + offsets.leadSlope * o.whiteLead;
   o.varTimeLeft -= offsets.varTimeLeft;
   o.shorttermWinlossError -= offsets.shorttermWinlossError;
   o.shorttermScoreError -= offsets.shorttermScoreError;

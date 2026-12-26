@@ -32,6 +32,10 @@ const Experiments& experiments() {
     e.valueRotation = (int)get("KATAGO_FC_VALUE_ROTATION",0);
     e.gptqOrder = get("KATAGO_FC_GPTQ_ORDER",0) != 0;
     e.gptqDamping = get("KATAGO_FC_GPTQ_DAMPING",0.01);
+    e.offsetSlope = get("KATAGO_FC_OFFSET_SLOPE",0) != 0;
+    e.offsetPasses = (int)get("KATAGO_FC_OFFSET_PASSES",2);
+    if(e.offsetPasses < 1 || e.offsetPasses > 8)
+      throw StringError("FastCUDA: KATAGO_FC_OFFSET_PASSES out of range");
     if((e.normRotation != 8 && e.normRotation != 32 && e.normRotation != 128) || (e.ffnRotation != 8 && e.ffnRotation != 32))
       throw StringError("FastCUDA: unsupported KATAGO_FC_NORM_ROTATION or KATAGO_FC_FFN_ROTATION");
     if(!(e.gptqDamping > 0.0) || e.balanceIn < 0.0 || e.balanceIn > 1.0 || e.balanceFfn < 0.0 || e.balanceFfn > 1.0)

@@ -43,6 +43,10 @@ struct OutputOffsets {
   float varTimeLeft = 0.0f;
   float shorttermWinlossError = 0.0f;
   float shorttermScoreError = 0.0f;
+  // Multiples of the raw outputs to subtract as well, 0 unless experiments().offsetSlope.
+  float winMinusLossSlope = 0.0f;
+  float scoreMeanSlope = 0.0f;
+  float leadSlope = 0.0f;
 };
 
 struct Calibration {
