@@ -33,6 +33,15 @@ void checkCuda(cudaError_t err, int line) {
 constexpr int MASK_WORDS = 12; // Mask bits per input, in 32-bit words, whatever its size
 constexpr int ATTENTION_WARPS = 12;
 
+// The largest batch sizes for which stacks with 384 channels and an FFN width of 1152 use kernels with smaller tiles and
+// deeper prefetching. With few blocks to run, those keep more of the GPU busy and wait less for memory. Larger batches
+// fill the GPU anyway and run faster with the larger tiles. Measured on an RTX 4090 with 19x19 inputs.
+constexpr int SMALL_TILE_BATCH_QKV = 2;
+constexpr int SMALL_TILE_BATCH_ATTENTION = 2;
+constexpr int SMALL_TILE_BATCH_OUT = 8;
+constexpr int SMALL_TILE_BATCH_UP = 1;
+constexpr int SMALL_TILE_BATCH_DOWN = 8;
+
 //--------------------------------------------------------------------------------------------------
 // Device helpers
 //--------------------------------------------------------------------------------------------------
@@ -209,8 +218,7 @@ __global__ void packWeightsKernel(
 
 // LANES lanes of a warp handle one row, each owning several vectors of 4 consecutive channels.
 // MaxC is the number of channels, or the largest supported number if Variable.
-// Rotate is the size of the Hadamard transform, 0, 8 or up to 4*LANES.
-template<int MaxC, int LANES, int Rotate, bool Variable>
+template<int MaxC, int LANES, bool Rotate, bool Variable>
 __global__ void __launch_bounds__(256, 4)
 rmsNormKernel(
   const half* __restrict__ X,
@@ -219,7 +227,7 @@ rmsNormKernel(
   float* __restrict__ rowScale,
   int M, int Mp_alloc, float eps, int runtimeC
 ) {
-  static_assert(MaxC % (4*LANES) == 0 && LANES >= 2 && Rotate <= 4*LANES);
+  static_assert(MaxC % (4*LANES) == 0 && LANES >= 2);
   constexpr int VECS = MaxC / (4*LANES);
   const int channels = Variable ? runtimeC : MaxC;
   const int row = (blockIdx.x * blockDim.x + threadIdx.x) / LANES;
@@ -256,20 +264,17 @@ rmsNormKernel(
     float2 gb = __half22float2(*reinterpret_cast<const half2*>(&graw.y));
     ss = fmaf(a.x, a.x, fmaf(a.y, a.y, fmaf(b.x, b.x, fmaf(b.y, b.y, ss))));
     float y0 = a.x * ga.x, y1 = a.y * ga.y, y2 = b.x * gb.x, y3 = b.y * gb.y;
-    if constexpr (Rotate != 0) {
+    if constexpr (Rotate) {
       // An 8-point Hadamard transform. The matching weight rows and gamma were
       // prepared by rotateInputs in fastcuda_dispatch.cpp. Adjacent lanes finish
       // the last butterfly without a second pass over the activations.
       const float a0 = y0+y1, a1 = y0-y1, a2 = y2+y3, a3 = y2-y3;
       y0 = a0+a2; y1 = a1+a3; y2 = a0-a2; y3 = a1-a3;
-      #pragma unroll
-      for (int mask = 1; mask < Rotate / 4; mask *= 2) {
-        const float sign = (lane & mask) ? -1.0f : 1.0f;
-        y0 = __shfl_xor_sync(group,y0,mask,LANES) + sign*y0;
-        y1 = __shfl_xor_sync(group,y1,mask,LANES) + sign*y1;
-        y2 = __shfl_xor_sync(group,y2,mask,LANES) + sign*y2;
-        y3 = __shfl_xor_sync(group,y3,mask,LANES) + sign*y3;
-      }
+      const float sign = (lane & 1) ? -1.0f : 1.0f;
+      y0 = __shfl_xor_sync(group,y0,1,LANES) + sign*y0;
+      y1 = __shfl_xor_sync(group,y1,1,LANES) + sign*y1;
+      y2 = __shfl_xor_sync(group,y2,1,LANES) + sign*y2;
+      y3 = __shfl_xor_sync(group,y3,1,LANES) + sign*y3;
     }
     vals[v][0] = y0; vals[v][1] = y1; vals[v][2] = y2; vals[v][3] = y3;
     mx = fmaxf(mx, fmaxf(fmaxf(fabsf(y0), fabsf(y1)), fmaxf(fabsf(y2), fabsf(y3))));
@@ -1096,9 +1101,8 @@ qkvKernel(
 }
 
 // The two input projections of the FFN and SwiGLU, with INT8 output and one scale per token and group
-// of 64 channels.
-// Rotate is the size of the Hadamard transform of the output, 0, 8 or 32. BM is the number of rows per tile.
-template<int FixedK, int FixedF, int STAGES, int Rotate, int BM = 128>
+// of 64 channels. BM is the number of rows per tile.
+template<int FixedK, int FixedF, int STAGES, bool Rotate, int BM = 128>
 __global__ void __launch_bounds__(BM / 16 * 32, 2)
 ffnUpKernel(
   const int8_t* __restrict__ A,
@@ -1254,7 +1258,7 @@ ffnUpKernel(
         float g1 = (float)accG[mr][nt][hr*2+1] * sa * swg[nt].y;
         float2 th = fast_tanh2(h0, h1);
         float su0 = fmaf(h0, th.x, h0), su1 = fmaf(h1, th.y, h1);
-        if constexpr (Rotate != 0) {
+        if constexpr (Rotate) {
           // The first of the three steps of an 8-point Hadamard transform. Because of laneOrder32, p holds 8 consecutive
           // channels. The matching rows of the output projection and the gate were prepared by packPair in
           // fastcuda_dispatch.cpp.
@@ -1270,7 +1274,7 @@ ffnUpKernel(
       #pragma unroll
       for (int nt = 0; nt < 4; nt++)
         hp[ridx][nt] = live ? __floats2half2_rn(p[nt*2], p[nt*2+1]) : __float2half2_rn(0.0f);
-      if constexpr (Rotate != 0) {
+      if constexpr (Rotate) {
         #pragma unroll
         for (int step = 1; step < 4; step *= 2) {
           #pragma unroll
@@ -1279,18 +1283,6 @@ ffnUpKernel(
             const __half2 a = hp[ridx][i], b = hp[ridx][i+step];
             hp[ridx][i] = __hadd2(a, b);
             hp[ridx][i+step] = __hsub2(a, b);
-          }
-        }
-        if constexpr (Rotate == 32) {
-          // The four lanes of a row hold 8 consecutive channels each, so two more steps give a 32-point transform.
-          #pragma unroll
-          for (int mask = 1; mask < 4; mask *= 2) {
-            const bool upper = (q4 & mask) != 0;
-            #pragma unroll
-            for (int i = 0; i < 4; i++) {
-              const __half2 other = __shfl_xor_sync(0xffffffffu, hp[ridx][i], mask);
-              hp[ridx][i] = upper ? __hsub2(other, hp[ridx][i]) : __hadd2(hp[ridx][i], other);
-            }
           }
         }
       }
@@ -1773,8 +1765,6 @@ struct Stack {
   int ffn;
   int area;
   int sm;
-  int normRotation;
-  int ffnRotation;
   DeviceBuffers buffers;
   std::vector<DevicePair> pairs;
 };
@@ -1836,7 +1826,7 @@ void attention(const Stack& stack, int batch, const DevicePair* pair, StackScrat
   // For widths that are not a multiple of 128, qkvKernel has already applied RoPE.
   const bool rotated = stack.channels % 128 != 0;
   const bool oneSplit = !rotated && stack.sm >= 90;
-  if(stack.area == 361 && !rotated && (!pair || batch <= experiments().smallAttention)) {
+  if(stack.area == 361 && !rotated && (!pair || (stack.channels == 384 && batch <= SMALL_TILE_BATCH_ATTENTION))) {
     // With 12 warps for 6 query tiles, half of the warps only help to load K and V.
     run(attentionKernel<Masked,4,false>,4,384);
     if(pair)
@@ -1887,7 +1877,7 @@ void qkv(const Stack& stack, const DevicePair& l, StackScratch& b, cudaStream_t 
       b.quant,b.rowScale,l.qkv.w,l.qkv.scale,b.qkv,b.rows,l.rope,stack.area,stack.channels);
   };
   if constexpr (C == 384) {
-    if(b.batch <= experiments().smallQkv) {
+    if(b.batch <= SMALL_TILE_BATCH_QKV) {
       run(qkvKernel<C,64,64,2,2,2,4,false,false>,64,64,128);
       return;
     }
@@ -1917,7 +1907,7 @@ void attentionOut(const Stack& stack, const DevicePair& l, half* x, StackScratch
       b.quant,b.groupScale,l.out.w,l.out.scale,x,b.rows,b.padded,stack.channels);
   };
   if constexpr (C == 384) {
-    if(b.batch <= experiments().smallOut) {
+    if(b.batch <= SMALL_TILE_BATCH_OUT) {
       run(attentionOutKernel<C,C,64,64,4>,64,64);
       return;
     }
@@ -1942,28 +1932,21 @@ void ffnUp(const Stack& stack, const DevicePair& l, StackScratch& b, cudaStream_
       stack.channels);
   };
   if constexpr (C == 384 && F == 1152) {
-    const bool small = b.batch <= experiments().smallUp;
-    if(stack.ffnRotation == 32) {
-      if(small) run(ffnUpKernel<C,F,4,32,64>,64);
-      else if(stack.sm >= 89) run(ffnUpKernel<C,F,3,32>);
-      else run(ffnUpKernel<C,F,2,32>);
-      return;
-    }
-    if(small) {
-      run(ffnUpKernel<C,F,4,8,64>,64);
+    if(b.batch <= SMALL_TILE_BATCH_UP) {
+      run(ffnUpKernel<C,F,4,usesHadamard(C),64>,64);
       return;
     }
   }
   if constexpr (C == 0) {
     if(usesHadamard(stack.channels))
-      run(ffnUpKernel<0,0,2,8>);
+      run(ffnUpKernel<0,0,2,true>);
     else
-      run(ffnUpKernel<0,0,2,0>);
+      run(ffnUpKernel<0,0,2,false>);
   }
   else if((stack.sm == 89 && C != 192) || (stack.sm >= 90 && C >= 256))
-    run(ffnUpKernel<C,F,3,usesHadamard(C) ? 8 : 0>);
+    run(ffnUpKernel<C,F,3,usesHadamard(C)>);
   else
-    run(ffnUpKernel<C,F,2,usesHadamard(C) ? 8 : 0>);
+    run(ffnUpKernel<C,F,2,usesHadamard(C)>);
 }
 
 template<int C, int F>
@@ -1973,12 +1956,8 @@ void ffnDown(const Stack& stack, const DevicePair& l, half* x, StackScratch& b, 
       reinterpret_cast<int8_t*>(b.qkv),b.groupScale,l.down.w,l.down.scale,x,b.rows,b.padded,stack.ffn);
   };
   if constexpr (C == 384 && F == 1152) {
-    if(b.batch <= experiments().smallDown) {
+    if(b.batch <= SMALL_TILE_BATCH_DOWN) {
       run(ffnDownKernel<F,C,64,32,1,64,4>,64,32,64);
-      return;
-    }
-    if(b.batch <= experiments().mediumDown) {
-      run(ffnDownKernel<F,C,64,32,1,128,3>,64,32,128);
       return;
     }
   }
@@ -2015,26 +1994,16 @@ void rmsNorm(const Stack& stack, const half* x, const half* gamma, float eps, St
     kernel<<<b.padded / 8,8 * lanes,0,s>>>(x,gamma,b.quant,b.rowScale,b.rows,b.padded,eps,c);
   };
   if constexpr (C == 0) {
-    if(!usesHadamard(c)) run(rmsNormKernel<256,32,0,true>,32);
-    else if(c <= 256) run(rmsNormKernel<256,32,8,true>,32);
-    else if(c <= 384) run(rmsNormKernel<384,32,8,true>,32);
-    else if(c <= 512) run(rmsNormKernel<512,32,8,true>,32);
-    else if(c <= 768) run(rmsNormKernel<768,32,8,true>,32);
-    else run(rmsNormKernel<1024,32,8,true>,32);
+    if(!usesHadamard(c)) run(rmsNormKernel<256,32,false,true>,32);
+    else if(c <= 256) run(rmsNormKernel<256,32,true,true>,32);
+    else if(c <= 384) run(rmsNormKernel<384,32,true,true>,32);
+    else if(c <= 512) run(rmsNormKernel<512,32,true,true>,32);
+    else if(c <= 768) run(rmsNormKernel<768,32,true,true>,32);
+    else run(rmsNormKernel<1024,32,true,true>,32);
   }
   else {
     constexpr int lanes = C % 64 != 0 ? 8 : C % 128 != 0 ? 16 : 32;
-    if constexpr (C == 384) {
-      if(stack.normRotation == 128) {
-        run(rmsNormKernel<C,lanes,128,false>,lanes);
-        return;
-      }
-      if(stack.normRotation == 32) {
-        run(rmsNormKernel<C,lanes,32,false>,lanes);
-        return;
-      }
-    }
-    run(rmsNormKernel<C,lanes,usesHadamard(C) ? 8 : 0,false>,lanes);
+    run(rmsNormKernel<C,lanes,usesHadamard(C),false>,lanes);
   }
 }
 
@@ -2113,8 +2082,6 @@ std::shared_ptr<Stack> uploadStack(
   stack->ffn = ffn;
   stack->area = area;
   stack->sm = sm;
-  stack->normRotation = normRotationSize(channels,ffn);
-  stack->ffnRotation = ffnRotationSize(channels,ffn);
   const auto* k = findStack(channels,ffn);
   if(k && k->ffn == ffn)
     stack->run = k->run;

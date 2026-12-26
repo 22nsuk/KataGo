@@ -28,14 +28,14 @@ bool matchesPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc&
 // The weights of the pair as the kernels expect them, with zeros for the padding of the FFN. Leaves ropeCosSin empty,
 // since it depends on the size of the input.
 HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
-// The two steps of packPair. The first one leaves out the rotations, which the second one applies.
+// The two steps of packPair, for calibration to change the weights in between. The first one leaves out the rotations of
+// rotateRows, which the second one applies if usesHadamard is true for the stack.
 HostPair packPairUnrotated(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
 void rotatePair(HostPair& pair);
 // Applies a fixed orthogonal rotation of the columns to each row of w. In stacks where usesHadamard is true, the
 // inputs of the Q, K and V projections and of all FFN projections are rotated in the same way, which spreads outliers
 // over several channels.
-// blockSize is the size of the Hadamard transforms that the rotation consists of.
-void rotateRows(std::vector<float>& w, int channels, int blockSize);
+void rotateRows(std::vector<float>& w, int channels);
 // Scales each V row and inversely the matching column of the output projection, so that the values of all channels
 // have similar magnitudes. Returns the factor applied to each V row.
 std::vector<float> balanceValues(HostPair& pair, int channels);

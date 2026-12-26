@@ -6557,7 +6557,7 @@ static std::shared_ptr<const fc::Calibration> calibrateInt8(
   const int batchSize = 32;
   // The offsets use two symmetries of each position to reduce their sampling error. More symmetries
   // barely reduce it further, since most of it comes from the choice of positions.
-  const int numPasses = fc::experiments().offsetPasses;
+  const int numPasses = 2;
   std::unique_ptr<InputBuffers,void(*)(InputBuffers*)> inputBuffers(
     NeuralNet::createInputBuffers(loadedModel,batchSize,passContext.nnXLen,passContext.nnYLen),NeuralNet::freeInputBuffers);
   std::vector<NNOutput> outputs(batchSize);
@@ -6625,10 +6625,6 @@ static std::shared_ptr<const fc::Calibration> calibrateInt8(
       "Cuda backend: INT8 calibration raw output offsets win-loss %.5f scoreMean %.5f scoreStdev %.5f lead %.5f"
       " varTimeLeft %.5f shorttermWinlossError %.5f shorttermScoreError %.5f",
       o.winMinusLoss,o.scoreMean,o.scoreStdev,o.lead,o.varTimeLeft,o.shorttermWinlossError,o.shorttermScoreError));
-    if(fc::experiments().offsetSlope)
-      logger->write(Global::strprintf(
-        "Cuda backend: INT8 calibration raw output slopes win-loss %.5f scoreMean %.5f lead %.5f",
-        o.winMinusLossSlope,o.scoreMeanSlope,o.leadSlope));
   }
   return calibration;
 }

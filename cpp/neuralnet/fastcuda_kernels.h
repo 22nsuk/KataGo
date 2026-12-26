@@ -44,34 +44,6 @@ bool currentDeviceHasKernels();
 // rotateRows. Without the rotation, narrow nets were more accurate.
 constexpr bool usesHadamard(int channels) { return channels >= 192; }
 
-// Switches for measurements, read once from environment variables. All are off by default, which gives the kernels and
-// weights of upstream PR #1335. They only affect stacks with 384 channels and an FFN width of 1152, except for
-// smallAttention and the changes of the weights in fastcuda_calibrate.cpp.
-struct Experiments {
-  // The largest batch sizes that use the kernels with smaller tiles.
-  int smallQkv;       // KATAGO_FC_SMALL_QKV
-  int smallAttention; // KATAGO_FC_SMALL_ATTENTION
-  int smallOut;       // KATAGO_FC_SMALL_OUT
-  int smallUp;        // KATAGO_FC_SMALL_UP
-  int smallDown;      // KATAGO_FC_SMALL_DOWN
-  int mediumDown;     // KATAGO_FC_MEDIUM_DOWN, for batches above smallDown
-  // Sizes of the Hadamard transforms.
-  int normRotation;   // KATAGO_FC_NORM_ROTATION = 8, 32 or 128
-  int ffnRotation;    // KATAGO_FC_FFN_ROTATION = 8 or 32
-  // Changes of the weights during calibration, without any cost at run time.
-  double balanceIn;   // KATAGO_FC_BALANCE_IN = 0 to 1
-  double balanceFfn;  // KATAGO_FC_BALANCE_FFN = 0 to 1
-  int valueRotation;  // KATAGO_FC_VALUE_ROTATION = 0 off, 1 Hadamard, 2 balanced transform and Hadamard
-  bool gptqOrder;     // KATAGO_FC_GPTQ_ORDER
-  double gptqDamping; // KATAGO_FC_GPTQ_DAMPING
-  bool offsetSlope;   // KATAGO_FC_OFFSET_SLOPE, also corrects errors proportional to the win-loss, score mean and lead
-  int offsetPasses;   // KATAGO_FC_OFFSET_PASSES = 1 to 8, the symmetries of each position used for the offsets
-};
-const Experiments& experiments();
-// The sizes of the Hadamard transforms of the inputs of the Q, K, V, linear1 and gate projections, and of linear2.
-int normRotationSize(int channels, int paddedFfn);
-int ffnRotationSize(int channels, int paddedFfn);
-
 // The FFN width that a pair must be padded to with zeros, or 0 if there are no kernels for it.
 int stackFfnWidth(int channels, int ffn);
 // sm is 10 * the major compute capability + the minor one. area is the number of points of the input, at most 361.
