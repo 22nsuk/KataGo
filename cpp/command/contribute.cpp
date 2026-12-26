@@ -1035,7 +1035,18 @@ int MainCmds::contribute(const vector<string>& args) {
         }
       };
 
-      bool success = runErrorTests();
+      bool success;
+      try {
+        success = runErrorTests();
+      }
+      catch(const StringError& e) {
+        //A bad INT8 evaluation can throw too. If the cause is not INT8, testing FP16 below throws again.
+        if(!nnEval->isAnyThreadUsingInt8())
+          throw;
+        logger.write(string("Warning: backend error test failed to run with INT8: ") + e.what());
+        fp32BatchSuccessBuf = true;
+        success = false;
+      }
       //INT8 must pass both tests, or else FP16 is used and tested instead.
       bool passedReferenceTest = success && nnEval->isAnyThreadUsingInt8() && runReferenceTest();
       if(!passedReferenceTest && fp32BatchSuccessBuf && nnEval->isAnyThreadUsingInt8()) {
