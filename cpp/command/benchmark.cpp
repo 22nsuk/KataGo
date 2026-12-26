@@ -675,12 +675,10 @@ static ExtraGpuTuneResult doExtraGpuTuning(
 
   // Only test doubling when the current configuration runs one server thread per GPU. If some
   // GPU already has multiple threads, the user chose that deliberately and doubling further is
-  // not a tradeoff this test covers.
-  {
-    std::set<int> distinctGpus(out.origGpuIdxByServerThread.begin(), out.origGpuIdxByServerThread.end());
-    if(distinctGpus.size() != out.origGpuIdxByServerThread.size())
-      testServerThreads = false;
-  }
+  // not a tradeoff this test covers. Compare against getNumGpus rather than counting distinct
+  // indices, since -1 (default device) and an explicit index can be the same GPU.
+  if(nnEval->getNumServerThreads() != nnEval->getNumGpus())
+    testServerThreads = false;
   // With 1 search thread there is at most one query in flight, so neither variant can help.
   const int halfBatchSize = computeHalfBatchSize(backendPolicy, bestThreads);
   if(halfBatchSize >= bestThreads)
