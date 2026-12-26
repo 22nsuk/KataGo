@@ -4,16 +4,20 @@
 Python 3.11+ (표준 라이브러리만). 로컬 명령은 Git, GitHub 명령은 로그인된 gh가 필요하다.
 """
 import argparse
+import base64
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from itertools import takewhile
 from pathlib import Path
+from urllib.parse import quote
 
-VERSION = "1.7.0"
+VERSION = "1.9.2"
 MARKER = "<!-- pr-risk-gate -->"
 OWN_DIR = ".github/pr-risk-gate/"
 # Actions가 pull_request로 깨운 실행. 이때 워크플로 파일은 PR이 고칠 수 있는 사본이라 머지(merge 명령)는 하지 않는다.
@@ -22,9 +26,18 @@ BOT = os.environ.get("PR_GATE_BOT", "github-actions[bot]")
 # 분류 워크플로와 병합 워크플로의 job 이름과 파일. CI 통과를 볼 때 게이트 자신은 세지 않는다.
 OWN_CHECKS = ("pr-risk-gate", "pr-risk-gate-merge")
 OWN_WORKFLOWS = (".github/workflows/pr-risk-gate.yml", ".github/workflows/pr-risk-gate-merge.yml")
+# paths.critical_except로도 critical에서 뺄 수 없는 곳(소문자로 비교). 게이트 자신의 파일, CI가 무엇을 돌릴지 정하는
+# 워크플로와 워크플로가 부르는 저장소 안 액션(.github/actions/), 리뷰 규칙이 사는 REVIEW.md. 넓은 예외(".github/**")를 적어도 남는다.
+# 에이전트가 읽고 따르는 설정과 글(.claude/, Copilot의 지침·에이전트), 작성자가 표식(gate:sensitive)을 다는 PR 템플릿도 그렇다.
+# 이것들은 형식이 문서라서 예외로 빠지면 문서 허용 목록(**/*.md)으로 auto가 된다. review 목록에 더하지 않고 여기서 막는 것은,
+# 설치된 저장소는 자기 config.toml의 paths.review를 쓰고 그 목록이 기본값을 대신하기 때문이다(merged).
+# 모두 기본 critical 규칙(.github/**, .claude/**) 안이라, 예외를 적지 않은 저장소의 등급은 그대로다.
+NO_EXCEPTION = (OWN_DIR, ".github/workflows/", ".github/actions/", ".claude/",
+                ".github/instructions/", ".github/agents/", ".github/chatmodes/", ".github/pull_request_template/")
+NO_EXCEPTION_FILES = ("review.md", ".github/copilot-instructions.md", ".github/pull_request_template.md")
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 # enforce에서 auto인 PR의 코멘트. 분류 워크플로는 머지하지 않고, 병합 워크플로가 곧 이 자리를 실제 상태로 바꾼다.
-MERGE_PENDING = "CI가 모두 통과하면 머지해요. 병합 워크플로(`pr-risk-gate-merge`)가 CI가 끝날 때마다 다시 분류해서 확인해요."
+MERGE_PENDING = "CI가 모두 통과하고 막는 리뷰가 없으면 머지해요. 병합 워크플로(`pr-risk-gate-merge`)가 CI가 끝날 때마다 다시 분류해서 확인해요."
 TIERS = {
     "auto": ("🟢", "자동 머지 가능", "gate:auto", "2da44e"),
     "review": ("🟠", "사람이 훑어볼 PR", "gate:review", "d4a72c"),
@@ -47,6 +60,9 @@ DEFAULTS = {
             "**/Pipfile*", "**/setup.py", "**/pom.xml", "**/build.gradle*", "**/*.csproj",
             "**/composer.json", "**/composer.lock", "**/CMakeLists.txt", "**/*.cmake",
         ],
+        # critical 경로 규칙 안에서 빼는 좁은 부분(이슈 양식, CI 스크립트의 테스트 등). 걸린 파일은 경로 규칙만 건너뛰고
+        # 키워드부터 나머지 규칙을 그대로 받는다. 조건부 허용 코드와 함께 온 테스트도 기존 규칙대로 본다.
+        "critical_except": [],
         "critical_keywords": [
             "auth", "oauth", "login", "signin", "signup", "sso", "saml", "jwt", "session", "password",
             "passwd", "credential", "secret", "token", "crypto", "security", "csrf", "cors",
@@ -78,6 +94,8 @@ DEFAULTS = {
     "checks": {"commands": [], "timeout_seconds": 900},
     "merge": {"method": "squash", "hold_label": "gate:hold"},
     "notes": {"content": True},
+    # 머지된 PR의 본문에 남은 "다음에도 지킬 것" 줄이 이만큼 쌓이면 코멘트 꼬리말에서 알린다. 0이면 알리지 않는다.
+    "upkeep": {"lessons": 5},
 }
 
 CONTENT_NOTES = [
@@ -110,6 +128,32 @@ NEW_FILE = ("added", "renamed", "copied")
 #   - 후속 수정 대상: #12 <!-- gate:follows -->      앞선 PR의 문제를 고치는 PR. 백테스트가 그 PR의 신호로 센다
 #   - 다음에도 지킬 것 <!-- gate:lesson -->          learn이 REVIEW.md에 넣을 후보로 모은다
 MARKED = re.compile(r"^(.*?)<!--\s*gate:(sensitive|follows|lesson)\s*-->", re.MULTILINE)
+# REVIEW.md에 적는 표식. 이 시각까지 머지된 PR의 "다음에도 지킬 것"은 규칙으로 넣었든 버렸든 검토를 마쳤다는 뜻이다.
+# 시간대가 적힌 시각만 읽는다. upkeep은 한국 시각(+09:00)으로 적고, Z로 끝나는 예전 출력도 읽는다. 비교는 시각으로 바꿔서 한다.
+# 표식은 한 줄 안에서만 읽는다. 같은 줄에서 닫지 않은 표식이 뒤의 표식을 삼키지 않게. 쓰지 않은 표식은 upkeep이 알린다.
+LESSONS_MARK = re.compile(r"<!--[ \t]*gate:lessons-through\b(?:(.*?)-->|(.*))")
+STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})")
+DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+# 표식에 적고 사람에게 보이는 시각의 시간대. GitHub이 주는 시각(merged_at 등)은 UTC다.
+KST = timezone(timedelta(hours=9))
+# 막는 독립 리뷰. 리뷰 봇이 PR 작성자와 같은 계정을 쓰면 GitHub의 "변경 요청"을 낼 수 없어, 의견(COMMENTED) 리뷰의 글에서 읽는다.
+# <!-- gate:review block --> 표식이 있거나, 자동 리뷰의 표식(dot-automatic-review)이 있고 [P0]~[P2] 지적이 있으면 막는다. [P3]은 막지 않는다.
+# 같은 커밋에 뒤이어 올리는 보충 리뷰는 표식의 이름이 dot-automatic-review-supplement다.
+# 표식은 본문의 맨 앞이나 맨 끝에 한 줄로 적은 것만 읽는다(주석 줄이 이어지면 모두). 사용법을 설명하는 예문은 글 가운데나 코드 블록 안에 있어서,
+# Markdown을 해석하지 않아도 섞이지 않는다.
+BLOCK_MARK = re.compile(r"<!--\s*gate:review\s+block\b.*-->")
+AUTO_REVIEW_MARK = re.compile(r"<!--\s*dot-automatic-review(?:-supplement)?:.*-->")
+COMMENT_LINE = re.compile(r"<!--.*-->\s*")
+BLOCKING_FINDING = re.compile(r"\[(P[0-2])\b[^\]\n]*\]")
+# 잠시 뒤 다시 하면 되는 실패. 읽기만 다시 한다(쓰기는 이미 됐을 수 있다). 4xx는 다시 해도 같아서 넣지 않는다.
+TRANSIENT = re.compile(r"HTTP 5\d\d|unexpected end of JSON input|unexpected EOF|connection reset|i/o timeout"
+                       r"|TLS handshake timeout|error connecting to", re.IGNORECASE)
+# 리뷰가 막은 PR의 코멘트 끝에 적는 말. 기준의 전체는 스킬의 references/github-setup.md "P2를 후속 작업으로 넘길 때".
+BY_HAND = ("P0·P1, 이 PR 때문에 데이터 손실·비밀값 노출·기능 고장이 생기는 지적, 어느 쪽인지 분명하지 않은 지적은 먼저 고쳐요. "
+           "틀린 지적이거나, 이슈나 후속 PR로 남긴 P2(전부터 있었고 이 PR이 더 나쁘게 하지 않은 문제, 드물고 되돌리기 쉬운 문제)면 "
+           "CI가 통과한 뒤 사람이 직접 머지해도 돼요.")
+ANSWER_LIMIT = 5000  # 코멘트에 싣는 GitHub의 답. 코멘트는 65536자까지라, 넘으면 실행 기록에 전체를 남긴다
+RETRY_WAITS = (2, 5)  # 초. 다시 하는 횟수만큼 적는다
 CHECKED = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*(.+)$")
 ITEM = re.compile(r"^\s*[-*]\s*(?:\[[ xX]\]\s*)?(.*)$")
 # 등급이 틀렸다고 사람이 알리는 라벨. 등급을 바꾸지 않는다. 백테스트(learn.py audit)가 모아서 보여 준다.
@@ -190,6 +234,7 @@ class Config:
         paths = self.data["paths"]
         self.mode = self.data["mode"]
         self.critical = [(glob, glob_re(glob)) for glob in paths["critical"]]
+        self.critical_except = [(glob, glob_re(glob)) for glob in paths["critical_except"]]
         self.review = [(glob, glob_re(glob)) for glob in paths["review"]]
         self.safe = [(glob, glob_re(glob)) for glob in paths["safe"]]
         self.with_tests = [(glob, glob_re(glob)) for glob in paths["safe_with_tests"]]
@@ -207,6 +252,7 @@ class Config:
         self.method = self.data["merge"]["method"]
         self.hold_label = self.data["merge"]["hold_label"]
         self.content_notes = self.data["notes"]["content"]
+        self.remind_lessons = self.data["upkeep"]["lessons"]
 
 
 def load_config(path):
@@ -278,26 +324,34 @@ def classify_path(path, cfg, bot=False):
     for glob, pattern in cfg.bot_updates if bot else ():
         if pattern.match(path):
             return "safe", f"봇 업데이트 `{glob}`"
+    # 예외는 경로 규칙에만 듣는다. 예외로 빠진 파일의 근거에는 어느 예외였는지를 함께 적는다.
+    fixed = path.lower().startswith(NO_EXCEPTION) or path.lower() in NO_EXCEPTION_FILES
+    excepted = "" if fixed else next(
+        (f"critical 예외 `{glob}` · " for glob, pattern in cfg.critical_except if pattern.match(path)), "")
     for glob, pattern in cfg.critical:
         if pattern.match(path):
+            if excepted:
+                break
             return "critical", f"경로 규칙 `{glob}`"
+    else:
+        excepted = ""  # 어느 경로 규칙에도 걸리지 않은 파일. 예외가 한 일이 없으니 근거에 적지 않는다
     if not any(pattern.match(path) for pattern in cfg.exempt):
         for token in tokens(path):
             if token in cfg.ignore:
                 continue
             for word in cfg.keywords:
                 if token.startswith(word):
-                    return "critical", f"키워드 `{word}`"
+                    return "critical", f"{excepted}키워드 `{word}`"
     for glob, pattern in cfg.review:
         if pattern.match(path):
-            return "review", f"항상 리뷰 `{glob}`"
+            return "review", f"{excepted}항상 리뷰 `{glob}`"
     for glob, pattern in cfg.safe:
         if pattern.match(path):
-            return "safe", f"허용 목록 `{glob}`"
+            return "safe", f"{excepted}허용 목록 `{glob}`"
     for glob, pattern in cfg.with_tests:
         if pattern.match(path):
-            return "conditional", f"조건부 허용 `{glob}`"
-    return "normal", "허용 목록에 없음"
+            return "conditional", f"{excepted}조건부 허용 `{glob}`"
+    return "normal", f"{excepted}허용 목록에 없음"
 
 
 def diff_rows(patch):
@@ -354,7 +408,7 @@ def classify(pr, cfg, *, local=False):
     conditional = [row for row in rows if row["class"] == "conditional"]
     for row in rows:  # 조건부 허용 코드와 함께 온 테스트 파일은 그 통로의 일부로 본다
         if conditional and row["class"] == "normal" and row["test"]:
-            row["class"], row["why"] = "conditional", "조건부 허용 코드의 테스트"
+            row["class"], row["why"] = "conditional", row["why"].replace("허용 목록에 없음", "조건부 허용 코드의 테스트")
     normal = [row for row in rows if row["class"] == "normal"]
     always = [row for row in rows if row["class"] == "review"]
     hot = [row for row in rows if row["hotspot"]]
@@ -470,32 +524,45 @@ def classify(pr, cfg, *, local=False):
     }
 
 
-def render(result, *, merge_note=None):
+def sensitive_summary(rows):
+    """민감 파일을 걸린 규칙별로 묶은 줄. 파일 하나하나는 접힌 표의 맨 위에 있다."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["why"], []).append(row["path"])
+    return [f"  - {why} {len(paths)}개: " + ", ".join(code(path) for path in paths[:3])
+            + (f" 외 {len(paths) - 3}개" if len(paths) > 3 else "") for why, paths in groups.items()]
+
+
+def render(result, *, merge_note=None, upkeep=None):
     icon, title, _, _ = TIERS[result["tier"]]
     stats = result["stats"]
     out = [MARKER, f"### {icon} {title} · `{result['tier']}`", "",
            f"파일 {stats['files']}개 · 변경 {stats['lines']}줄 · 모드 `{result['mode']}`"]
     if merge_note:
         out += ["", f"**자동 머지:** {merge_note}"]
-    out += ["", "**이 등급인 이유**"] + [f"- {reason}" for reason in result["reasons"]]
-    for row in [row for row in result["files"] if row["class"] == "critical"][:15]:
-        out.append(f"  - {code(row['path'])}: {row['why']}")
-    if result["tier"] != "auto":
-        out += [f"- 자동이 아닌 이유: {blocker}" for blocker in result["blockers"]]
+    # 사람이 실제로 읽는 것은 등급과 이 목록이다. 길어질 수 있는 근거보다 앞, 등급 바로 아래에 둔다.
     if result["attention"] or result["notes"]:
         out += ["", "**먼저 볼 곳**"] + [f"- {item}" for item in result["attention"]]
         out += [f"- {code(note['path'] + ':' + str(note['line']))} {note['label']}: {code(note['text'], 60)}"
                 for note in result["notes"]]
-    out += ["", "<details><summary>파일별 분류</summary>", "", "| 파일 | 분류 | 근거 | 줄 |", "| --- | --- | --- | --- |"]
+    out += ["", "**이 등급인 이유**"] + [f"- {reason}" for reason in result["reasons"]]
+    out += sensitive_summary([row for row in result["files"] if row["class"] == "critical"])
+    if result["tier"] != "auto":
+        out += [f"- 자동이 아닌 이유: {blocker}" for blocker in result["blockers"]]
+    # 표는 사람이 봐야 할 순서로: 민감 파일, 항상 리뷰, 허용 목록 밖, 조건부, 허용. 같은 분류 안에서는 PR의 순서 그대로.
+    order = {"critical": 0, "review": 1, "normal": 2, "conditional": 3, "safe": 4}
+    listed = sorted(result["files"], key=lambda row: order.get(row["class"], 2))
+    out += ["", "<details><summary>파일별 분류 (민감한 것부터)</summary>", "",
+            "| 파일 | 분류 | 근거 | 줄 |", "| --- | --- | --- | --- |"]
     # 테스트로 본 파일을 표시한다. 게이트가 무엇을 테스트로 셌는지 보여야 "테스트 없음" 같은 말을 사람이 검증할 수 있다.
     out += [f"| {code(row['path'])} | {row['class']}{' · 테스트' if row.get('test') else ''} | {row['why']} | {row['lines']} |"
-            for row in result["files"][:100]]
-    if len(result["files"]) > 100:
-        out.append(f"| 외 {len(result['files']) - 100}개 | | | |")
+            for row in listed[:100]]
+    if len(listed) > 100:
+        out.append(f"| 외 {len(listed) - 100}개 | | | |")
     out += ["", "</details>", "",
-            f"<sub>pr-risk-gate {VERSION} · 설정 {result['config']} · 경로와 크기만 본 분류이고, 코드가 맞는지는 판단하지 않아요.<br>"
-            "등급이 맞지 않았다면 <code>gate:too-strict</code>(필요 이상으로 엄격) 또는 <code>gate:too-loose</code>(더 엄격했어야 함) "
-            "라벨을 붙이고 이유를 코멘트로 한 줄 남겨 주세요. 등급은 바뀌지 않고, 다음에 설정을 조정할 때 근거로 모여요.</sub>"]
+            f"<sub>pr-risk-gate {VERSION} · 설정 {result['config']} · 경로와 크기만 본 분류이고, 코드가 맞는지는 판단하지 않아요. "
+            "등급이 맞지 않았다면 <code>gate:too-strict</code>나 <code>gate:too-loose</code> 라벨로 남길 수 있어요."
+            + (f"<br>{upkeep}" if upkeep else "") + "</sub>"]
     return "\n".join(out)
 
 
@@ -508,9 +575,29 @@ def run(args, *, data=None, cwd=None):
         name = "GitHub CLI(gh)" if args[0] == "gh" else args[0]
         raise GateError(f"{name}를 찾을 수 없어요. 설치하고 PATH에 넣어 주세요.") from error
     if done.returncode:
-        tail = done.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise GateError(f"{args[0]} 실패 (exit {done.returncode}): {tail[-1] if tail else '출력 없음'}")
+        lines = [line.strip() for line in done.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+        if args[0] == "gh" and len(lines) > 1:
+            # GitHub이 여러 줄로 답하면 gh의 마지막 줄에는 "(HTTP 405)"만 남는다. 이유가 적힌 앞줄부터 싣는다.
+            lines = [" ".join(lines)]
+        said = lines[-1] if lines else "출력 없음"
+        more = [text for text in error_details(done.stdout) if text not in said] if args[0] == "gh" else []
+        raise GateError(f"{args[0]} 실패 (exit {done.returncode}): {said}" + (f" ({'; '.join(more)})" if more else ""))
     return done.stdout
+
+
+def error_details(body):
+    """GitHub의 오류 응답(JSON)에 적힌 이유. gh는 errors의 항목에 message가 없으면(resource·field·code만 있으면) stderr에 적지 않는다."""
+    try:
+        errors = json.loads(body)["errors"]
+    except (ValueError, KeyError, TypeError):
+        return []
+    details = []
+    for error in errors if isinstance(errors, list) else [errors]:
+        if isinstance(error, dict):
+            error = error.get("message") or " ".join(str(error[key]) for key in ("resource", "field", "code") if error.get(key))
+        if error:
+            details.append(" ".join(str(error).split()))
+    return details
 
 
 def git(repo, *args):
@@ -546,7 +633,14 @@ def gh(endpoint, *, paginate=None, method="GET", data=None):
         args += ["--paginate", "--slurp"]
     if data is not None:
         args += ["--input", "-"]
-    output = run(args, data=None if data is None else json.dumps(data).encode())
+    for wait in (*(RETRY_WAITS if method == "GET" else ()), None):
+        try:
+            output = run(args, data=None if data is None else json.dumps(data).encode())
+            break
+        except GateError as error:
+            if wait is None or not TRANSIENT.search(str(error)):
+                raise
+            time.sleep(wait)
     result = json.loads(output) if output.strip() else None
     if paginate:
         return [item for page in result for item in (page[paginate] if isinstance(paginate, str) else page)]
@@ -640,40 +734,155 @@ def ci_status(repo, sha, ignore=OWN_CHECKS):
     return "passed" if "success" in done or state == "success" else "unknown"
 
 
-def changes_requested(repo, number):
+def changes_requested(reviews):
     """리뷰어마다 마지막 승인·변경 요청·철회만 보고, 변경 요청이 남아 있는가."""
     latest = {}
-    for review in gh(pull_endpoint(repo, number) + "/reviews?per_page=100", paginate=True):
+    for review in reviews:
         if review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest[(review.get("user") or {}).get("login")] = review["state"]
     return "CHANGES_REQUESTED" in latest.values()
 
 
-def merge_ready(repo, pr, ci=None):
-    """auto인 PR을 지금 머지해도 되는가. (준비됨, 코멘트에 적을 메모)"""
+def edge_marks(body):
+    """본문의 맨 앞과 맨 끝에 이어서 적은 주석 줄. 빈 줄은 건너뛴다."""
+    lines = [line for line in body.splitlines() if line.strip()]
+    return [line for side in (lines, reversed(lines)) for line in takewhile(COMMENT_LINE.fullmatch, side)]
+
+
+def review_finding(review, trusted):
+    """이 리뷰가 막는 이유. 지적의 심각도("P1, P2")나 표식만 있으면 "". 막지 않으면 None. 신뢰하는 작성자의 리뷰만 읽는다."""
+    body = review.get("body") or ""
+    if review.get("author_association") not in trusted or review.get("state") in ("DISMISSED", "PENDING"):
+        return None
+    found = ", ".join(sorted(set(BLOCKING_FINDING.findall(body))))
+    marks = edge_marks(body)
+    return found if any(map(BLOCK_MARK.match, marks)) or (found and any(map(AUTO_REVIEW_MARK.match, marks))) else None
+
+
+def moved_on(repo, base, old, new, seen):
+    """old를 본 리뷰 뒤에 PR이 커밋을 더했는가. 비교하지 못하면 아니라고 본다(그러면 막음이 남는다).
+
+    리뷰 뒤에 생겼고 기본 브랜치에는 없는 커밋을 찾는다. 병합 커밋은 세지 않지만, 그 커밋이 다른 브랜치에서 가져온 수정은 센다.
+    seen에 비교한 답을 적어 두고 다시 쓴다. 그래서 리뷰가 여럿이어도 모두 같은 때의 기본 브랜치와 비교한다.
+    """
+    def added(since):
+        if since not in seen:
+            commits = gh(f"repos/{repo}/compare/{quote(since, safe='/')}...{new}?per_page=100", paginate="commits")
+            seen[since] = {commit["sha"] for commit in commits if len(commit["parents"]) == 1}
+        return seen[since]
+    try:
+        return old != new and bool(added(old) & added(base))
+    except (GateError, KeyError, TypeError):
+        return False
+
+
+def review_block(repo, pr, reviews, trusted, seen):
+    """지금 PR을 막고 있는 독립 리뷰. (리뷰, 이유) 또는 None.
+
+    막힌 뒤 PR에 새 커밋이 올라오면 지적을 고친 것으로 보고 다시 CI만 본다. 푸는 데 새 리뷰가 필요하지 않다.
+    리뷰가 늘 달리는 것은 아니어서, 필요하게 하면 고친 PR이 멈춘다. 기본 브랜치를 합친 커밋은 고친 것이 아니어서 막음이 남는다.
+    """
+    for review in reversed(reviews):
+        why = review_finding(review, trusted)
+        if why is not None and not moved_on(repo, pr["base_ref"], review.get("commit_id"), pr["head"], seen):
+            return review, why
+    return None
+
+
+def review_stop(repo, pr, cfg, seen):
+    """리뷰가 이 PR의 머지를 막는가. (sweep 표에 적을 짧은 말, 코멘트에 적을 메모) 또는 None."""
+    reviews = gh(pull_endpoint(repo, pr["number"]) + "/reviews?per_page=100", paginate=True)
+    if changes_requested(reviews):
+        return "변경 요청 있음", "변경 요청 리뷰가 남아 있어서 머지하지 않아요. 풀리려면 리뷰어가 승인하거나 철회해야 해요. " + BY_HAND
+    held = review_block(repo, pr, reviews, cfg.trusted, seen)
+    if not held:
+        return None
+    review, why = held
+    link = f"[독립 리뷰]({review['html_url']})" if review.get("html_url") else "독립 리뷰"
+    return "리뷰가 막음", (f"{link}가 막고 있어서 머지하지 않아요{f' ({why} 지적)' if why else ''}. "
+                       "고친 커밋을 올리면 막음이 풀리고, CI가 통과하면 머지해요(기본 브랜치를 합친 커밋은 세지 않아요). "
+                       + BY_HAND)
+
+
+def merge_ready(repo, pr, cfg, ci=None):
+    """auto인 PR을 지금 머지해도 되는가. (준비됨, sweep 표에 적을 짧은 말, 코멘트에 적을 메모)"""
+    stop = review_stop(repo, pr, cfg, {})  # CI를 기다리는 동안에도 막혔다고 알리려고 먼저 본다. 머지 직전에 merge_now가 다시 본다
+    if stop:
+        return False, *stop
     ci = ci or ci_status(repo, pr["head"])
     if ci == "pending":
-        return False, "CI를 기다려요. CI가 끝날 때마다 다시 확인해서, 모두 통과하면 머지해요."
+        return False, f"CI {ci}", "CI를 기다려요. CI가 끝날 때마다 다시 확인해서, 모두 통과하면 머지해요."
     if ci == "failed":
         # 러너를 못 받아 취소된 작업도 실패로 센다. 그럴 때는 고칠 것 없이 실패한 작업만 다시 돌리면 된다.
-        return False, "CI가 실패해서 머지하지 않아요. 실패한 작업을 다시 돌려 통과하거나 고친 커밋을 올리면 다시 확인해요."
+        return False, f"CI {ci}", "CI가 실패해서 머지하지 않아요. 실패한 작업을 다시 돌려 통과하거나 고친 커밋을 올리면 다시 확인해요."
     if ci != "passed":
-        return False, "통과한 CI가 없어서 머지하지 않아요. 자동 머지는 이 커밋의 CI가 하나 이상 통과해야 해요."
-    if changes_requested(repo, pr["number"]):
-        return False, "변경 요청 리뷰가 남아 있어서 머지하지 않아요. 사람이 보고 머지해 주세요."
-    return True, None
+        return False, f"CI {ci}", "통과한 CI가 없어서 머지하지 않아요. 자동 머지는 이 커밋의 CI가 하나 이상 통과해야 해요."
+    return True, "머지 가능", None
 
 
-def merge_now(repo, pr, cfg):
-    """분류한 그 커밋을 머지한다. head SHA를 실어 보내서, 그 사이 새 커밋이 오면 GitHub이 거절한다. (머지함, 메모)"""
+def refusal(repo, pr, answer):
+    """GitHub이 거절한 머지. (sweep 표에 적을 짧은 말, 코멘트에 적을 이유와 할 일). 막힌 까닭은 PR의 mergeable_state로 고른다."""
     try:
+        now = gh(pull_endpoint(repo, pr["number"])) or {}
+    except GateError:
+        now = {}
+    answer = re.sub(r"^gh 실패 \(exit \d+\):\s*(?:gh:\s*)?", "", str(answer))
+    if len(answer) > ANSWER_LIMIT:
+        print(f"GitHub의 답 전체: {answer}")
+        answer = f"{answer[:ANSWER_LIMIT]} … 전체는 이 실행의 기록에 있어요"
+    state, base = now.get("mergeable_state"), pr.get("base_ref") or "기본 브랜치"
+    if now.get("merged"):
+        return "이미 머지됨", "다른 곳에서 먼저 머지했어요."
+    if (now.get("head") or {}).get("sha", pr["head"]) != pr["head"]:
+        short, todo = "새 커밋이 올라옴", "그 사이 새 커밋이 올라왔어요. 새 커밋의 CI가 끝나면 다시 확인해요."
+    elif state == "behind":
+        # 워크플로 토큰으로 갱신하면 새 커밋의 CI가 승인을 기다리며 멈춘다. 그래서 여기서 갱신하지 않고 명령을 알려 준다.
+        short = "브랜치가 뒤처짐"
+        todo = (f"브랜치가 `{base}`보다 뒤처졌고, 저장소 규칙은 최신 상태를 요구해요. PR의 Update branch 단추를 누르거나 "
+                f"`gh api -X PUT {pull_endpoint(repo, pr['number'])}/update-branch`를 사용자 계정으로 실행하세요. "
+                "새 커밋의 CI가 통과하면 다시 머지해요.")
+    elif state == "dirty":
+        short, todo = "충돌", f"`{base}`와 충돌해요. 충돌을 풀어 올리면 새 커밋을 다시 확인해요."
+    elif state == "blocked":
+        short = "규칙이 막음"
+        todo = "브랜치 규칙이 막았어요(필수 체크, 승인, 풀리지 않은 대화 가운데 하나일 수 있어요). 조건을 채운 뒤 직접 머지해 주세요."
+    else:
+        short, todo = "머지 실패", "이유를 확인한 뒤 직접 머지해 주세요."
+    return short, f"머지하지 못했어요. {todo} (GitHub의 답: {answer})"
+
+
+def merge_now(repo, pr, cfg, *, post=True):
+    """분류한 그 커밋을 머지한다. (다시 읽은 PR, 머지함, sweep 표에 적을 짧은 말, 코멘트에 적을 메모). PR이 바뀌어 그만두면 PR 자리는 None.
+    post가 거짓이면 다시 읽기만 하고 머지하지 않는다.
+
+    CI와 커밋을 보는 사이 라벨, 본문, 리뷰, 기본 브랜치가 바뀌었을 수 있어 요청 바로 앞에서 다시 읽는다. 막음이 풀렸는지 커밋을 비교했으면
+    그사이에도 바뀔 수 있어 처음부터 다시 읽는다. 그래서 마지막에는 기본 브랜치와의 비교(막는 리뷰가 있었을 때만), PR 읽기, 리뷰 읽기,
+    머지 요청만 이어진다. merge_ready가 비교한 답은 쓰지 않는다.
+    """
+    seen, compared, changed = {}, None, "머지 직전에 바뀌어 건너뜀"
+    while compared != len(seen):
+        if seen:  # 두 번째부터. 리뷰가 본 커밋과의 비교는 그대로지만 기본 브랜치는 움직였을 수 있어 새로 비교해 둔다
+            del seen[pr["base_ref"]]
+            moved_on(repo, pr["base_ref"], pr["base_ref"], pr["head"], seen)
+        compared = len(seen)
+        fresh = refreshed(repo, pr)
+        if not fresh or fresh["state"] != "open" or fresh["draft"] or fresh["base_ref"] != fresh.get("default_branch"):
+            return None, False, changed, None
+        if classify(fresh, cfg)["tier"] != "auto":
+            return fresh, False, changed, None  # 부른 쪽이 새 등급과 그 이유를 적는다
+        stop = review_stop(repo, fresh, cfg, seen)
+        if stop:
+            return fresh, False, *stop
+    if not post:
+        return fresh, False, "머지 가능", "CI가 모두 통과했어요. --post로 돌면 이 커밋을 머지해요."
+    try:  # head SHA를 실어 보내서, 그사이 새 커밋이 오면 GitHub이 거절한다
         done = gh(pull_endpoint(repo, pr["number"]) + "/merge", method="PUT",
                   data={"sha": pr["head"], "merge_method": cfg.method})
     except GateError as error:
-        return False, f"머지하지 못했어요. ({error})"
+        return fresh, False, *refusal(repo, fresh, error)
     if not (done or {}).get("merged"):
-        return False, f"머지하지 못했어요. ({(done or {}).get('message') or '응답 없음'})"
-    return True, f"CI가 모두 통과해서 머지했어요 (`{cfg.method}`)."
+        return fresh, False, *refusal(repo, fresh, (done or {}).get("message") or "응답 없음")
+    return fresh, True, "머지함", f"CI가 모두 통과해서 머지했어요 (`{cfg.method}`)."
 
 
 # 1.6까지 enforce가 켜던 GitHub 자동 머지를 끄는 데만 쓴다. 켜 둔 채로는 새 커밋이 다시 분류되기 전에 머지될 수 있다.
@@ -748,7 +957,7 @@ def run_ci(repo, number, head, cfg, *, post):
     result = classify(fresh, cfg)
     note = MERGE_PENDING if cfg.mode == "enforce" and result["tier"] == "auto" else None
     try:
-        publish(repo, number, result, fresh["labels"], merge_note=note)
+        publish(repo, number, result, fresh["labels"], merge_note=note, cfg=cfg)
     except GateError as error:
         if "HTTP 403" not in str(error):
             raise
@@ -760,10 +969,110 @@ def run_ci(repo, number, head, cfg, *, post):
     return result
 
 
-def publish(repo, number, result, labels, *, merge_note=None):
+def moment(text):
+    """GitHub의 시각(…Z)이나 표식의 시각(…+09:00)."""
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def kst(at):
+    """표식에 적고 사람에게 보이는 꼴. 2026-11-22T19:00:00+09:00"""
+    return at.astimezone(KST).isoformat(timespec="seconds")
+
+
+def lesson_marks(review_text, now=None):
+    """REVIEW.md의 교훈 표식. (쓸 표식의 시각 또는 None, 쓰지 않은 표식들 [{"mark", "why"}]).
+
+    표식이 여럿이면 가장 늦은 것을 쓴다. 시간대가 적힌 시각만 쓴다. 날짜만 적은 표식은 그날 적은 뒤에 머지된 PR까지 덮고,
+    어느 시간대의 하루인지도 알 수 없다. 아직 오지 않은 때의 표식도 쓰지 않는다. 예시로 적은 2099년 표식 하나가 알림을
+    영영 끄지 않게.
+    """
+    now = now or datetime.now(timezone.utc)
+    used, skipped = [], []
+    for match in LESSONS_MARK.finditer(review_text or ""):
+        closed = match.group(1)
+        stamp = (match.group(2) if closed is None else closed).strip()
+        why = None
+        if closed is None:
+            why = "닫는 `-->`가 없어요. 표식은 한 줄 안에서 닫아요"
+        elif DATE_ONLY.fullmatch(stamp):
+            why = "날짜만 적은 표식은 그날 적은 뒤 머지된 PR까지 덮게 돼요. upkeep이 출력한 시각 표식을 적어요"
+        elif not STAMP.fullmatch(stamp):
+            why = "시간대가 적힌 시각(예: 2026-12-11T20:21:36+09:00)이 아니에요"
+        else:
+            try:
+                at = moment(stamp)
+            except ValueError:
+                why = "없는 날짜나 시각이에요"
+            else:
+                if at > now:
+                    why = f"아직 오지 않은 때예요(지금 {kst(now)})"
+                else:
+                    used.append(at)
+        if why:
+            skipped.append({"mark": match.group(0).strip(), "why": why})
+    return max(used, default=None), skipped
+
+
+def lessons_through(review_text, now=None):
+    """REVIEW.md의 표식 가운데 쓸 것의 시각(lesson_marks). 표식이 없거나 쓸 것이 없으면 None."""
+    return lesson_marks(review_text, now)[0]
+
+
+def lessons_after(pulls, through):
+    """through(시각) 뒤에 머지된 PR의 본문에 남은 '다음에도 지킬 것' 줄. 오래된 것부터. through가 없으면 받은 PR 전부를 본다."""
+    rows = []
+    for item in pulls:
+        merged_at = item.get("merged_at") or ""
+        if not merged_at or (through and moment(merged_at) <= through):
+            continue
+        rows += [{"number": item["number"], "title": item.get("title") or "", "merged_at": merged_at, "text": text}
+                 for text in marked(item.get("body"), "lesson") if text]
+    return sorted(rows, key=lambda row: (row["merged_at"], row["number"]))
+
+
+def recently_closed(repo):
+    """최근에 닫힌 PR 100건(본문 포함). 교훈을 세는 데는 이 한 번의 호출로 충분하다."""
+    return gh(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100")
+
+
+def default_review(repo, ref=""):
+    """기본 브랜치(ref를 주면 그 커밋)의 REVIEW.md. 파일이 없으면 빈 문자열이고, 그 밖의 읽기 오류는 그대로 올린다."""
+    try:
+        found = gh(f"repos/{repo}/contents/REVIEW.md" + (f"?ref={ref}" if ref else ""))
+    except GateError as error:
+        if "HTTP 404" not in str(error):
+            raise
+        return ""  # REVIEW.md가 아직 없는 저장소. 교훈은 하나도 옮겨지지 않았다.
+    return base64.b64decode((found or {}).get("content") or "").decode("utf-8", "replace")
+
+
+def upkeep_note(repo, cfg):
+    """REVIEW.md로 옮기지 않은 교훈이 쌓였으면 코멘트 꼬리말에 붙일 한 줄, 아니면 None.
+
+    알림일 뿐이다. 읽지 못하면 조용히 건너뛰고 분류는 그대로 간다. 교훈의 글은 옮기지 않고 개수만 적는다.
+    """
+    if cfg.remind_lessons < 1:
+        return None
+    try:
+        review = default_review(repo, os.environ.get("PR_GATE_REF", ""))
+        through, skipped = lesson_marks(review)
+        rows = lessons_after(recently_closed(repo), through)
+    except Exception:  # 라벨을 단 뒤(병합 워크플로에서는 머지한 뒤)에 돈다. 알림 때문에 실행이 실패해 코멘트가 낡으면 안 된다
+        return None
+    if len(rows) < cfg.remind_lessons:
+        return None
+    # 표식을 쓰지 않은 탓에 줄이 많아 보일 수 있다. 표식의 글은 옮기지 않고 개수만 적는다. 이유는 upkeep이 보인다.
+    unused = f" REVIEW.md의 표식 {len(skipped)}개는 쓰지 않았어요(이유는 upkeep 출력에 나와요)." if skipped else ""
+    # upkeep은 그 폴더의 REVIEW.md와 learn.py를 쓴다. 기능 브랜치나 오래된 체크아웃이면 이 알림과 다른 답이 나온다.
+    return (f"머지된 PR {len({row['number'] for row in rows})}건에 적힌 '다음에도 지킬 것' {len(rows)}줄이 아직 REVIEW.md로 옮겨지지 않았어요.{unused} "
+            f"(최근 갱신된 닫힌 PR 최대 100건 기준) 최신 기본 브랜치를 받은 저장소 루트에서 모아 보기: "
+            f"<code>python {OWN_DIR}learn.py upkeep --repo {repo} --git .</code>")
+
+
+def publish(repo, number, result, labels, *, merge_note=None, cfg=None):
     """라벨과 코멘트를 쓴다. labels는 지금 PR에 붙은 라벨 이름들."""
     set_labels(repo, number, result["tier"], labels)
-    body = render(result, merge_note=merge_note)
+    body = render(result, merge_note=merge_note, upkeep=upkeep_note(repo, cfg) if cfg else None)
     upsert_comment(repo, number, body)
     step_summary(body)
 
@@ -784,7 +1093,7 @@ def skip_reason(pr, head):
 def run_merge(repo, head, cfg, *, post):
     """병합 워크플로(workflow_run)의 본체. head가 이 커밋인 열린 PR을 기본 브랜치의 gate.py와 설정으로 다시 분류한다.
 
-    enforce이고 auto이며 이 커밋의 CI가 모두 통과했으면 이 커밋을 머지한다. review와 critical은 라벨과 코멘트만 바로잡는다.
+    enforce이고 auto이며 이 커밋의 CI가 모두 통과했고 막는 리뷰가 없으면 이 커밋을 머지한다. review와 critical은 라벨과 코멘트만 바로잡는다.
     GitHub의 자동 머지(enablePullRequestAutoMerge)는 쓰지 않는다. 쓰기 권한이 있는 사람이 커밋을 더 올려도 켜진 채로 남아서,
     다시 분류하기 전에 CI가 끝나면 새 커밋이 머지될 수 있다. 여기서는 판정한 커밋만 머지한다.
     """
@@ -815,27 +1124,20 @@ def merge_pr(repo, number, head, cfg, *, post):
         except GateError as error:
             notes.append(f"예전 판이 켠 GitHub 자동 머지를 끄지 못했어요. 직접 꺼 주세요. ({error})")
     if cfg.mode == "enforce" and result["tier"] == "auto":
-        ready, note = merge_ready(repo, pr)
+        ready, _, note = merge_ready(repo, pr, cfg)
         if ready:
-            # 머지 직전에 라벨과 본문을 다시 보고 다시 분류한다. 그 사이 붙은 보류 라벨이나 민감 표시를 놓치지 않게.
-            fresh = refreshed(repo, pr)
-            if not fresh or skip_reason(fresh, head):
+            pr, merged, _, note = merge_now(repo, pr, cfg, post=post)
+            if not pr:
                 print(f"PR #{number}: 머지 직전에 PR이 바뀌어 건너뜀")
                 return None
-            pr, result = fresh, classify(fresh, cfg)
-            if result["tier"] != "auto":
-                note = None  # 등급이 올라갔다. 아래 코멘트가 새 등급과 그 이유를 적는다
-            elif post:
-                merged, note = merge_now(repo, pr, cfg)
-            else:
-                note = "CI가 모두 통과했어요. --post로 돌면 이 커밋을 머지해요."
+            result = classify(pr, cfg)
         if note:
             notes.append(note)
     merge_note = " ".join(notes) or None
     if not post:
         print(render(result, merge_note=merge_note))
         return result
-    publish(repo, number, result, pr["labels"], merge_note=merge_note)
+    publish(repo, number, result, pr["labels"], merge_note=merge_note, cfg=cfg)
     print(f"PR #{number}: {result['tier']}" + (" · 머지함" if merged else "") + (f" · {merge_note}" if merge_note else ""))
     return result
 
@@ -1130,19 +1432,10 @@ def sweep(repo, cfg, *, merge):
         action = ""
         if result["tier"] == "auto" and pr["base_ref"] != pr.get("default_branch"):
             action = "기본 브랜치로 가는 PR이 아님"  # 설정은 기본 브랜치의 규칙이다
-        elif result["tier"] == "auto" and ci != "passed":
-            action = f"CI {ci}"
         elif result["tier"] == "auto":
-            ready, _ = merge_ready(repo, pr, ci)
-            fresh = refreshed(repo, pr) if merge and ready else None
-            if not ready:
-                action = "변경 요청 있음"
-            elif not merge:
-                action = "머지 가능"
-            elif not fresh or fresh["state"] != "open" or fresh["draft"] or classify(fresh, cfg)["tier"] != "auto":
-                action = "머지 직전에 바뀌어 건너뜀"
-            else:
-                action = "머지함" if merge_now(repo, fresh, cfg)[0] else "머지 실패"
+            ready, action, _ = merge_ready(repo, pr, cfg, ci)
+            if ready and merge:
+                action = merge_now(repo, pr, cfg)[2]
         why = (result["reasons"] + result["blockers"])[0]
         rows.append((result["tier"], pr["number"], pr["title"], ci, why, action))
     order = {"critical": 0, "review": 1, "auto": 2}
@@ -1151,6 +1444,9 @@ def sweep(repo, cfg, *, merge):
         print(f"| #{number} {title.replace('|', '/')[:60]} | {TIERS[tier][0]} {tier} | {ci} | {why} | {action} |")
     if not rows:
         print("| 열린 PR 없음 | | | | |")
+    note = upkeep_note(repo, cfg)
+    if note:
+        print("", re.sub(r"</?code>", "`", note), sep="\n")
 
 
 # ---------------------------------------------------------------- CLI
