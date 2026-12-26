@@ -129,6 +129,13 @@ access while a second server thread or another process used the GPU. The cause i
 unknown. INT8 alone and FP16 showed no such error in the same test, which does not
 prove that they are free of it. `benchmark` may still recommend two server threads.
 
+`numNNServerThreadsPerModel` counts threads per net, so it does not prevent the
+overlap when one process loads several nets on a GPU. `match` does that when the
+bots use different nets. `contribute` does it by default: it also plays rating games
+(`maxRatingMatches = 1`) and tests new nets while games run. Leave INT8 off for both
+until the cause is known, above all for `contribute`, whose games become training
+data.
+
 To decide on `cudaUseInt8` for a GPU, run `benchmark` or `benchmarknn` twice, with
 `-override-config cudaUseInt8=true` and with `false`, and check the error with
 `testgpuerror -override-config cudaUseInt8=true`. `benchmark`'s Elo estimate
