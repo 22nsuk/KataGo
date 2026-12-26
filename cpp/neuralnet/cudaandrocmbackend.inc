@@ -52,6 +52,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <thread>
 #include <tuple>
@@ -6859,6 +6860,35 @@ bool NeuralNet::isUsingFP16(const ComputeHandle* handle) {
   return handle->usingFP16;
 }
 
+#ifdef KATAGO_FASTCUDA
+// INT8 was occasionally wrong when it overlapped other work on the same GPU. The cause is unknown, so within this
+// process, an INT8 evaluation runs alone on its GPU: it holds this lock exclusively, any other evaluation holds it
+// shared. Other processes and the loading of nets are not covered.
+struct GpuEvalLock {
+  struct Mutexes {
+    // Held while waiting for the evaluation lock, so that a stream of shared holders cannot starve an exclusive one.
+    std::mutex queue;
+    std::shared_mutex eval;
+  };
+  static Mutexes& get(int gpuIdx) {
+    static Mutexes mutexes[64];
+    return mutexes[(unsigned int)gpuIdx % 64];
+  }
+
+  std::shared_lock<std::shared_mutex> shared;
+  std::unique_lock<std::shared_mutex> exclusive;
+
+  GpuEvalLock(int gpuIdx, bool isExclusive) {
+    Mutexes& mutexes = get(gpuIdx);
+    std::lock_guard<std::mutex> queueLock(mutexes.queue);
+    if(isExclusive)
+      exclusive = std::unique_lock<std::shared_mutex>(mutexes.eval);
+    else
+      shared = std::shared_lock<std::shared_mutex>(mutexes.eval);
+  }
+};
+#endif
+
 bool NeuralNet::isUsingInt8(const ComputeHandle* handle) {
 #ifdef KATAGO_FASTCUDA
   return handle->cudaHandles->hasFastStack;
@@ -7314,6 +7344,10 @@ void NeuralNet::getOutput(
   CudaHandles* cudaHandles = gpuHandle->cudaHandles.get();
   cudaStream_t stream = cudaHandles->stream;
 
+#ifdef KATAGO_FASTCUDA
+  std::optional<GpuEvalLock> evalLock(std::in_place, gpuHandle->gpuIdx, isUsingInt8(gpuHandle));
+#endif
+
   if(!gpuHandle->usingFP16) {
     assert(inputBuffers->userInputBufferBytes == buffers->inputBufBytes);
     assert(inputBuffers->userInputGlobalBufferBytes == buffers->inputGlobalBufBytes);
@@ -7410,6 +7444,9 @@ void NeuralNet::getOutput(
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->scoreValueResults, buffers->scoreValueBuf, inputBuffers->singleScoreValueResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
   CUDA_ERR("getOutput",cudaMemcpyAsync(inputBuffers->ownershipResults, buffers->ownershipBuf, inputBuffers->singleOwnershipResultBytes*batchSize, cudaMemcpyDeviceToHost, stream));
   CUDA_ERR("getOutput",cudaStreamSynchronize(stream));
+#ifdef KATAGO_FASTCUDA
+  evalLock.reset();
+#endif
 
   assert(outputs.size() == batchSize);
 
