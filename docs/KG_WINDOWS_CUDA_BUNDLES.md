@@ -122,20 +122,13 @@ and the related keys. This fork adds two changes to that PR:
   them, and rounds the weights with the largest inputs first
   (`cpp/neuralnet/fastcuda_calibrate.cpp`).
 
-Use INT8 with one NN server thread per GPU (`numNNServerThreadsPerModel = 1`), and do
-not run other work on that GPU at the same time. On an RTX 4090 (driver 616.92,
-Windows), INT8 occasionally returned wrong outputs or stopped with an illegal memory
-access while a second server thread or another process used the GPU. The cause is
-unknown. INT8 alone and FP16 showed no such error in the same test, which does not
-prove that they are free of it. `benchmark` therefore does not test two server threads
-with INT8, and `testgpuerror` evaluates INT8 and FP32 one after the other.
-
-`numNNServerThreadsPerModel` counts threads per net, so it does not prevent the
-overlap when one process loads several nets on a GPU. `match` does that when the
-bots use different nets. `contribute` does it by default: it also plays rating games
-(`maxRatingMatches = 1`) and tests new nets while games run. Leave INT8 off for both
-until the cause is known, above all for `contribute`, whose games become training
-data.
+An overclocked or undervolted GPU can return wrong INT8 outputs without an error. On
+an RTX 4090 (driver 616.92, Windows) with memory at +1000 MHz and a lowered voltage,
+two NN server threads running INT8 at batch size 16 gave 41 wrong batches in about
+127,000, and 3 of 9 runs stopped with a GPU error. At the default clocks and voltage,
+the same test gave none in about 272,000. INT8 with one server thread and FP16 had
+shown no error on the overclocked GPU either, so a clean FP16 run does not show that
+the GPU is stable enough for INT8. Test INT8 at the GPU's default settings first.
 
 To decide on `cudaUseInt8` for a GPU, run `benchmark` or `benchmarknn` twice, with
 `-override-config cudaUseInt8=true` and with `false`, and check the error with
