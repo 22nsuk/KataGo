@@ -865,6 +865,9 @@ bool Tests::runBackendErrorTest(
         fp32Exception = std::current_exception();
       }
     });
+    //INT8 was occasionally wrong when it overlapped with other work on the same GPU, so test it by itself.
+    if(nnEval->isAnyThreadUsingInt8())
+      fp32Thread.join();
     std::exception_ptr currentException = nullptr;
     try {
       runUnbatchedAndBatched(nnEval,"using current config",current,currentBatched,currentSeed);
@@ -872,7 +875,8 @@ bool Tests::runBackendErrorTest(
     catch(...) {
       currentException = std::current_exception();
     }
-    fp32Thread.join();
+    if(fp32Thread.joinable())
+      fp32Thread.join();
     if(fp32Exception != nullptr)
       std::rethrow_exception(fp32Exception);
     if(currentException != nullptr)

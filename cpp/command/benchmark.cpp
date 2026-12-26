@@ -681,6 +681,11 @@ static ExtraGpuTuneResult doExtraGpuTuning(
     if(distinctGpus.size() != out.origGpuIdxByServerThread.size())
       testServerThreads = false;
   }
+  // INT8 was occasionally wrong when it overlapped with other work on the same GPU, so do not recommend a second thread.
+  if(testServerThreads && nnEval->isAnyThreadUsingInt8()) {
+    cout << "Not testing 2 NN server threads per GPU, since INT8 is not safe with more than 1 for now." << endl;
+    testServerThreads = false;
+  }
   // With 1 search thread there is at most one query in flight, so neither variant can help.
   const int halfBatchSize = computeHalfBatchSize(backendPolicy, bestThreads);
   if(halfBatchSize >= bestThreads)

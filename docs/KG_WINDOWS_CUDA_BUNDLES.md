@@ -127,7 +127,8 @@ not run other work on that GPU at the same time. On an RTX 4090 (driver 616.92,
 Windows), INT8 occasionally returned wrong outputs or stopped with an illegal memory
 access while a second server thread or another process used the GPU. The cause is
 unknown. INT8 alone and FP16 showed no such error in the same test, which does not
-prove that they are free of it. `benchmark` may still recommend two server threads.
+prove that they are free of it. `benchmark` therefore does not test two server threads
+with INT8, and `testgpuerror` evaluates INT8 and FP32 one after the other.
 
 `numNNServerThreadsPerModel` counts threads per net, so it does not prevent the
 overlap when one process loads several nets on a GPU. `match` does that when the

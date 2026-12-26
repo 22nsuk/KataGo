@@ -1029,8 +1029,9 @@ int MainCmds::contribute(const vector<string>& args) {
         }
         catch(const StringError& e) {
           //Errors running the test itself (as opposed to failed checks) do not stop the client.
+          //INT8 is only used if it passes, since such an error can also come from a bad INT8 evaluation.
           logger.write(string("Warning: backend reference test failed to run: ") + e.what());
-          return true;
+          return !nnEval->isAnyThreadUsingInt8();
         }
       };
 
