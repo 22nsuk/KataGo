@@ -267,6 +267,8 @@ class NNEvaluator {
   bool isAnyThreadUsingFP16() const;
   // The same for INT8, which is only used for some parts of the neural net, in combination with FP16.
   bool isAnyThreadUsingInt8() const;
+  // False if some threads run on GPUs where INT8 is not used, and if there are no threads.
+  bool areAllThreadsUsingInt8() const;
 
   // These are thread-safe. Setting them in the middle of operation might only affect future
   // neural net evals, rather than any in-flight.

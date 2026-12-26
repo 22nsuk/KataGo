@@ -895,10 +895,12 @@ bool Tests::runBackendErrorTest(
       try {
         std::rethrow_exception(currentException);
       }
-      catch(const std::exception& e) {
-        //Bad INT8 evaluations can throw, such as for nonfinite outputs. Count that as INT8 failing the test, rather
-        //than as an error running it, so that the caller can use FP16 instead.
-        if(!nnEval->isAnyThreadUsingInt8())
+      catch(const StringError& e) {
+        //Bad INT8 evaluations throw this for nonfinite outputs. Count that as INT8 failing the test, rather than as an
+        //error running it, so that the caller can use FP16 instead. But if only some of the threads use INT8, the bad
+        //evaluation may be from an FP16 one. And other exceptions, such as from failing to start a thread, are not
+        //about INT8.
+        if(!nnEval->areAllThreadsUsingInt8())
           throw;
         logger.write(string("Error: evaluating with INT8 failed: ") + e.what());
         int8EvalFailed = true;
