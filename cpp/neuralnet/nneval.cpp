@@ -1,12 +1,18 @@
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/modelversion.h"
 #include "../core/test.h"
+#include "../tests/tests.h"
 #ifdef USE_METAL_BACKEND
 #include "../neuralnet/metaldevices.h"
 #endif
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
 
 using namespace std;
 
@@ -702,6 +708,188 @@ void NNEvaluator::maybeWarmupComputeHandle(ComputeHandle* gpuHandle, int serverT
   NeuralNet::freeInputBuffers(inputBuffers);
 }
 
+// For experiments, runs instead of the timed loop of benchmarkPureForward if KATAGO_STRESS_SECONDS is set.
+// Evaluates the same batches of every size up to the maximum again and again, from all threads at once, and compares
+// every output bit for bit with a reference that the first thread computes alone. Any difference is either a
+// nondeterministic kernel or a computation that went wrong, even if the result is finite and looks plausible.
+struct StressTest {
+  static constexpr int VARIANTS = 8;
+  Logger* logger;
+  const int numThreads;
+  const double seconds;
+  std::mutex mutex;
+  std::condition_variable referenceReady;
+  bool hasReference = false;
+  bool failed = false;
+  int numFinished = 0;
+  std::vector<std::vector<float>> reference;
+  std::chrono::steady_clock::time_point start;
+  int64_t batches = 0, rows = 0, mismatches = 0, nonfinites = 0, transients = 0;
+
+  StressTest(Logger* l, int n, double s) : logger(l), numThreads(n), seconds(s) {}
+
+  void write(const std::string& message) {
+    if(logger != NULL)
+      logger->write(message);
+    else
+      std::cout << message << std::endl;
+  }
+
+  void run(
+    ComputeHandle* handle, InputBuffers* inputBuffers, int threadIdx, int maxBatch, int modelVersion,
+    const BoardHistoryModes& modes, int nnXLen, int nnYLen, bool inputsUseNHWC, bool useMetadata
+  ) {
+    try {
+      runInner(handle,inputBuffers,threadIdx,maxBatch,modelVersion,modes,nnXLen,nnYLen,inputsUseNHWC,useMetadata);
+    }
+    catch(...) {
+      std::lock_guard<std::mutex> lock(mutex);
+      failed = true;
+      referenceReady.notify_all();
+      throw;
+    }
+  }
+
+  void runInner(
+    ComputeHandle* handle, InputBuffers* inputBuffers, int threadIdx, int maxBatch, int modelVersion,
+    const BoardHistoryModes& modes, int nnXLen, int nnYLen, bool inputsUseNHWC, bool useMetadata
+  ) {
+    std::vector<std::unique_ptr<NNResultBuf>> positions;
+    TestCommon::getBackendReferenceInputs(modelVersion,modes,nnXLen,nnYLen,inputsUseNHWC,useMetadata,positions);
+    for(size_t i = 0; i < positions.size(); i++)
+      positions[i]->symmetry = (int)(i % SymmetryHelpers::NUM_SYMMETRIES);
+    const int area = nnXLen * nnYLen;
+    std::vector<std::unique_ptr<NNOutput>> ownedOutputs;
+    for(int row = 0; row < maxBatch; row++) {
+      ownedOutputs.push_back(std::make_unique<NNOutput>());
+      ownedOutputs.back()->nnXLen = nnXLen;
+      ownedOutputs.back()->nnYLen = nnYLen;
+      ownedOutputs.back()->whiteOwnerMap = new float[area];
+    }
+    const int rowFloats = 9 + (area + 1) + area;
+    const int numKeys = maxBatch * VARIANTS;
+
+    auto evaluate = [&](int key, std::vector<float>& result) {
+      const int batch = key % maxBatch + 1;
+      std::vector<NNResultBuf*> inputs;
+      std::vector<NNOutput*> outputs;
+      for(int row = 0; row < batch; row++) {
+        inputs.push_back(positions[((size_t)key * 37 + row) % positions.size()].get());
+        outputs.push_back(ownedOutputs[row].get());
+      }
+      NeuralNet::getOutput(handle,inputBuffers,batch,inputs.data(),outputs);
+      result.clear();
+      for(const NNOutput* o : outputs) {
+        const float values[9] = {
+          o->whiteWinProb, o->whiteLossProb, o->whiteNoResultProb, o->whiteScoreMean, o->whiteScoreMeanSq,
+          o->whiteLead, o->varTimeLeft, o->shorttermWinlossError, o->shorttermScoreError};
+        result.insert(result.end(),values,values + 9);
+        result.insert(result.end(),o->policyProbs,o->policyProbs + area + 1);
+        result.insert(result.end(),o->whiteOwnerMap,o->whiteOwnerMap + area);
+      }
+      return batch;
+    };
+    auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+      return a.size() == b.size() && std::memcmp(a.data(),b.data(),a.size() * sizeof(float)) == 0;
+    };
+
+    std::vector<float> output, again;
+    if(threadIdx == 0) {
+      std::vector<std::vector<float>> values(numKeys);
+      int unstable = 0;
+      for(int key = 0; key < numKeys; key++) {
+        evaluate(key,values[key]);
+        bool agreed = false;
+        for(int attempt = 0; attempt < 5 && !agreed; attempt++) {
+          evaluate(key,output);
+          agreed = same(output,values[key]);
+          if(!agreed) {
+            unstable++;
+            values[key].swap(output);
+          }
+        }
+      }
+      write("STRESS reference ready, " + Global::intToString(numKeys) + " batches, disagreements while computing it: " + Global::intToString(unstable));
+      std::lock_guard<std::mutex> lock(mutex);
+      reference.swap(values);
+      hasReference = true;
+      start = std::chrono::steady_clock::now();
+      referenceReady.notify_all();
+    }
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      if(!referenceReady.wait_for(lock,std::chrono::seconds(300),[&]() { return hasReference || failed; }))
+        throw StringError("Stress test: no reference");
+      if(failed)
+        return;
+    }
+
+    Rand rand("StressTest" + Global::intToString(threadIdx));
+    int64_t myBatches = 0, myRows = 0, myMismatches = 0, myNonfinites = 0, myTransients = 0;
+    while(true) {
+      const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+      if(elapsed >= seconds)
+        break;
+      const int key = (int)rand.nextUInt((uint32_t)numKeys);
+      const int batch = evaluate(key,output);
+      myBatches++;
+      myRows += batch;
+      const std::vector<float>& expected = reference[key];
+      if(same(output,expected))
+        continue;
+      myMismatches++;
+      std::string badRows;
+      int badFloats = 0, badNonfinite = 0;
+      double maxPolicyDiff = 0.0, maxWinDiff = 0.0;
+      for(int row = 0; row < batch; row++) {
+        bool bad = false;
+        for(int i = 0; i < rowFloats; i++) {
+          const float x = output[(size_t)row * rowFloats + i];
+          const float y = expected[(size_t)row * rowFloats + i];
+          if(std::memcmp(&x,&y,sizeof(float)) == 0)
+            continue;
+          bad = true;
+          badFloats++;
+          if(!std::isfinite(x))
+            badNonfinite++;
+          else if(i < 2)
+            maxWinDiff = std::max(maxWinDiff,(double)std::fabs(x - y));
+          else if(i >= 9 && i < 9 + area + 1)
+            maxPolicyDiff = std::max(maxPolicyDiff,(double)std::fabs(x - y));
+        }
+        if(bad)
+          badRows += (badRows.empty() ? "" : ",") + Global::intToString(row);
+      }
+      myNonfinites += badNonfinite > 0;
+      int recovered = 0;
+      for(int i = 0; i < 3; i++) {
+        evaluate(key,again);
+        recovered += same(again,expected);
+      }
+      myTransients += recovered == 3;
+      if(myMismatches <= 30)
+        write(Global::strprintf(
+          "STRESS mismatch at %.2fs thread %d batch %d key %d rows [%s] floats %d nonfinite %d"
+          " maxPolicyLogitDiff %.6g maxWinLogitDiff %.6g, %d of 3 repeats matched",
+          elapsed,threadIdx,batch,key,badRows.c_str(),badFloats,badNonfinite,maxPolicyDiff,maxWinDiff,recovered));
+    }
+
+    std::lock_guard<std::mutex> lock(mutex);
+    batches += myBatches;
+    rows += myRows;
+    mismatches += myMismatches;
+    nonfinites += myNonfinites;
+    transients += myTransients;
+    numFinished++;
+    if(numFinished == numThreads)
+      write(
+        "STRESS result: threads " + Global::intToString(numThreads) + " seconds " + Global::strprintf("%.1f",seconds) +
+        " batches " + Global::int64ToString(batches) + " rows " + Global::int64ToString(rows) +
+        " mismatches " + Global::int64ToString(mismatches) + " nonfinite " + Global::int64ToString(nonfinites) +
+        " transient " + Global::int64ToString(transients));
+  }
+};
+
 NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   int numWarmups,
   int numIterations,
@@ -761,6 +949,10 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
   std::vector<std::chrono::steady_clock::time_point> threadEndTimes(numThreadsToUse);
 
   ComputeHandleStartupLatch startupLatch;
+
+  std::unique_ptr<StressTest> stress;
+  if(const char* seconds = std::getenv("KATAGO_STRESS_SECONDS"))
+    stress = std::make_unique<StressTest>(logger, numThreadsToUse, std::atof(seconds));
 
   std::vector<std::thread> threads;
   threads.reserve(numThreadsToUse);
@@ -837,6 +1029,20 @@ NNEvalBenchmarkResult NNEvaluator::benchmarkPureForward(
             out->nnYLen = nnYLen;
             out->whiteOwnerMap = NULL;
             outputs.push_back(out);
+          }
+
+          if(stress != nullptr) {
+            readyCount.fetch_add(1);
+            while(!startFlag.load(std::memory_order_acquire))
+              std::this_thread::yield();
+            stress->run(
+              gpuHandle, serverBuf->inputBuffers, threadIdx, batchSize, modelVersion,
+              BoardHistoryModes(modelPreferPassAliveUnderSuicideRules(), modelPreferExcludeTerritoryAdjacentToAtari()),
+              nnXLen, nnYLen, inputsUseNHWC, numInputMetaChannels > 0);
+            result.perThreadIterationSeconds[threadIdx].assign(1, 1.0);
+            threadEndTimes[threadIdx] = std::chrono::steady_clock::now();
+            NeuralNet::freeComputeHandle(gpuHandle);
+            return;
           }
 
           for(int i = 0; i < numWarmups; i++)
