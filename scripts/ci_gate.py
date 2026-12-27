@@ -2,7 +2,7 @@
 """Decide ci-required from the results of the jobs it needs.
 
 macOS builds are not among them: GitHub often assigns no macOS runner, so build-macos.yml checks
-master once a day apart from CI, and a release confirms its result (docs/KG_CI.md).
+master every four hours apart from CI, and a release confirms its result (docs/KG_CI.md).
 The ONNX workflow must also output `validation=passed`: it does so only after every selected
 build succeeded, while a reusable workflow whose jobs were all skipped still reports success.
 """
@@ -14,7 +14,7 @@ import sys
 
 # Each required job, and the plan output that selects it.
 SELECTED_BY = {'general': 'native', 'engine': 'native', 'onnx': 'onnx', 'cuda': 'cuda', 'board': 'board'}
-MACOS_NOTE = ('macOS builds are not part of CI. A separate workflow checks master once a day, '
+MACOS_NOTE = ('macOS builds are not part of CI. A separate workflow checks master every four hours, '
               'and a release confirms its result (docs/KG_CI.md).')
 
 
