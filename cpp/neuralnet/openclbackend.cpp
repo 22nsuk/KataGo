@@ -4036,6 +4036,11 @@ void NeuralNet::freeInputBuffers(InputBuffers* inputBuffers) {
 }
 
 
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+  (void)handle;
+  return true;
+}
+
 void NeuralNet::getOutput(
   ComputeHandle* gpuHandle,
   InputBuffers* inputBuffers,

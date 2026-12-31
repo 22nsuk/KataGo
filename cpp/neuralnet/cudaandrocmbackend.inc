@@ -829,7 +829,8 @@ struct CudaHandles {
   std::map<std::array<int,6>, FusedGemmChoice> fusedGemmChoices;
   // Set by rocmTokenGemmFusedOrHipblas whenever a call is still timing candidates or deciding
   // between them, which records and queries events and so must not be captured in a graph.
-  // Cleared by runForwardMaybeGraph before each uncaptured forward pass.
+  // Cleared by runForwardMaybeGraph before each forward pass, so it describes only the most recent
+  // pass on this handle, whatever its batch size.
   bool fusedGemmTuningActive;
   // Set while warming up (see NNEvaluator::maybeWarmupComputeHandle). Warmup passes are never
   // captured as graphs.
@@ -6026,7 +6027,7 @@ static string getInt8OffReason(const ComputeContext& context) {
   if(context.useFP16Mode == enabled_t::False)
     return "FP16 is disabled";
   if(context.useMmaAttentionMode == enabled_t::False || !context.mmaAttentionFP16Accum)
-    return "the config changes the attention kernels";
+    return "the config sets cudaUseMmaAttention or cudaMmaAttentionFP16Accum to false";
   if(context.nnXLen > 19 || context.nnYLen > 19)
     return "it needs a neural net size of at most 19x19";
   return "";
@@ -6265,7 +6266,9 @@ struct ComputeHandle {
     gpuIdx(gpuIdx_)
   {
 #ifdef KATAGO_FASTCUDA
-    const bool gpuCanRunFast = useFP16 && useNHWC && fc::supportsFastKernels(majorComputeCapability);
+    // supportsFastKernels loads the INT8 kernels, which can take long, so call it only if INT8 is requested.
+    const bool gpuCanRunFast =
+      context->int8Requested && useFP16 && useNHWC && fc::supportsFastKernels(majorComputeCapability);
     const fc::Mode fastMode = gpuCanRunFast ? context->fastMode : fc::Mode::Off;
 #endif
     // See ForwardGraphCache. On CUDA, building a handle does not synchronize the whole device, so
@@ -6365,9 +6368,9 @@ struct ComputeHandle {
           (context->int8FirstPairFP16 ? ", first pair of blocks in FP16" : ""));
       else {
         const string reason =
+          context->int8OffReason != "" ? context->int8OffReason :
           !useFP16 || !useNHWC ? "it needs FP16 and NHWC" :
           !gpuCanRunFast ? "it needs compute capability 8.0 or later, and kernels compiled for this GPU" :
-          fastMode == fc::Mode::Off ? context->int8OffReason :
           "it does not support the blocks of this neural net";
         logger->write("Cuda backend: not using INT8, since " + reason);
       }
@@ -6670,7 +6673,9 @@ ComputeHandle* NeuralNet::createComputeHandle(
   //On Pascal architecture, default to using FP16 operations
   //Actually, just use FP32 - there's a risk that on certain cards this might just be a lot worse.
   //A user manually fine-tuning for performance can just enable it themselves if they know how.
-  else if(prop.major < 7) {
+  //Do the same for the GTX 16 series, which is newer but has no tensor cores. FP16 is much slower on it, and
+  //convnets can output NaN in FP16. It shares its compute capability with RTX 20 GPUs, so check the name.
+  else if(prop.major < 7 || string(prop.name).find("GTX 16") != string::npos) {
     if(context->useFP16Mode == enabled_t::True)
       useFP16 = true;
     if(context->useNHWCMode == enabled_t::True)
@@ -6714,7 +6719,7 @@ ComputeHandle* NeuralNet::createComputeHandle(
   }
 
 #ifdef KATAGO_FASTCUDA
-  if(useFP16 && useNHWC && fc::supportsFastKernels(prop.major)) {
+  if(context->int8Requested && useFP16 && useNHWC && fc::supportsFastKernels(prop.major)) {
     std::lock_guard<std::mutex> lock(*context->calibrationMutex);
     if(context->fastMode == fc::Mode::Calibrated && !context->calibration) {
       try {
@@ -6724,6 +6729,8 @@ ComputeHandle* NeuralNet::createComputeHandle(
       catch(const std::exception& e) {
         if(logger != NULL)
           logger->write(string("WARNING: Cuda backend: INT8 calibration failed: ") + e.what());
+        // Later checks must not report the error of the failed calibration.
+        (void)cudaGetLastError();
         context->fastMode = fc::Mode::Off;
         context->int8OffReason = "calibration failed";
       }
@@ -7123,6 +7130,10 @@ template<class F>
 static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaStream_t stream, F&& runDeviceForward) {
   CudaHandles* cudaHandles = gpuHandle->cudaHandles.get();
   ForwardGraphCache& gc = gpuHandle->graphCache;
+#ifdef KATAGO_GPU_HIP
+  // Also for passes that do not capture or launch a captured graph, see NeuralNet::isLastOutputRepeatable.
+  cudaHandles->fusedGemmTuningActive = false;
+#endif
   if(!gc.enabled || batchSize > ForwardGraphCache::MAX_CAPTURED_BATCH_SIZE) {
     runDeviceForward();
     return;
@@ -7207,9 +7218,7 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     return;
   }
   bool threw = false;
-#ifdef KATAGO_GPU_HIP
-  cudaHandles->fusedGemmTuningActive = false;
-#endif
+  // On ROCm, fusedGemmTuningActive is always already false here, cleared at the start of this function.
   try {
     runDeviceForward();
   }
@@ -7260,6 +7269,15 @@ static void runForwardMaybeGraph(ComputeHandle* gpuHandle, int batchSize, cudaSt
     return;
   }
   gc.execs[batchSize] = exec;
+}
+
+bool NeuralNet::isLastOutputRepeatable(const ComputeHandle* handle) {
+#ifdef KATAGO_GPU_HIP
+  return !handle->cudaHandles->fusedGemmTuningActive;
+#else
+  (void)handle;
+  return true;
+#endif
 }
 
 void NeuralNet::getOutput(

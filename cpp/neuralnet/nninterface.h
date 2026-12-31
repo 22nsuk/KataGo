@@ -183,7 +183,8 @@ namespace NeuralNet {
 
   // Result: mutably writes the results of the numBatchEltsFilled many parallel neural net evaluations
   // into the NNOutput structs.
-  // All outputs are in logits - all final activation functions softmax, tanh, etc. are NOT applied.
+  // All outputs are raw - all final activation functions softmax, softplus, tanh, etc. and scaling are NOT applied.
+  // See ModelPostProcessParams for what each raw output means.
   //
   // Contract that NNEvaluator relies on (see the Eigen backend's getOutput for a reference implementation):
   // - numBatchEltsFilled can be any value from 1 to the handle's maxBatchSize. A backend that runs fixed
@@ -205,6 +206,10 @@ namespace NeuralNet {
     NNResultBuf** inputBufs,
     std::vector<NNOutput*>& outputs
   );
+
+  // Whether another getOutput call with the same inputs as the last one should give exactly the same outputs.
+  // The ROCm backend returns false while it is still trying out kernels, since different kernels may round differently.
+  bool isLastOutputRepeatable(const ComputeHandle* computeHandle);
 
 
   // FOR TESTING -----------------------------------------------------------------------

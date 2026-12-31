@@ -105,22 +105,24 @@ default `cudaUseFusedFFN = auto`, an FP16 handle on a compute capability 8.0+ GP
 uses the fused FFN kernel for the transformer FFN shapes it supports, once its
 startup probe passes. The log then says `using CUTLASS fused FFN kernel`.
 
-`cudaUseInt8` comes from upstream PR
-[#1335](https://github.com/lightvector/KataGo/pull/1335), merged here at its head
-`28e17f26` while it was still open upstream. It replaces the INT8 projections of
-upstream PR #1315, which used the same key. It defaults to `false`. With `true`, an
-FP16 handle on a compute capability 8.0+ GPU runs whole transformer blocks in INT8
-for nets with 32 channels per attention head on boards up to 19x19, and the log says
-`using INT8 for transformer blocks`. Otherwise it stays in FP16 and logs the reason.
+`cudaUseInt8` defaults to `false`. This fork first integrated FastCUDA at
+`28e17f26`, replacing the INT8 projections of upstream PR #1315. U14 incorporates
+the merged [#1335](https://github.com/lightvector/KataGo/pull/1335) at `05561c53`.
+With INT8 enabled, an FP16 handle on a compute capability 8.0+ GPU can run
+transformer blocks in INT8 for nets with 32 channels per attention head and at
+least 96 channels inside each block, on boards up to 19x19. Look for
+`using INT8 for transformer blocks` in the log and check for `, calibrated`
+when calibration is enabled. The engine logs the reason if it cannot use INT8.
 [Compiling.md](../Compiling.md#int8-for-transformers-in-cuda) has the requirements
-and the related keys. This fork adds two changes to that PR:
+and the related keys.
 
-- Nets whose blocks have 384 channels and an FFN width of 1152 use kernels with
-  smaller tiles for batches of up to 8 (`SMALL_TILE_BATCH_*` in
-  `cpp/neuralnet/fastcuda_kernels.cu`). The limits were chosen on an RTX 4090.
-- Calibration scales the inputs of the QKV and FFN projections before quantizing
-  them, and rounds the weights with the largest inputs first
-  (`cpp/neuralnet/fastcuda_calibrate.cpp`).
+Upstream now includes input balancing and rounding in order of input size.
+Calibration skips input balancing in the first block pair. To keep that pair
+in FP16 during `selfplay`, set `cudaInt8FirstPairFP16=true` explicitly.
+`contribute` still forces it on. This fork retains the smaller tiles for nets
+with 384 channels and an FFN width of 1152. The batch limits of 1, 2 or 8
+depend on the kernel and were chosen on an RTX 4090 (`SMALL_TILE_BATCH_*` in
+`cpp/neuralnet/fastcuda_kernels.cu`).
 
 An overclocked or undervolted GPU can return wrong INT8 outputs without an error. On
 an RTX 4090 (driver 616.92, Windows) with memory at +1000 MHz and a lowered voltage,

@@ -136,7 +136,7 @@ void rotateRows(std::vector<float>& w, int channelsInt) {
   }
 }
 
-HostPair packPairUnrotated(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn) {
+HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn) {
   const size_t C = ffn.numChannels;
   const size_t F = paddedFfn;
   testAssert(paddedFfn >= ffn.ffnChannels);
@@ -170,12 +170,6 @@ void rotatePair(HostPair& pair) {
   for(size_t f = 0; f < F; f++)
     for(size_t c = 0; c < C; c++)
       pair.wUg[(F + f) * C + c] *= diagonal[f];
-}
-
-HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn) {
-  HostPair pair = packPairUnrotated(attn,ffn,paddedFfn);
-  rotatePair(pair);
-  return pair;
 }
 
 std::vector<float> balanceValues(HostPair& pair, int channelsInt) {
@@ -250,6 +244,7 @@ std::shared_ptr<Stack> makeStack(
       data.push_back(calibration->layers.at(pair.first));
     else {
       data.push_back(packPair(*pair.first,*pair.second,paddedFfn));
+      rotatePair(data.back());
       balanceValues(data.back(),channels);
     }
     data.back().ropeCosSin = packRope(*pair.first,nnXLen,nnYLen);
