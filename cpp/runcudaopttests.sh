@@ -145,6 +145,15 @@ filter_out() {
   echo "$out"
 }
 
+# GTX 16 shares compute capability 7.5 with RTX 20, but defaults to FP32. Match the
+# device independently of the precision log: testgpuerror can also log an FP32 reference.
+gtx16_auto_fp32() {
+  case ",$2," in
+    *,useFP16=true,*|*,useFP16=false,*|*,cudaUseFP16=true,*|*,cudaUseFP16=false,*) return 1 ;;
+  esac
+  grep -q 'Found GPU .*GTX 16' "$1"
+}
+
 # run_case <name> <model> <boardsize> <quick|full> <reference-file-name> <overrides> <expects> <forbids>
 # expects/forbids: '@'-separated lists of literal substrings that must / must not appear in the output.
 run_case() {
@@ -187,20 +196,29 @@ run_case() {
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
   fi
-  # Whether graphs are expected depends on the GPU, which the output names.
-  case "$overrides" in
-    *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED@$GRAPHS_OFF_CC86" ;;
-    *cudaUseCudaGraphs=true*) expects="$expects@$GRAPHS_USED" ;;
-    *)
-      if grep -qF "$GPU_IS_CC86" "$outfile"; then
-        expects="$expects@$GRAPHS_OFF_CC86"
-        forbids="$forbids@$GRAPHS_USED"
-      else
-        expects="$expects@$GRAPHS_USED"
-        forbids="$forbids@$GRAPHS_OFF_CC86"
-      fi
-      ;;
-  esac
+  # On GTX 16 keep checking numerical accuracy and precision-independent paths,
+  # but forbid FP16-only optimizations instead of requiring them.
+  if gtx16_auto_fp32 "$outfile" "$overrides"; then
+    expects=$(filter_out "$expects" "$MMA_USED" "$MMA_FP32_ACCUM" "$MMA_REJECTED" "$SDPA_USED" "$SDPA_KNOB_OFF" \
+      "$FFN_USED" "$FFN_REJECTED" "$QKV_COMBINED" "$MATMUL_1X1")
+    expects="$expects@useFP16 = false"
+    forbids="$forbids@useFP16 = true@$GRAPHS_USED@$GRAPHS_OFF_CC86@$MMA_USED@$MMA_FP32_ACCUM@$MMA_REJECTED"
+    forbids="$forbids@$SDPA_USED@$SDPA_KNOB_OFF@$FFN_USED@$FFN_REJECTED@$QKV_COMBINED@$MATMUL_1X1"
+  else
+    case "$overrides" in
+      *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED@$GRAPHS_OFF_CC86" ;;
+      *cudaUseCudaGraphs=true*) expects="$expects@$GRAPHS_USED" ;;
+      *)
+        if grep -qF "$GPU_IS_CC86" "$outfile"; then
+          expects="$expects@$GRAPHS_OFF_CC86"
+          forbids="$forbids@$GRAPHS_USED"
+        else
+          expects="$expects@$GRAPHS_USED"
+          forbids="$forbids@$GRAPHS_OFF_CC86"
+        fi
+        ;;
+    esac
+  fi
   local pat alt found
   local oldifs="$IFS"
   IFS='@'
@@ -247,6 +265,11 @@ run_benchmarknn_case() {
     echo "  benchmarknn FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
+  fi
+  if gtx16_auto_fp32 "$outfile" "$overrides"; then
+    # Even cudaUseCudaGraphs=true only enables graphs for FP16 handles.
+    expects="$(filter_out "$expects" "$GRAPHS_USED")@useFP16 = false"
+    forbids="$forbids@useFP16 = true@$GRAPHS_USED@$GRAPHS_OFF_CC86"
   fi
   local pat
   local oldifs="$IFS"
