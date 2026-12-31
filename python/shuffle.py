@@ -1004,7 +1004,9 @@ if __name__ == '__main__':
                             if (basename if exclude_basename else filename) in exclude_set:
                                 excluded_count += 1
                                 excluded_due_to_excludes_count += 1
-                                if num_rows is not None:
+                                # The summary can predate archival. Only count excluded files still
+                                # on disk, since -add-to-data-rows already covers the archived rows.
+                                if num_rows is not None and os.path.isfile(filename):
                                     excluded_files.add(filename)
                                     all_files.append((filename,mtime,num_rows))
                                 continue
@@ -1147,14 +1149,12 @@ if __name__ == '__main__':
             # if not os.path.exists(filename):
             #   continue
 
-            if skip_mtime_range_start is not None and skip_mtime_range_end is not None:
-                if mtime >= skip_mtime_range_start and mtime <= skip_mtime_range_end:
-                    if np.random.randint(100000) == 0:
-                        print("DEBUG: skip mtime " + filename, flush=True)
-                    continue
-
-            if filename in excluded_files:
-                # Advance past the rows of this file without using them.
+            skip_mtime = (
+                skip_mtime_range_start is not None and skip_mtime_range_end is not None
+                and skip_mtime_range_start <= mtime <= skip_mtime_range_end
+            )
+            if filename in excluded_files or skip_mtime:
+                # Advance once even when both filters match. Neither fills the window.
                 if num_rows is not None and num_rows > 0:
                     end_row -= num_rows
                 continue
@@ -1184,11 +1184,6 @@ if __name__ == '__main__':
     np.random.seed()
     np.random.shuffle(desired_input_files)
 
-    approx_rows_to_keep = num_rows_used
-    if keep_target_rows is not None:
-        approx_rows_to_keep = min(approx_rows_to_keep, keep_target_rows)
-    keep_prob = approx_rows_to_keep / num_rows_used
-
     num_rows_in_desired_files = 0
     if only_include_md5_path_prop_lbound is not None or only_include_md5_path_prop_ubound is not None:
         new_desired_input_files = []
@@ -1216,6 +1211,10 @@ if __name__ == '__main__':
         print("No rows in desired files")
         sys.exit(0)
 
+    approx_rows_to_keep = num_rows_used
+    if keep_target_rows is not None:
+        approx_rows_to_keep = min(approx_rows_to_keep, keep_target_rows)
+    keep_prob = approx_rows_to_keep / num_rows_used
     approx_rows_to_keep_after_md5 = num_rows_in_desired_files * keep_prob
 
     # Informationally print the resource-cost estimate for the actual computed window, using
