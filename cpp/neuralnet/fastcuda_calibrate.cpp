@@ -155,10 +155,11 @@ void rotateMoments(std::vector<float>& H, int n) {
   }
 }
 
-// Scales the inputs of the projections w [rows][channels] and inversely their columns, to minimize the product of the total
-// second moment of the inputs and the squared norm of w. The error from quantizing the inputs is proportional to that
-// product once a rotation has spread the inputs evenly over the channels. gamma has the scales that the RMS norm applies
-// to the inputs, so this costs nothing at run time. H has the second moments of the inputs and is scaled as well.
+// Scales the input channels of w [rows][channels] and divides its columns by the same factors, which leaves the product
+// unchanged. gamma has the factors that the RMS norm applies to the inputs, so this costs nothing at run time. The
+// factors minimize the product of the total second moment of the inputs and the squared norm of w. After the rotation
+// has spread the inputs over the channels, the error from rounding the inputs is roughly proportional to that product.
+// H has the second moments of the inputs and is scaled to match.
 void balanceInputs(std::vector<float>& w, std::vector<float>& gamma, std::vector<float>& H) {
   const double maxFactor = 8.0;
   const size_t n = gamma.size();
@@ -167,8 +168,8 @@ void balanceInputs(std::vector<float>& w, std::vector<float>& gamma, std::vector
   int count = 0;
   for(size_t i = 0; i < n; i++) {
     double weightSum = 0.0;
-    for(size_t row = 0; row < w.size(); row += n)
-      weightSum += (double)w[row+i] * w[row+i];
+    for(size_t start = 0; start < w.size(); start += n)
+      weightSum += (double)w[start+i] * w[start+i];
     const double moment = H[i*n+i];
     if(weightSum > 0.0 && moment > 0.0) {
       logs[i] = 0.25 * (std::log(weightSum) - std::log(moment));
@@ -178,12 +179,13 @@ void balanceInputs(std::vector<float>& w, std::vector<float>& gamma, std::vector
   }
   std::vector<float> factors(n,1.0f);
   for(size_t i = 0; i < n; i++) {
+    // Channels without any input or weight keep their scale.
     if(logs[i] != 0.0)
       factors[i] = (float)std::min(maxFactor,std::max(1.0 / maxFactor,std::exp(logs[i] - logSum / count)));
   }
-  for(size_t row = 0; row < w.size(); row += n)
+  for(size_t start = 0; start < w.size(); start += n)
     for(size_t i = 0; i < n; i++)
-      w[row+i] /= factors[i];
+      w[start+i] /= factors[i];
   for(size_t i = 0; i < n; i++)
     for(size_t j = 0; j < n; j++)
       H[i*n+j] *= factors[i] * factors[j];
@@ -191,20 +193,24 @@ void balanceInputs(std::vector<float>& w, std::vector<float>& gamma, std::vector
     gamma[i] *= factors[i];
 }
 
-HostPair solvePair(const Pair& pair, const ProjectionMoments& moments) {
+HostPair solvePair(const Pair& pair, const ProjectionMoments& moments, bool isFirst) {
   const int C = pair.ffn->numChannels;
   const int F = pair.paddedFfn;
-  HostPair layer = packPairUnrotated(*pair.attn,*pair.ffn,F);
+  HostPair layer = packPair(*pair.attn,*pair.ffn,F);
   std::vector<float> attnIn = moments.in.at(pair.attn->name);
   std::vector<float> ffnIn = moments.in.at(pair.ffn->name);
-  if(usesHadamard(C)) {
+  // In the first pair of the net, balancing does not lower the policy error and can raise the winrate error.
+  if(usesHadamard(C) && !isFirst) {
     balanceInputs(layer.wQkv,layer.norm1.gamma,attnIn);
     balanceInputs(layer.wUg,layer.norm2.gamma,ffnIn);
-    rotatePair(layer);
+  }
+  rotatePair(layer);
+  const std::vector<float> balance = balanceValues(layer,C);
+
+  if(usesHadamard(C)) {
     rotateMoments(attnIn,C);
     rotateMoments(ffnIn,C);
   }
-  const std::vector<float> balance = balanceValues(layer,C);
   std::vector<float> attnOut = moments.out.at(pair.attn->name);
   for(int i = 0; i < C; i++)
     for(int j = 0; j < C; j++)
@@ -249,7 +255,7 @@ std::shared_ptr<Calibration> solveRounding(const ModelDesc& desc, const Projecti
     try {
       for(size_t i; (i = next++) < pairs.size(); )
         if(pairs[i].paddedFfn)
-          layers[i] = solvePair(pairs[i],moments);
+          layers[i] = solvePair(pairs[i],moments,i == 0);
     }
     catch(...) {
       std::lock_guard<std::mutex> lock(errorMutex);

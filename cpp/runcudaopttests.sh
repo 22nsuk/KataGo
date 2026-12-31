@@ -20,12 +20,11 @@
 #                    (-DNO_CUTLASS_FUSED_FFN=1, or a toolchain that cannot build it),
 #                    or a pre-sm_80 GPU where the kernel never engages in Auto mode:
 #                    the fused FFN markers become forbidden instead of expected
-#   EXPECT_INT8      set to 0 for a build without the FastCUDA kernels (-DNO_FASTCUDA=1) or a
-#                    pre-sm_80 GPU, to skip the transformer cases of cudaUseInt8. Defaults to
-#                    EXPECT_FUSED_FFN, which has the same GPU requirement.
 #   EXPECT_SDPA      set to 0 for a build without the cudnn graph SDPA path
 #                    (-DNO_CUDNN_SDPA=1, or cuDNN older than 8.9.3):
 #                    the SDPA markers become forbidden instead of expected
+#   EXPECT_INT8      set to 0 for a build without the INT8 kernels (-DNO_FASTCUDA=1, or CUDA older
+#                    than 11.1) or a pre-sm_80 GPU, to skip the INT8 cases
 #   $1               optional grep pattern, only cases whose name matches are run
 #
 # Full per-case output goes to tests/results/cuda_opt_tests/<case>.txt.
@@ -37,8 +36,8 @@ set -f
 KATAGO_BIN="${KATAGO_BIN:-./katago}"
 ONLY_PATTERN="${1:-}"
 EXPECT_FUSED_FFN="${EXPECT_FUSED_FFN:-1}"
-EXPECT_INT8="${EXPECT_INT8:-$EXPECT_FUSED_FFN}"
 EXPECT_SDPA="${EXPECT_SDPA:-1}"
+EXPECT_INT8="${EXPECT_INT8:-1}"
 
 REFERENCEDIR="tests/results/gpu_error_reference_files"
 RESULTSDIR="${CUDA_OPT_RESULTS_DIR:-tests/results/cuda_opt_tests}"
@@ -77,6 +76,8 @@ SDPA_USED="using cudnn graph SDPA attention"
 SDPA_DISABLED="disabling cudnn SDPA and falling back to custom attention kernel"
 SDPA_ANY="$SDPA_USED|$SDPA_DISABLED"
 SDPA_KNOB_OFF="cudaDisableGraphSDPA is set"
+# Even a failed plan or a would-have-used message requires an FP16 SDPA path.
+SDPA_MARKERS="$SDPA_USED@$SDPA_DISABLED@$SDPA_KNOB_OFF"
 FFN_USED="using CUTLASS fused FFN kernel"
 FFN_REJECTED="does not support this FFN shape"
 QKV_COMBINED="using combined QKV projection"
@@ -95,10 +96,12 @@ GRAPHS_USED="using CUDA graphs for forward passes"
 GRAPHS_FAILED="CUDA graph capture failed"
 GRAPHS_OFF_CC86="not using CUDA graphs, off by default"
 GPU_IS_CC86="compute capability major 8 minor 6"
-# cudaUseInt8. run_case forbids the first line in every case without cudaUseInt8=true. The INT8
-# cases also log paths of FP16 and FP32 handles, from calibration and the FP32 comparison evaluator.
-INT8_USED="using INT8 for transformer blocks, calibrated"
+# Match INT8 use even when calibration is disabled.
 INT8_FAILED="INT8 calibration failed"
+INT8_USED="using INT8 for transformer blocks"
+INT8_CALIBRATED="using INT8 for transformer blocks, calibrated"
+INT8_FIRST_PAIR_FP16="first pair of blocks in FP16"
+INT8_NOT_USED="not using INT8"
 
 NUM_PASS=0
 NUM_FAIL=0
@@ -144,6 +147,15 @@ filter_out() {
   echo "$out"
 }
 
+# GTX 16 shares compute capability 7.5 with RTX 20, but defaults to FP32. Match the
+# device independently of the precision log: testgpuerror can also log an FP32 reference.
+gtx16_auto_fp32() {
+  case ",$2," in
+    *,useFP16=true,*|*,useFP16=false,*|*,cudaUseFP16=true,*|*,cudaUseFP16=false,*) return 1 ;;
+  esac
+  grep -q 'Found GPU .*GTX 16' "$1"
+}
+
 # run_case <name> <model> <boardsize> <quick|full> <reference-file-name> <overrides> <expects> <forbids>
 # expects/forbids: '@'-separated lists of literal substrings that must / must not appear in the output.
 run_case() {
@@ -157,7 +169,7 @@ run_case() {
   fi
   if [ "$EXPECT_SDPA" = "0" ]; then
     expects=$(filter_out "$expects" "$SDPA_USED" "$SDPA_KNOB_OFF")
-    forbids="$forbids@$SDPA_USED"
+    forbids="$forbids@$SDPA_MARKERS"
   fi
   forbids="$forbids@$GRAPHS_FAILED"
   case "$overrides" in
@@ -166,7 +178,11 @@ run_case() {
   esac
   case "$overrides" in
     *cudaUseInt8=true*) forbids="$forbids@$INT8_FAILED" ;;
-    *) forbids="$forbids@$INT8_USED" ;;
+    # Keep the FP16/FP32 cases on their original paths even though this fork defaults to INT8.
+    *)
+      overrides="$overrides,cudaUseInt8=false"
+      forbids="$forbids@$INT8_USED"
+      ;;
   esac
   local outfile="$RESULTSDIR/$name.txt"
   local qflag=()
@@ -182,20 +198,29 @@ run_case() {
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
   fi
-  # Whether graphs are expected depends on the GPU, which the output names.
-  case "$overrides" in
-    *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED@$GRAPHS_OFF_CC86" ;;
-    *cudaUseCudaGraphs=true*) expects="$expects@$GRAPHS_USED" ;;
-    *)
-      if grep -qF "$GPU_IS_CC86" "$outfile"; then
-        expects="$expects@$GRAPHS_OFF_CC86"
-        forbids="$forbids@$GRAPHS_USED"
-      else
-        expects="$expects@$GRAPHS_USED"
-        forbids="$forbids@$GRAPHS_OFF_CC86"
-      fi
-      ;;
-  esac
+  # On GTX 16 keep checking numerical accuracy and precision-independent paths,
+  # but forbid FP16-only optimizations instead of requiring them.
+  if gtx16_auto_fp32 "$outfile" "$overrides"; then
+    expects=$(filter_out "$expects" "$MMA_USED" "$MMA_FP32_ACCUM" "$MMA_REJECTED" "$SDPA_USED" "$SDPA_KNOB_OFF" \
+      "$FFN_USED" "$FFN_REJECTED" "$QKV_COMBINED" "$MATMUL_1X1")
+    expects="$expects@useFP16 = false"
+    forbids="$forbids@useFP16 = true@$GRAPHS_USED@$GRAPHS_OFF_CC86@$MMA_USED@$MMA_FP32_ACCUM@$MMA_REJECTED"
+    forbids="$forbids@$SDPA_MARKERS@$FFN_USED@$FFN_REJECTED@$QKV_COMBINED@$MATMUL_1X1"
+  else
+    case "$overrides" in
+      *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED@$GRAPHS_OFF_CC86" ;;
+      *cudaUseCudaGraphs=true*) expects="$expects@$GRAPHS_USED" ;;
+      *)
+        if grep -qF "$GPU_IS_CC86" "$outfile"; then
+          expects="$expects@$GRAPHS_OFF_CC86"
+          forbids="$forbids@$GRAPHS_USED"
+        else
+          expects="$expects@$GRAPHS_USED"
+          forbids="$forbids@$GRAPHS_OFF_CC86"
+        fi
+        ;;
+    esac
+  fi
   local pat alt found
   local oldifs="$IFS"
   IFS='@'
@@ -242,6 +267,11 @@ run_benchmarknn_case() {
     echo "  benchmarknn FAILED (see $outfile)"
     tail -5 "$outfile" | sed 's/^/    /'
     ok=0
+  fi
+  if gtx16_auto_fp32 "$outfile" "$overrides"; then
+    # Even cudaUseCudaGraphs=true only enables graphs for FP16 handles.
+    expects="$(filter_out "$expects" "$GRAPHS_USED")@useFP16 = false"
+    forbids="$forbids@useFP16 = true@$GRAPHS_USED@$GRAPHS_OFF_CC86@$SDPA_MARKERS"
   fi
   local pat
   local oldifs="$IFS"
@@ -299,7 +329,7 @@ run_fail_case() {
 }
 
 #--------------------------------------------------------------------------------------------
-# Main transformer model (mma-eligible head dim 32): default paths across board scenarios.
+# Main transformer model (mma-eligible head dim 32): default FP16 paths across board scenarios.
 # rect = mixed masked non-square boards; exact19 = requireMaxBoardSize (mask-free) path;
 # rectbuffer = small boards inside a non-square 16x11 buffer.
 
@@ -452,6 +482,41 @@ run_case trsnh_default_rectbuffer "$TRSNH" 9 full "$TRSNHBASE"_size9_rectbuffer.
   "$SDPA_USED"
 
 #--------------------------------------------------------------------------------------------
+# INT8 kernels. The FP32 evaluator that testgpuerror also creates always logs INT8_NOT_USED.
+
+if [ "$EXPECT_INT8" != "0" ]; then
+  run_case int8_trsnh_rect "$TRSNH" rectangle full "$TRSNHBASE"_sizerect.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true" \
+    "$INT8_CALIBRATED" \
+    "$INT8_FIRST_PAIR_FP16"
+
+  run_case int8_trsnh_rectbuffer "$TRSNH" 9 full "$TRSNHBASE"_size9_rectbuffer.txt \
+    "requireMaxBoardSize=False,maxBoardXSizeForNNBuffer=16,maxBoardYSizeForNNBuffer=11,nnMaxBatchSize=15,policyOptimism=0.70,cudaUseInt8=true" \
+    "$INT8_CALIBRATED" \
+    "$INT8_FIRST_PAIR_FP16"
+
+  run_case int8_t_exact19 "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaUseInt8=true" \
+    "$INT8_CALIBRATED" \
+    "$INT8_FIRST_PAIR_FP16"
+
+  run_case int8_trsnh_first_pair_fp16_rect "$TRSNH" rectangle full "$TRSNHBASE"_sizerect.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true,cudaInt8FirstPairFP16=true" \
+    "$INT8_CALIBRATED, $INT8_FIRST_PAIR_FP16" \
+    ""
+
+  run_case int8_t_share_weights_exact19 "$TMODEL" 19 quick "$TMODELBASE"_size19_quick.txt \
+    "requireMaxBoardSize=True,cudaUseInt8=true,numNNServerThreadsPerModel=2,cudaShareModelWeights=true" \
+    "$INT8_CALIBRATED" \
+    ""
+
+  run_case int8_fp32_rect "$TRSNH" rectangle full "$TRSNHBASE"_sizerect.txt \
+    "requireMaxBoardSize=False,cudaUseInt8=true,useFP16=false" \
+    "$INT8_NOT_USED, since FP16 is disabled" \
+    "$INT8_USED"
+fi
+
+#--------------------------------------------------------------------------------------------
 # Convnet: transformer-only paths must never engage. Exercise layout and precision knobs.
 
 run_case c_default_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
@@ -502,10 +567,14 @@ run_case c_graphs_off_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
   "$MATMUL_1X1" \
   "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM"
 
-# Convnets ignore cudaUseInt8 even on builds or GPUs without INT8 support.
+# Check the convnet fallback even when the build or GPU lacks INT8 support.
+convnet_expects="$MATMUL_1X1"
+if [ "$EXPECT_INT8" != "0" ]; then
+  convnet_expects="$convnet_expects@$INT8_NOT_USED, since it does not support the blocks of this neural net"
+fi
 run_case c_int8_rect "$CMODEL" rectangle full "$CMODELBASE"_sizerect.txt \
   "requireMaxBoardSize=False,cudaUseInt8=true" \
-  "$MATMUL_1X1" \
+  "$convnet_expects" \
   "$MMA_USED@$SDPA_USED@$FFN_USED@$QKV_COMBINED@$FUSED_RESNORM@$INT8_USED"
 
 #--------------------------------------------------------------------------------------------
@@ -516,23 +585,23 @@ if [ "$EXPECT_INT8" != "0" ]; then
   # cover both the small-tile kernels for small batches and the normal ones.
   run_case t768_int8_size19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
     "requireMaxBoardSize=False,cudaUseInt8=true" \
-    "$INT8_USED" \
+    "$INT8_CALIBRATED" \
     ""
 
   run_case t768_int8_exact19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
     "requireMaxBoardSize=True,cudaUseInt8=true" \
-    "$INT8_USED" \
+    "$INT8_CALIBRATED" \
     ""
 
   run_case t768_int8_first_pair_fp16_size19 "$T768" 19 quick "$T768BASE"_size19_quick.txt \
     "requireMaxBoardSize=False,cudaUseInt8=true,cudaInt8FirstPairFP16=true" \
-    "$INT8_USED, first pair of blocks in FP16" \
+    "$INT8_CALIBRATED, $INT8_FIRST_PAIR_FP16" \
     ""
 
   # Inner width 192, where qkvKernel also applies RoPE, on boards of several sizes.
   run_case t_int8_rect "$TMODEL" rectangle quick "$TMODELBASE"_sizerect_quick.txt \
     "requireMaxBoardSize=False,cudaUseInt8=true" \
-    "$INT8_USED" \
+    "$INT8_CALIBRATED" \
     ""
 fi
 
@@ -544,21 +613,34 @@ fi
 # convnet case is the most sensitive because a convnet uploads the most weights.
 
 run_benchmarknn_case c_graphs_two_thread_startup "$CMODEL" 2 \
-  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true" \
+  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true,cudaUseInt8=false" \
   "$GRAPHS_USED" \
   "$GRAPHS_FAILED"
 
 run_benchmarknn_case t_graphs_two_thread_startup "$TMODEL" 2 \
-  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true" \
+  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true,cudaUseInt8=false" \
   "$GRAPHS_USED" \
   "$GRAPHS_FAILED"
 
 # Same with INT8, whose handle creation also calibrates.
 if [ "$EXPECT_INT8" != "0" ]; then
+  # Leave both INT8 keys unset to test the fork default independently of explicit opt-in.
+  run_benchmarknn_case t768_int8_default "$T768" 2 \
+    "numNNServerThreadsPerModel=1" \
+    "$INT8_CALIBRATED" \
+    "$INT8_FAILED@$INT8_FIRST_PAIR_FP16@$GRAPHS_FAILED"
+
   run_benchmarknn_case t768_int8_graphs_two_thread_startup "$T768" 2 \
     "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true,cudaUseInt8=true" \
-    "$GRAPHS_USED@$INT8_USED" \
+    "$GRAPHS_USED@$INT8_CALIBRATED" \
     "$GRAPHS_FAILED@$INT8_FAILED"
+
+  # Without calibration, makeStack packs and rotates weights directly. Exercise that
+  # startup path separately from the numerical limits for calibrated INT8.
+  run_benchmarknn_case t768_int8_uncalibrated "$T768" 1 \
+    "cudaUseInt8=true,cudaInt8Calibration=false" \
+    "$INT8_USED" \
+    "$INT8_CALIBRATED@$INT8_FAILED@$GRAPHS_FAILED"
 fi
 
 #--------------------------------------------------------------------------------------------

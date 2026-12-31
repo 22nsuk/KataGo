@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-// FastCUDA is a set of INT8 kernels for transformer blocks, which the CUDA backend uses if the config sets cudaUseInt8.
+// FastCUDA is a set of INT8 kernels for transformer blocks, enabled by default unless cudaUseInt8 is false.
 // This header is the interface between the CUDA backend and those kernels. Blocks that they do not support run in FP16.
 namespace fc {
 
@@ -28,9 +28,7 @@ bool matchesPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc&
 // The weights of the pair as the kernels expect them, with zeros for the padding of the FFN. Leaves ropeCosSin empty,
 // since it depends on the size of the input.
 HostPair packPair(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
-// The two steps of packPair, for calibration to change the weights in between. The first one leaves out the rotations of
-// rotateRows, which the second one applies if usesHadamard is true for the stack.
-HostPair packPairUnrotated(const TransformerAttentionDesc& attn, const TransformerFFNDesc& ffn, int paddedFfn);
+// Applies the rotations that the kernels expect to the weights from packPair, see rotateRows.
 void rotatePair(HostPair& pair);
 // Applies a fixed orthogonal rotation of the columns to each row of w. In stacks where usesHadamard is true, the
 // inputs of the Q, K and V projections and of all FFN projections are rotated in the same way, which spreads outliers
