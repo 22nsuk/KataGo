@@ -156,6 +156,9 @@ namespace Tests {
   void runParseAllConfigsTest();
   void runTaskParsingTests();
 
+  //nneval.cpp
+  void runNNOutputCheckTests();
+
   //testmisc.cpp
   void runCollectFilesTests();
   void runLoadModelTests();

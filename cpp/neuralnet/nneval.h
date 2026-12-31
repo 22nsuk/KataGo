@@ -432,8 +432,6 @@ class NNEvaluator {
     ComputeHandle* gpuHandle, InputBuffers* inputBuffers, std::vector<NNResultBuf*>& resultBufs,
     const std::vector<NNOutput*>& outputs, Rand& rand
   );
-  // Returns nothing if the raw outputs for one position are finite and in range.
-  std::optional<OutputError::Kind> findInvalidOutput(const NNResultBuf& resultBuf, const NNOutput& output) const;
 
  public:
   // Helper, for internal use only

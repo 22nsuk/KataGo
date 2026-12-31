@@ -1,6 +1,7 @@
 #include "../neuralnet/nneval.h"
 #include "../neuralnet/modelversion.h"
 #include "../core/test.h"
+#include "../tests/tests.h"
 #ifdef USE_METAL_BACKEND
 #include "../neuralnet/metaldevices.h"
 #endif
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <limits>
 
 using namespace std;
 
@@ -945,9 +947,13 @@ static bool areRawOutputsIdentical(const NNOutput& a, const NNOutput& b, int pol
     same(&a.shorttermScoreError, &b.shorttermScoreError, 1);
 }
 
-std::optional<NNEvaluator::OutputError::Kind> NNEvaluator::findInvalidOutput(
-  const NNResultBuf& resultBuf, const NNOutput& output
-) const {
+// Returns nothing if the raw outputs for one position are finite and in range.
+static std::optional<NNEvaluator::OutputError::Kind> findInvalidOutput(
+  const NNResultBuf& resultBuf, const NNOutput& output, const ModelPostProcessParams& postProcessParams
+) {
+  using OutputError = NNEvaluator::OutputError;
+  const int nnXLen = output.nnXLen;
+  const int policySize = NNPos::getPolicySize(nnXLen, output.nnYLen);
   const int boardXSize = resultBuf.boardXSizeForServer;
   const int boardYSize = resultBuf.boardYSizeForServer;
 
@@ -989,9 +995,15 @@ std::optional<NNEvaluator::OutputError::Kind> NNEvaluator::findInvalidOutput(
   }
   check(output.policyProbs[policySize - 1] * scale, maxLogit);
 
-  // This is also not finite if either of the two is not finite.
-  check(((double)output.whiteWinProb - output.whiteLossProb) * scale, maxLogit);
-  checkUpper(output.whiteNoResultProb * scale, maxLogit);
+  // Match evaluate's float scaling before widening, so overflow is caught here too.
+  const double win = output.whiteWinProb * postProcessParams.outputScaleMultiplier;
+  const double loss = output.whiteLossProb * postProcessParams.outputScaleMultiplier;
+  const double noResult = output.whiteNoResultProb * postProcessParams.outputScaleMultiplier;
+  check(win - loss, maxLogit);
+  checkUpper(noResult, maxLogit);
+  // A very negative no-result logit is harmless, but win and loss can both be far below it.
+  // Bound its lead over either outcome so masking no-result cannot leave a zero softmax sum.
+  checkUpper(noResult - std::min(win, loss), maxLogit);
 
   check(output.whiteScoreMean * scale * postProcessParams.scoreMeanMultiplier, maxPoints);
   check(output.whiteLead * scale * postProcessParams.leadMultiplier, maxPoints);
@@ -1024,6 +1036,39 @@ static void setAllOutputsToZero(NNOutput& output, int area) {
   output.shorttermScoreError = 0.0f;
 }
 
+void Tests::runNNOutputCheckTests() {
+  using Kind = NNEvaluator::OutputError::Kind;
+  NNResultBuf buf;
+  NNOutput output;
+  output.nnXLen = buf.boardXSizeForServer = 9;
+  output.nnYLen = buf.boardYSizeForServer = 9;
+  setAllOutputsToZero(output, 81);
+  ModelPostProcessParams params;
+  auto check = [&](float win, float loss, float noResult) {
+    output.whiteWinProb = win;
+    output.whiteLossProb = loss;
+    output.whiteNoResultProb = noResult;
+    return findInvalidOutput(buf, output, params);
+  };
+
+  testAssert(!check(1, -1, -200000));
+  testAssert(!check(-2000, -2000, -2000));
+  testAssert(!check(-1000, -1000, 0));
+  testAssert(check(-2000, -2000, 0) == Kind::OutOfRange);
+  testAssert(check(-110000, -110000, 0) == Kind::OutOfRange);
+  testAssert(check(-1001, -999, 0) == Kind::OutOfRange);
+  testAssert(check(-999, -1001, 0) == Kind::OutOfRange);
+  testAssert(check(0, 1001, 0) == Kind::OutOfRange);
+  testAssert(check(1001, 1001, 1001) == Kind::OutOfRange);
+  testAssert(check(-2000, -2000, std::numeric_limits<float>::quiet_NaN()) == Kind::Nonfinite);
+
+  params.outputScaleMultiplier = 8.0f;
+  testAssert(!check(-125, -125, 0));
+  testAssert(check(-126, -126, 0) == Kind::OutOfRange);
+  const float low = std::numeric_limits<float>::lowest();
+  testAssert(check(low, low, low) == Kind::Nonfinite);
+}
+
 void NNEvaluator::maybeCheckOutputs(
   ComputeHandle* gpuHandle, InputBuffers* inputBuffers, std::vector<NNResultBuf*>& resultBufs,
   const std::vector<NNOutput*>& outputs, Rand& rand
@@ -1034,7 +1079,7 @@ void NNEvaluator::maybeCheckOutputs(
   std::optional<OutputError::Kind> kind;
   std::vector<NNOutput*> invalidOutputs;
   for(size_t row = 0; row < outputs.size(); row++) {
-    const std::optional<OutputError::Kind> rowKind = findInvalidOutput(*resultBufs[row], *outputs[row]);
+    const auto rowKind = findInvalidOutput(*resultBufs[row], *outputs[row], postProcessParams);
     if(rowKind.has_value()) {
       invalidOutputs.push_back(outputs[row]);
       if(!kind.has_value() || rowKind == OutputError::Kind::Nonfinite)
