@@ -76,6 +76,8 @@ SDPA_USED="using cudnn graph SDPA attention"
 SDPA_DISABLED="disabling cudnn SDPA and falling back to custom attention kernel"
 SDPA_ANY="$SDPA_USED|$SDPA_DISABLED"
 SDPA_KNOB_OFF="cudaDisableGraphSDPA is set"
+# Even a failed plan or a would-have-used message requires an FP16 SDPA path.
+SDPA_MARKERS="$SDPA_USED@$SDPA_DISABLED@$SDPA_KNOB_OFF"
 FFN_USED="using CUTLASS fused FFN kernel"
 FFN_REJECTED="does not support this FFN shape"
 QKV_COMBINED="using combined QKV projection"
@@ -167,7 +169,7 @@ run_case() {
   fi
   if [ "$EXPECT_SDPA" = "0" ]; then
     expects=$(filter_out "$expects" "$SDPA_USED" "$SDPA_KNOB_OFF")
-    forbids="$forbids@$SDPA_USED"
+    forbids="$forbids@$SDPA_MARKERS"
   fi
   forbids="$forbids@$GRAPHS_FAILED"
   case "$overrides" in
@@ -203,7 +205,7 @@ run_case() {
       "$FFN_USED" "$FFN_REJECTED" "$QKV_COMBINED" "$MATMUL_1X1")
     expects="$expects@useFP16 = false"
     forbids="$forbids@useFP16 = true@$GRAPHS_USED@$GRAPHS_OFF_CC86@$MMA_USED@$MMA_FP32_ACCUM@$MMA_REJECTED"
-    forbids="$forbids@$SDPA_USED@$SDPA_KNOB_OFF@$FFN_USED@$FFN_REJECTED@$QKV_COMBINED@$MATMUL_1X1"
+    forbids="$forbids@$SDPA_MARKERS@$FFN_USED@$FFN_REJECTED@$QKV_COMBINED@$MATMUL_1X1"
   else
     case "$overrides" in
       *useFP16=false*|*cudaUseCudaGraphs=false*) forbids="$forbids@$GRAPHS_USED@$GRAPHS_OFF_CC86" ;;
@@ -269,7 +271,7 @@ run_benchmarknn_case() {
   if gtx16_auto_fp32 "$outfile" "$overrides"; then
     # Even cudaUseCudaGraphs=true only enables graphs for FP16 handles.
     expects="$(filter_out "$expects" "$GRAPHS_USED")@useFP16 = false"
-    forbids="$forbids@useFP16 = true@$GRAPHS_USED@$GRAPHS_OFF_CC86"
+    forbids="$forbids@useFP16 = true@$GRAPHS_USED@$GRAPHS_OFF_CC86@$SDPA_MARKERS"
   fi
   local pat
   local oldifs="$IFS"

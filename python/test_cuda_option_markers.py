@@ -10,7 +10,7 @@ import unittest
 
 @unittest.skipIf(sys.platform == "win32" or not shutil.which("bash"), "needs a Unix shell")
 class CudaOptionMarkersTest(unittest.TestCase):
-    def check_case(self, name, gpu, fp16, graphs, *, success, extra=""):
+    def check_case(self, name, gpu, fp16, graphs, *, success, extra="", sdpa=True):
         script = Path(__file__).resolve().parents[1] / "cpp" / "runcudaopttests.sh"
         log = (
             f": Cuda backend thread 0: Found GPU NVIDIA GeForce {gpu} memory 6442450944\n"
@@ -26,7 +26,8 @@ class CudaOptionMarkersTest(unittest.TestCase):
             stub.write_text('#!/bin/sh\necho "$TEST_CUDA_LOG"\n')
             stub.chmod(0o700)
             env = dict(os.environ, KATAGO_BIN=str(stub), TEST_CUDA_LOG=log + extra,
-                       CUDA_OPT_RESULTS_DIR=tmp, EXPECT_FUSED_FFN="0", EXPECT_INT8="0")
+                       CUDA_OPT_RESULTS_DIR=tmp, EXPECT_FUSED_FFN="0", EXPECT_INT8="0",
+                       EXPECT_SDPA="1" if sdpa else "0")
             run = subprocess.run(["bash", "-eu", script, f"^{name}$"], cwd=tmp, env=env,
                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertEqual(run.returncode, 0 if success else 1, run.stdout)
@@ -46,6 +47,19 @@ class CudaOptionMarkersTest(unittest.TestCase):
         self.check_case(name, "GTX 1660", False, False, success=True)
         self.check_case(name, "GTX 1660", False, False, success=False,
                         extra="using tensor-core mma flash attention kernel with FP32 accumulation")
+
+    def test_sdpa_attempts_require_fp16(self):
+        for marker in ("using cudnn graph SDPA attention",
+                       "disabling cudnn SDPA and falling back to custom attention kernel"):
+            for name in ("t_mma_off_exact19", "t_graphs_two_thread_startup"):
+                with self.subTest(name=name, marker=marker):
+                    self.check_case(name, "GTX 1660", False, False, success=False, extra=marker)
+            with self.subTest(gpu="RTX 2060", marker=marker):
+                self.check_case("t_mma_off_exact19", "RTX 2060", True, True, success=True, extra=marker)
+                self.check_case("t_mma_off_exact19", "RTX 2060", True, True, success=False, extra=marker, sdpa=False)
+        self.check_case("t_mma_off_exact19", "GTX 1660", False, False, success=True)
+        self.check_case("t_graphs_two_thread_startup", "GTX 1660", False, False, success=True)
+        self.check_case("t_mma_off_exact19", "RTX 2060", True, True, success=True, sdpa=False)
 
     def test_rtx_still_requires_graphs(self):
         self.check_case("c_nchw_rect", "RTX 2060", True, True, success=True)
