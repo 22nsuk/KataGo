@@ -5953,8 +5953,8 @@ struct ComputeContext {
   // Whether the config asks for INT8.
   bool int8Requested = false;
   bool int8FirstPairFP16 = false;
-  // Why fastMode is Off although the config asks for INT8, for the log.
-  string int8OffReason;
+  // Set once before spawning threads. Even GPUs that skip calibration read this for logging.
+  string int8ConfigOffReason;
   // Shared by all handles, including those on other GPUs.
   std::shared_ptr<const fc::Calibration> calibration;
   std::shared_ptr<std::mutex> calibrationMutex = std::make_shared<std::mutex>();
@@ -6080,8 +6080,8 @@ ComputeContext* NeuralNet::createComputeContext(
   context->int8Requested = context->fastMode != fc::Mode::Off;
   context->int8FirstPairFP16 = cfg.contains("cudaInt8FirstPairFP16") ? cfg.getBool("cudaInt8FirstPairFP16") : false;
   if(context->int8Requested) {
-    context->int8OffReason = getInt8OffReason(*context);
-    if(context->int8OffReason != "")
+    context->int8ConfigOffReason = getInt8OffReason(*context);
+    if(context->int8ConfigOffReason != "")
       context->fastMode = fc::Mode::Off;
   }
 #else
@@ -6255,7 +6255,8 @@ struct ComputeHandle {
     bool requireExactNNLen_,
     bool inputsUseNHWC_,
     bool useFP16,
-    bool useNHWC
+    bool useNHWC,
+    [[maybe_unused]] bool gpuCanRunFast
   ) :
     usingFP16(useFP16),
     nnXLen(context->nnXLen),
@@ -6266,9 +6267,7 @@ struct ComputeHandle {
     gpuIdx(gpuIdx_)
   {
 #ifdef KATAGO_FASTCUDA
-    // supportsFastKernels loads the INT8 kernels, which can take long, so call it only if INT8 is requested.
-    const bool gpuCanRunFast =
-      context->int8Requested && useFP16 && useNHWC && fc::supportsFastKernels(majorComputeCapability);
+    // Only eligible handles have synchronized with the first calibration attempt.
     const fc::Mode fastMode = gpuCanRunFast ? context->fastMode : fc::Mode::Off;
 #endif
     // See ForwardGraphCache. On CUDA, building a handle does not synchronize the whole device, so
@@ -6368,9 +6367,10 @@ struct ComputeHandle {
           (context->int8FirstPairFP16 ? ", first pair of blocks in FP16" : ""));
       else {
         const string reason =
-          context->int8OffReason != "" ? context->int8OffReason :
+          context->int8ConfigOffReason != "" ? context->int8ConfigOffReason :
           !useFP16 || !useNHWC ? "it needs FP16 and NHWC" :
           !gpuCanRunFast ? "it needs compute capability 8.0 or later, and kernels compiled for this GPU" :
+          fastMode == fc::Mode::Off ? "calibration failed" :
           "it does not support the blocks of this neural net";
         logger->write("Cuda backend: not using INT8, since " + reason);
       }
@@ -6577,7 +6577,7 @@ static std::shared_ptr<const fc::Calibration> calibrateInt8(
     const bool useNHWC = true;
     ComputeHandle handle(
       &passContext,loadedModel,NULL,gpuIdx,majorComputeCapability,minorComputeCapability,batchSize,
-      requireExactNNLen,inputsUseNHWC,useFP16,useNHWC);
+      requireExactNNLen,inputsUseNHWC,useFP16,useNHWC,/*gpuCanRunFast=*/true);
     NeuralNet::setIsWarmup(&handle,true);
     std::vector<fc::RawOutputs> results;
     std::vector<NNResultBuf*> batch;
@@ -6719,7 +6719,9 @@ ComputeHandle* NeuralNet::createComputeHandle(
   }
 
 #ifdef KATAGO_FASTCUDA
-  if(context->int8Requested && useFP16 && useNHWC && fc::supportsFastKernels(prop.major)) {
+  // Probe once. A handle that skips the mutex must not later read the shared calibration state.
+  const bool gpuCanRunFast = context->int8Requested && useFP16 && useNHWC && fc::supportsFastKernels(prop.major);
+  if(gpuCanRunFast) {
     std::lock_guard<std::mutex> lock(*context->calibrationMutex);
     if(context->fastMode == fc::Mode::Calibrated && !context->calibration) {
       try {
@@ -6732,17 +6734,18 @@ ComputeHandle* NeuralNet::createComputeHandle(
         // Later checks must not report the error of the failed calibration.
         (void)cudaGetLastError();
         context->fastMode = fc::Mode::Off;
-        context->int8OffReason = "calibration failed";
       }
     }
   }
+#else
+  const bool gpuCanRunFast = false;
 #endif
 
   // A persisting-L2 access policy window on the trunk residual buffer was tried here and
   // removed (see git history): it measured -10% to -30% on H100 and slightly negative on
   // 4090/Blackwell convnets, since the L2 set-aside starves everything else.
   ComputeHandle* gpuHandle = new ComputeHandle(
-    context,loadedModel,logger,gpuIdxForThisThread,prop.major,prop.minor,maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC
+    context,loadedModel,logger,gpuIdxForThisThread,prop.major,prop.minor,maxBatchSize,requireExactNNLen,inputsUseNHWC,useFP16,useNHWC,gpuCanRunFast
   );
   // Graphs are captured lazily, one batch size at a time, so this is logged here at startup and
   // not at the first capture. Only capture failures are logged later.
