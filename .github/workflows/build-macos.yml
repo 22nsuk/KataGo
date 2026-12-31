@@ -1,15 +1,19 @@
 name: Build and Test (macOS)
 
 # GitHub often has no free macOS runner and cancels the job after about 15 minutes, so CI does not
-# call this (docs/KG_CI.md). It checks master once a day instead. The four slots are at 11:37,
-# 13:07, 14:37 and 16:07 KST, when a runner was most often free; a slot runs only the jobs that have
-# not passed on master at the same commit yet. Start it by hand on a branch that changes macOS code, or on a
-# commit to release.
+# call this (docs/KG_CI.md). It checks master every four hours instead. GitHub starts scheduled runs
+# hours late and ran two slots of one cron line only once, so each slot has its own line and they
+# cover the whole day. A slot runs only the jobs that have not passed on master at the same commit
+# yet. Start it by hand on a branch that changes macOS code, or on a commit to release.
 
 on:
   schedule:
-    - cron: '37 2,5 * * *'
-    - cron: '7 4,7 * * *'
+    - cron: '47 1 * * *'
+    - cron: '47 5 * * *'
+    - cron: '47 9 * * *'
+    - cron: '47 13 * * *'
+    - cron: '47 17 * * *'
+    - cron: '47 21 * * *'
   workflow_dispatch:
 
 permissions:

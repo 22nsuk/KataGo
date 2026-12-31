@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | CI | 모든 `master` 대상 PR와 `master` push | `plan` job이 CI 정책 테스트를 실행하고 변경 범위를 한 번 계산합니다. 그 결과로 아래 재사용 워크플로를 호출한 뒤, 항상 `ci-required`로 결과를 집계합니다. 수동 실행은 모든 검사를 선택합니다. |
 | Build and Test | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Linux·Windows의 OpenCL·ROCm 4개 빌드와 `runtests`를 실행합니다. GPU 실기 승인이 아닙니다. |
-| Build and Test (macOS) | 매일 네 번까지 `master`에서 예약 실행합니다. `master`에서 이미 성공한 커밋은 건너뜁니다. CI는 호출하지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. macOS 코드를 바꾸는 PR과 릴리스 소스 확인에는 수동으로 실행합니다. |
+| Build and Test (macOS) | 네 시간마다 `master`에서 예약 실행합니다. `master`에서 이미 성공한 커밋은 건너뜁니다. CI는 호출하지 않습니다. | macOS OpenCL·Metal 빌드와 `runtests`, Metal 설정·배포 대상·Core ML 확인을 실행합니다. macOS 코드를 바꾸는 PR과 릴리스 소스 확인에는 수동으로 실행합니다. |
 | Root tree reuse | 문서 전용을 제외한 PR와 `master` push에서 CI가 호출합니다. | Eigen 빌드, 네이티브 테스트, GPU와 무관한 기대 출력(`runOutputTests.txt`, `bookhtml/`)과 포크 fixture의 커밋본 비교([기대 출력](KG_EXPECTED_OUTPUTS.md)), [로컬 테스트 실행기](KG_LOCAL_TESTS.md)가 테스트 스크립트에서 읽는 단위 확인(katago 없이), 실제 NN 시작·재시작, 루트 재사용 GTP 6조합, 분석 출력 필터 72조합, 파라미터 명령 탐지·JSON 설정, Fox 변환, 변환 worker 제한, SGF 승패 학습 목표 및 메타데이터 오류 격리 검증을 모두 실행합니다. |
 | Training data ThreadSanitizer | 학습 데이터 변환·탐색 초기화·관련 테스트 모델·빌드 및 캐시 설정 경로가 바뀐 PR에서 별도 실행합니다. | Linux Eigen TSan 빌드로 다수 worker의 지연 Search 초기화를 검사합니다. `workflow_dispatch`로도 실행할 수 있으며 `ci-required`에는 포함하지 않습니다. [검사 방법](KG_TRAINING_DATA.md#회귀검사) |
 | ONNX backend build & test | C++·CI 설정 변경의 PR와 `master` push에서 CI가 호출합니다. | CPU Linux·CPU Windows·DirectML을 빌드하고 `runtests`, CPU 제공자의 실제 추론, ONNX 모델 파일 테스트를 실행합니다. OpenVINO·TensorRT는 이 워크플로를 `include_slow=true`로 수동 실행할 때만 빌드합니다. GPU 추론은 검사하지 않습니다. |
@@ -82,9 +82,12 @@ GitHub의 macOS arm64 러너가 자주 모자라, 배정받지 못한 job이 약
 
 그래서 macOS 두 job은 `build-macos.yml`에서 따로 실행하고, PR과 `master` push는 시작하지 않습니다.
 
-- 매일 11:37, 13:07, 14:37, 16:07(한국 시간)에 `master`의 최신 커밋을 검사합니다. 그 커밋으로
-  `master`에서 이미 성공한 job은 건너뜁니다. 태그나 다른 브랜치에서 수동으로 성공한 것은 세지 않습니다.
-  그 실행은 `master`용 산출물과 캐시를 만들지 않기 때문입니다. 실패나 취소 뒤에는 다음 시각에 다시 시도하며, 하루 네 번을 넘지 않습니다.
+- 네 시간마다(10:47부터 하루 여섯 번, 한국 시간) `master`의 최신 커밋을 검사합니다. GitHub는 예약 실행을
+  몇 시간씩 늦게 시작하므로 정확한 시각은 기대하지 않습니다. 2026년 12월 24~26일에는 낮 네 번의 예약이 하루
+  두 번, 17:58~23:46(한국 시간)에 시작됐고 여섯 번 모두 러너를 받지 못했습니다. 그래서 특정 시간대에 몰지 않고
+  하루에 고르게 나눕니다.
+- 그 커밋으로 `master`에서 이미 성공한 job은 건너뜁니다. 태그나 다른 브랜치에서 수동으로 성공한 것은 세지
+  않습니다. 그 실행은 `master`용 산출물과 캐시를 만들지 않기 때문입니다. 실패나 취소 뒤에는 다음 예약에서 다시 시도합니다.
   뒤의 시도가 성공했더라도 앞의 실제 빌드·시험 실패는 먼저 진단합니다.
 - 실패하거나 취소된 실행은 이 워크플로에 실패로 남습니다. 성공으로 바꾸거나 숨기지 않습니다.
 - macOS 코드(`cpp/neuralnet/metal*`, `cpp/external/katagocoreml`, `cpp/CMakeLists.txt` 등)를 바꾸는
