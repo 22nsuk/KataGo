@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-// FastCUDA is a set of INT8 kernels for transformer blocks, which the CUDA backend uses if the config sets cudaUseInt8.
+// FastCUDA is a set of INT8 kernels for transformer blocks, enabled by default unless cudaUseInt8 is false.
 // This header is the interface between the CUDA backend and those kernels. Blocks that they do not support run in FP16.
 namespace fc {
 

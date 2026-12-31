@@ -105,7 +105,9 @@ default `cudaUseFusedFFN = auto`, an FP16 handle on a compute capability 8.0+ GP
 uses the fused FFN kernel for the transformer FFN shapes it supports, once its
 startup probe passes. The log then says `using CUTLASS fused FFN kernel`.
 
-`cudaUseInt8` defaults to `false`. This fork first integrated FastCUDA at
+Starting with U14, this fork defaults to `cudaUseInt8 = true` with calibration.
+An explicit `cudaUseInt8 = false` disables it, including in existing configs.
+This fork first integrated FastCUDA at
 `28e17f26`, replacing the INT8 projections of upstream PR #1315. U14 incorporates
 the merged [#1335](https://github.com/lightvector/KataGo/pull/1335) at `05561c53`.
 With INT8 enabled, an FP16 handle on a compute capability 8.0+ GPU can run

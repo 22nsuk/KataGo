@@ -167,7 +167,11 @@ run_case() {
   esac
   case "$overrides" in
     *cudaUseInt8=true*) forbids="$forbids@$INT8_FAILED" ;;
-    *) forbids="$forbids@$INT8_USED" ;;
+    # Keep the FP16/FP32 cases on their original paths even though this fork defaults to INT8.
+    *)
+      overrides="$overrides,cudaUseInt8=false"
+      forbids="$forbids@$INT8_USED"
+      ;;
   esac
   local outfile="$RESULTSDIR/$name.txt"
   local qflag=()
@@ -300,7 +304,7 @@ run_fail_case() {
 }
 
 #--------------------------------------------------------------------------------------------
-# Main transformer model (mma-eligible head dim 32): default paths across board scenarios.
+# Main transformer model (mma-eligible head dim 32): default FP16 paths across board scenarios.
 # rect = mixed masked non-square boards; exact19 = requireMaxBoardSize (mask-free) path;
 # rectbuffer = small boards inside a non-square 16x11 buffer.
 
@@ -584,17 +588,23 @@ fi
 # convnet case is the most sensitive because a convnet uploads the most weights.
 
 run_benchmarknn_case c_graphs_two_thread_startup "$CMODEL" 2 \
-  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true" \
+  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true,cudaUseInt8=false" \
   "$GRAPHS_USED" \
   "$GRAPHS_FAILED"
 
 run_benchmarknn_case t_graphs_two_thread_startup "$TMODEL" 2 \
-  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true" \
+  "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true,cudaUseInt8=false" \
   "$GRAPHS_USED" \
   "$GRAPHS_FAILED"
 
 # Same with INT8, whose handle creation also calibrates.
 if [ "$EXPECT_INT8" != "0" ]; then
+  # Leave both INT8 keys unset to test the fork default independently of explicit opt-in.
+  run_benchmarknn_case t768_int8_default "$T768" 2 \
+    "numNNServerThreadsPerModel=1" \
+    "$INT8_CALIBRATED" \
+    "$INT8_FAILED@$INT8_FIRST_PAIR_FP16@$GRAPHS_FAILED"
+
   run_benchmarknn_case t768_int8_graphs_two_thread_startup "$T768" 2 \
     "numNNServerThreadsPerModel=2,cudaUseCudaGraphs=true,cudaUseInt8=true" \
     "$GRAPHS_USED@$INT8_CALIBRATED" \

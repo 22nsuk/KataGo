@@ -16,7 +16,7 @@ bool supportsFastKernels(int majorComputeCapability) {
 }
 
 Mode getMode(ConfigParser& cfg) {
-  const bool useInt8 = cfg.contains("cudaUseInt8") ? cfg.getBool("cudaUseInt8") : false;
+  const bool useInt8 = cfg.contains("cudaUseInt8") ? cfg.getBool("cudaUseInt8") : true;
   const bool calibrate = cfg.contains("cudaInt8Calibration") ? cfg.getBool("cudaInt8Calibration") : true;
   if(!useInt8)
     return Mode::Off;

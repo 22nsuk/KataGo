@@ -294,7 +294,7 @@ This backend and the TensorRT backend can also write out the ONNX graph they bui
 
 The CUDA backend can run transformer blocks mostly in INT8 instead of FP16, using the FastCUDA kernels written by [hzyhhzy](https://github.com/hzyhhzy). For compatibility with compilers that can't handle the kernels in the code, specify `-DNO_FASTCUDA=1` to CMake.
 
-INT8 is off by default and can be turned on with `cudaUseInt8 = true` in the config, when all of the following are true:
+This fork enables INT8 by default. Set `cudaUseInt8 = false` in the config to disable it. INT8 requires an FP16 handle with NHWC layout and all of the following:
    * KataGo was compiled with CUDA 11.1 or later and without `-DNO_FASTCUDA=1`.
    * The GPU has compute capability 8.0 or later (RTX 30xx series or later, A100 or later).
    * The neural net is a transformer with exactly 32 channels per attention head (like the official transformer nets) and at least 96 channels inside its blocks.
